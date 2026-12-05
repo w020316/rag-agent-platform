@@ -8,11 +8,13 @@ import {
   ChevronUp,
   Copy,
   Database,
+  Download,
   Menu,
   RotateCcw,
   Send,
   Sparkles,
   Square,
+  X,
 } from "lucide-react";
 import { api, Citation, streamChat } from "../../../lib/api";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
@@ -44,6 +46,7 @@ export default function ChatPage() {
   const [coldStartHint, setColdStartHint] = useState(false);
   const [expandedCitations, setExpandedCitations] = useState<Record<string, boolean>>({});
   const [activeCitationKey, setActiveCitationKey] = useState<string | null>(null);
+  const [previewCitation, setPreviewCitation] = useState<Citation | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -183,10 +186,39 @@ export default function ChatPage() {
     setStreaming(false);
   }
 
-  function handleCitationBadgeClick(msgId: string, chunkId: number) {
+  function handleCitationBadgeClick(msgId: string, chunkId: number, citation?: Citation) {
     const key = `${msgId}-${chunkId}`;
     setExpandedCitations((prev) => ({ ...prev, [msgId]: true }));
     setActiveCitationKey((prev) => (prev === key ? null : key));
+    if (citation) {
+      setPreviewCitation(citation);
+    }
+  }
+
+  function handleExport(format: "md" | "json") {
+    if (messages.length === 0) return;
+    const filename = `nexusrag-chat-${activeConversationId ?? "session"}.${format}`;
+    let content = "";
+    let mime = "text/plain;charset=utf-8";
+    if (format === "json") {
+      content = JSON.stringify({ conversationId: activeConversationId, kbName: currentKbName, messages }, null, 2);
+      mime = "application/json;charset=utf-8";
+    } else {
+      content = `# ${currentKbName}\n\n` + messages.map((m) => {
+        const roleLabel = m.role === "user" ? "## 用户" : "## 助手";
+        const cites = m.citations && m.citations.length > 0
+          ? "\n\n**引用溯源：**\n" + m.citations.map((c, i) => `- [${i + 1}] 文档 #${c.docId} · 分块 #${c.chunkId} (Score: ${c.score.toFixed(4)}): ${c.content}`).join("\n")
+          : "";
+        return `${roleLabel}\n\n${m.content}${cites}`;
+      }).join("\n\n---\n\n");
+    }
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
   }
 
   async function handleCopy(msgId: string, content: string) {
@@ -243,6 +275,28 @@ export default function ChatPage() {
             </p>
           </div>
         </div>
+        {messages.length > 0 && (
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => handleExport("md")}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-xs flex items-center gap-1 transition-colors"
+              title="导出 Markdown"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">MD</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleExport("json")}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-xs flex items-center gap-1 transition-colors"
+              title="导出 JSON"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">JSON</span>
+            </button>
+          </div>
+        )}
       </header>
 
       {/* 768px centered reading column */}
@@ -375,7 +429,7 @@ export default function ChatPage() {
                               <button
                                 key={c.chunkId}
                                 type="button"
-                                onClick={() => handleCitationBadgeClick(msg.id, c.chunkId)}
+                                onClick={() => handleCitationBadgeClick(msg.id, c.chunkId, c)}
                                 className={`px-2 py-0.5 rounded-md text-[11px] font-medium tabular-nums border transition-colors ${
                                   isActive
                                     ? "bg-[#2563EB] text-white border-[#2563EB]"
@@ -497,6 +551,32 @@ export default function ChatPage() {
           </div>
         </form>
       </div>
+
+      {previewCitation && (
+        <div className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-[1px]">
+          <div className={`w-full max-w-md h-full p-5 border-l flex flex-col gap-4 overflow-y-auto shadow-2xl ${cardBg}`}>
+            <div className="flex items-center justify-between border-b border-inherit pb-3">
+              <div>
+                <h3 className="text-sm font-semibold">文档分块预览</h3>
+                <p className={`text-[11px] ${subtleText}`}>
+                  文档 #{previewCitation.docId} · Chunk #{previewCitation.chunkId} · Score {previewCitation.score.toFixed(4)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewCitation(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-500/10"
+                aria-label="关闭分块预览"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="text-xs leading-relaxed whitespace-pre-wrap flex-1">
+              {previewCitation.content}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

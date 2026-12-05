@@ -70,3 +70,47 @@ CREATE TABLE IF NOT EXISTS chat_message (
     token_usage INT DEFAULT 0,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+-- Conversations & Messages
+CREATE TABLE IF NOT EXISTS conversation (
+    id BIGSERIAL PRIMARY KEY,
+    tenant_id BIGINT NOT NULL,
+    user_id BIGINT NOT NULL,
+    kb_id BIGINT,
+    title VARCHAR(128) NOT NULL DEFAULT '新对话',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_conversation_tenant_user ON conversation (tenant_id, user_id);
+
+CREATE TABLE IF NOT EXISTS message (
+    id BIGSERIAL PRIMARY KEY,
+    conversation_id BIGINT NOT NULL REFERENCES conversation(id) ON DELETE CASCADE,
+    role VARCHAR(16) NOT NULL, -- user, assistant, tool
+    content TEXT NOT NULL,
+    citations JSONB,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Default admin user (password: admin123)
+INSERT INTO sys_user (username, password_hash, email, tenant_id)
+VALUES ('admin', '$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy', 'admin@nexusrag.local', 1)
+ON CONFLICT (username) DO NOTHING;
+
+-- RAG Observability Traces
+CREATE TABLE IF NOT EXISTS rag_trace (
+    id BIGSERIAL PRIMARY KEY,
+    tenant_id BIGINT NOT NULL,
+    user_id BIGINT NOT NULL,
+    conversation_id BIGINT,
+    kb_id BIGINT,
+    query TEXT NOT NULL,
+    retrieved_chunk_ids JSONB,
+    rerank_scores JSONB,
+    latency_ms BIGINT NOT NULL DEFAULT 0,
+    token_usage INT NOT NULL DEFAULT 0,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_rag_trace_tenant_created ON rag_trace (tenant_id, created_at DESC);
+
