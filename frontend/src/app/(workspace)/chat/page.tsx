@@ -1,0 +1,502 @@
+"use client";
+
+import React, { useEffect, useRef, useState } from "react";
+import {
+  Bot,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Database,
+  Menu,
+  RotateCcw,
+  Send,
+  Sparkles,
+  Square,
+} from "lucide-react";
+import { api, Citation, streamChat } from "../../../lib/api";
+import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
+
+interface ChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  citations?: Citation[];
+  stopped?: boolean;
+}
+
+export default function ChatPage() {
+  const {
+    darkMode,
+    knowledgeBases,
+    selectedKbId,
+    setSelectedKbId,
+    activeConversationId,
+    setActiveConversationId,
+    loadConversations,
+    streaming,
+    setStreaming,
+    setSidebarOpen,
+  } = useWorkspaceStore();
+
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [input, setInput] = useState("");
+  const [coldStartHint, setColdStartHint] = useState(false);
+  const [expandedCitations, setExpandedCitations] = useState<Record<string, boolean>>({});
+  const [activeCitationKey, setActiveCitationKey] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadHistory() {
+      if (!activeConversationId) {
+        setMessages([]);
+        return;
+      }
+      try {
+        const list = await api.getMessages(activeConversationId);
+        if (!cancelled) {
+          setMessages(
+            list.map((m) => ({
+              id: String(m.id),
+              role: m.role,
+              content: m.content,
+              citations: m.citations,
+            }))
+          );
+        }
+      } catch {
+        if (!cancelled) setMessages([]);
+      }
+    }
+    loadHistory();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeConversationId]);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages]);
+
+  async function handleSend(e: React.FormEvent) {
+    e.preventDefault();
+    if (!input.trim() || streaming) return;
+
+    const questionText = input.trim();
+    let convId = activeConversationId;
+
+    if (!convId) {
+      try {
+        const created = await api.createConversation(
+          questionText.slice(0, 30),
+          selectedKbId
+        );
+        convId = created.id;
+        setActiveConversationId(created.id);
+        loadConversations();
+      } catch {
+        // fallback to stateless stream if conversation API is unavailable
+      }
+    }
+
+    const userMsg: ChatMessage = {
+      id: Date.now().toString(),
+      role: "user",
+      content: questionText,
+    };
+    const assistantId = (Date.now() + 1).toString();
+    const assistantMsg: ChatMessage = {
+      id: assistantId,
+      role: "assistant",
+      content: "",
+      citations: [],
+    };
+
+    setMessages((prev) => [...prev, userMsg, assistantMsg]);
+    setInput("");
+    setStreaming(true);
+    setColdStartHint(false);
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const coldTimer = setTimeout(() => setColdStartHint(true), 3000);
+
+    try {
+      await streamChat(
+        selectedKbId,
+        userMsg.content,
+        {
+          onCitations: (citations) => {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === assistantId ? { ...m, citations } : m))
+            );
+          },
+          onToken: (text) => {
+            clearTimeout(coldTimer);
+            setColdStartHint(false);
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId ? { ...m, content: m.content + text } : m
+              )
+            );
+          },
+          onDone: () => {
+            clearTimeout(coldTimer);
+            setColdStartHint(false);
+            setStreaming(false);
+          },
+          onError: (err) => {
+            clearTimeout(coldTimer);
+            setColdStartHint(false);
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId ? { ...m, content: `请求出错：${err}` } : m
+              )
+            );
+            setStreaming(false);
+          },
+        },
+        controller.signal,
+        convId
+      );
+    } catch {
+      clearTimeout(coldTimer);
+      setColdStartHint(false);
+      setMessages((prev) =>
+        prev.map((m) => (m.id === assistantId ? { ...m, stopped: true } : m))
+      );
+      setStreaming(false);
+    }
+  }
+
+  function handleStop() {
+    abortRef.current?.abort();
+    setColdStartHint(false);
+    setMessages((prev) =>
+      prev.map((m, idx) =>
+        idx === prev.length - 1 && m.role === "assistant" ? { ...m, stopped: true } : m
+      )
+    );
+    setStreaming(false);
+  }
+
+  function handleCitationBadgeClick(msgId: string, chunkId: number) {
+    const key = `${msgId}-${chunkId}`;
+    setExpandedCitations((prev) => ({ ...prev, [msgId]: true }));
+    setActiveCitationKey((prev) => (prev === key ? null : key));
+  }
+
+  async function handleCopy(msgId: string, content: string) {
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopiedId(msgId);
+      setTimeout(() => setCopiedId((prev) => (prev === msgId ? null : prev)), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  }
+
+  function handleRegenerate(assistantIdx: number) {
+    if (streaming) return;
+    for (let i = assistantIdx - 1; i >= 0; i--) {
+      if (messages[i].role === "user") {
+        setInput(messages[i].content);
+        break;
+      }
+    }
+  }
+
+  const headerBg = darkMode
+    ? "bg-[#0F172A]/90 border-slate-800"
+    : "bg-white/90 border-slate-200";
+  const cardBg = darkMode
+    ? "bg-[#1E293B] border-slate-800"
+    : "bg-white border-slate-200";
+  const subtleText = darkMode ? "text-slate-400" : "text-slate-500";
+  const currentKbName =
+    knowledgeBases.find((k) => k.id === selectedKbId)?.name || "智能问答工作台";
+
+  return (
+    <div
+      className={`flex-1 flex flex-col min-h-0 ${
+        darkMode ? "bg-[#0F172A] text-slate-100" : "bg-[#F8FAFC] text-slate-900"
+      }`}
+    >
+      <header
+        className={`h-14 px-4 md:px-6 border-b backdrop-blur-sm flex items-center justify-between gap-4 shrink-0 ${headerBg}`}
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            onClick={() => setSidebarOpen(true)}
+            className="lg:hidden min-w-[48px] min-h-[48px] -ml-2 flex items-center justify-center rounded-xl hover:bg-slate-500/10 transition-colors"
+            aria-label="打开侧边栏"
+          >
+            <Menu className="w-5 h-5" />
+          </button>
+          <div className="min-w-0">
+            <h1 className="text-sm font-semibold truncate">{currentKbName}</h1>
+            <p className={`text-[11px] truncate ${subtleText}`}>
+              混合检索 + 引用溯源 · SSE 实时流式输出
+            </p>
+          </div>
+        </div>
+      </header>
+
+      {/* 768px centered reading column */}
+      <div className="flex-1 overflow-y-auto px-4 py-6 md:py-8">
+        <div className="max-w-3xl w-full mx-auto space-y-6">
+          {messages.length === 0 ? (
+            <div className="flex flex-col items-center justify-center text-center py-14 space-y-4">
+              <div className="w-12 h-12 rounded-2xl bg-[#2563EB]/12 text-[#2563EB] flex items-center justify-center">
+                <Sparkles className="w-6 h-6" />
+              </div>
+              <h2 className="text-lg font-semibold tracking-tight">
+                基于企业知识库的精准问答
+              </h2>
+              <p className={`text-xs max-w-md leading-relaxed ${subtleText}`}>
+                在下方选择知识库或在知识库管理页上传文档，即可体验向量 + 全文混合检索与引用溯源。
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 w-full max-w-2xl text-left">
+                {[
+                  "总结当前知识库的核心内容",
+                  "列出文档中提到的关键技术指标",
+                  "对比不同方案的优缺点与适用场景",
+                  "提取文档中的关键步骤与注意事项",
+                ].map((q) => (
+                  <button
+                    key={q}
+                    type="button"
+                    onClick={() => setInput(q)}
+                    className={`p-4 rounded-2xl border text-xs leading-relaxed transition-all duration-150 hover:border-[#2563EB]/60 hover:-translate-y-0.5 hover:shadow-sm ${cardBg}`}
+                  >
+                    {q}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            messages.map((msg, msgIdx) =>
+              msg.role === "user" ? (
+                <div key={msg.id} className="flex justify-end animate-fade-in-up">
+                  <div className="max-w-[82%] rounded-2xl rounded-tr-sm px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap bg-[#2563EB] text-white shadow-sm">
+                    {msg.content}
+                  </div>
+                </div>
+              ) : (
+                <div key={msg.id} className="flex items-start gap-3 animate-fade-in-up group">
+                  <div className="w-7 h-7 rounded-lg bg-[#2563EB]/12 text-[#2563EB] flex items-center justify-center shrink-0 mt-0.5">
+                    <Bot className="w-4 h-4" />
+                  </div>
+                  <div className="flex-1 min-w-0 space-y-2.5">
+                    <div
+                      className={`rounded-2xl rounded-tl-sm px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap border ${cardBg}`}
+                    >
+                      {msg.content ||
+                        (streaming ? (
+                          <div className="space-y-2">
+                            <span className={subtleText}>
+                              {coldStartHint ? "正在唤醒后端服务与模型，请稍候..." : "思考中..."}
+                            </span>
+                            {coldStartHint && (
+                              <div className="w-48 h-1.5 rounded-full bg-slate-700/40 overflow-hidden">
+                                <div className="h-full w-2/3 rounded-full bg-[#2563EB] animate-pulse" />
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          ""
+                        ))}
+                      {msg.stopped && (
+                        <div className="mt-2 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-400 text-[11px] font-medium">
+                          <span>已停止生成</span>
+                        </div>
+                      )}
+                    </div>
+
+                    {msg.content && !streaming && (
+                      <div className="flex items-center gap-1 opacity-70 group-hover:opacity-100 transition-opacity">
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(msg.id, msg.content)}
+                          className={`px-2 py-1 rounded-lg text-[11px] inline-flex items-center gap-1 transition-colors hover:bg-slate-500/10 ${subtleText}`}
+                          aria-label="复制回答"
+                        >
+                          {copiedId === msg.id ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-[#059669]" />
+                              <span className="text-[#059669]">已复制</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              <span>复制</span>
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRegenerate(msgIdx)}
+                          className={`px-2 py-1 rounded-lg text-[11px] inline-flex items-center gap-1 transition-colors hover:bg-slate-500/10 ${subtleText}`}
+                          aria-label="重新生成"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>重填提问</span>
+                        </button>
+                      </div>
+                    )}
+
+                    {msg.citations && msg.citations.length > 0 && (
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedCitations((prev) => ({
+                                ...prev,
+                                [msg.id]: !prev[msg.id],
+                              }))
+                            }
+                            className={`inline-flex items-center gap-1 text-xs font-medium ${subtleText} hover:text-[#2563EB] py-0.5 mr-1`}
+                          >
+                            <span>参考来源 ({msg.citations.length})</span>
+                            {expandedCitations[msg.id] ? (
+                              <ChevronUp className="w-3.5 h-3.5" />
+                            ) : (
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                          {msg.citations.map((c, idx) => {
+                            const key = `${msg.id}-${c.chunkId}`;
+                            const isActive = activeCitationKey === key;
+                            return (
+                              <button
+                                key={c.chunkId}
+                                type="button"
+                                onClick={() => handleCitationBadgeClick(msg.id, c.chunkId)}
+                                className={`px-2 py-0.5 rounded-md text-[11px] font-medium tabular-nums border transition-colors ${
+                                  isActive
+                                    ? "bg-[#2563EB] text-white border-[#2563EB]"
+                                    : darkMode
+                                    ? "bg-slate-800 border-slate-700 text-blue-400 hover:border-blue-500/60"
+                                    : "bg-blue-50 border-blue-200 text-[#2563EB] hover:border-blue-400"
+                                }`}
+                              >
+                                [{idx + 1}] 文档 #{c.docId}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {expandedCitations[msg.id] && (
+                          <div className="space-y-2">
+                            {msg.citations.map((c, idx) => {
+                              const key = `${msg.id}-${c.chunkId}`;
+                              const isActive = activeCitationKey === key;
+                              return (
+                                <div
+                                  key={c.chunkId}
+                                  className={`p-3 rounded-xl border text-xs transition-colors ${cardBg} ${
+                                    isActive ? "ring-1 ring-[#2563EB] border-[#2563EB]" : ""
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between mb-1 font-medium text-[#2563EB]">
+                                    <span>
+                                      [{idx + 1}] 文档 #{c.docId} · Chunk #{c.chunkId}
+                                    </span>
+                                    <span className="tabular-nums">
+                                      RRF {c.score.toFixed(4)}
+                                    </span>
+                                  </div>
+                                  <p className={`${subtleText} line-clamp-3 leading-relaxed`}>
+                                    {c.content}
+                                  </p>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )
+            )
+          )}
+          <div ref={messagesEndRef} />
+        </div>
+      </div>
+
+      {/* Docked glassmorphic composer */}
+      <div className="px-4 pb-4 pt-2 shrink-0">
+        <form
+          onSubmit={handleSend}
+          className={`max-w-3xl mx-auto rounded-2xl border shadow-lg backdrop-blur-md p-2.5 space-y-2 ${
+            darkMode
+              ? "bg-[#111827]/85 border-slate-800"
+              : "bg-white/85 border-slate-200"
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            <input
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              placeholder="输入你的问题，按 Enter 发送..."
+              className="flex-1 bg-transparent px-3 py-2 text-sm focus:outline-none"
+            />
+            {coldStartHint && streaming && (
+              <span className="text-xs text-[#D97706] px-2 shrink-0">唤醒中…</span>
+            )}
+            {streaming ? (
+              <button
+                type="button"
+                onClick={handleStop}
+                className="px-3.5 h-10 rounded-xl bg-[#DC2626] hover:bg-red-500 text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors shrink-0"
+                aria-label="停止生成"
+                title="停止生成"
+              >
+                <Square className="w-3.5 h-3.5 fill-current" />
+                <span>停止</span>
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={!input.trim()}
+                className="w-10 h-10 rounded-xl bg-[#2563EB] hover:bg-blue-500 disabled:opacity-40 text-white flex items-center justify-center transition-colors shrink-0"
+                aria-label="发送消息"
+              >
+                <Send className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center justify-between px-2 pt-1 border-t border-inherit">
+            <div className="flex items-center gap-1.5">
+              <Database className={`w-3.5 h-3.5 ${subtleText}`} />
+              <select
+                value={selectedKbId ?? ""}
+                onChange={(e) =>
+                  setSelectedKbId(e.target.value ? Number(e.target.value) : null)
+                }
+                aria-label="选择知识库"
+                className={`text-xs py-1 pr-2 rounded-md bg-transparent focus:outline-none ${subtleText}`}
+              >
+                <option value="">不使用知识库</option>
+                {knowledgeBases.map((kb) => (
+                  <option key={kb.id} value={kb.id}>
+                    {kb.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <span className={`text-[11px] ${subtleText}`}>
+              Enter 发送
+            </span>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}

@@ -35,6 +35,7 @@ export function Sidebar() {
     setConversations,
     setActiveConversationId,
     toggleDarkMode,
+    showToast,
     logout,
   } = useWorkspaceStore();
 
@@ -86,8 +87,8 @@ export function Sidebar() {
       setConversations(
         conversations.map((c) => (c.id === id ? { ...c, title: updated.title || trimmed } : c))
       );
-    } catch {
-      // ignore error
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "重命名对话失败");
     } finally {
       setEditingId(null);
     }
