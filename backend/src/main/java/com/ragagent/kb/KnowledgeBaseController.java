@@ -3,6 +3,7 @@ package com.ragagent.kb;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.ragagent.common.ApiResponse;
 import com.ragagent.common.BizException;
+import com.ragagent.rag.HybridSearchService;
 import com.ragagent.security.TenantContext;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -23,6 +24,8 @@ public class KnowledgeBaseController {
     private final KnowledgeBaseMapper kbMapper;
     private final KbDocumentMapper docMapper;
     private final DocumentIngestService ingestService;
+    private final DocumentParserService parserService;
+    private final HybridSearchService hybridSearchService;
 
     @Data
     public static class CreateKbReq {
@@ -66,7 +69,10 @@ public class KnowledgeBaseController {
         if (file.getSize() > 10 * 1024 * 1024) {
             throw new BizException(400, "单文件大小不能超过 10MB");
         }
-        String content = new String(file.getBytes(), StandardCharsets.UTF_8);
+        String content = parserService.parse(file);
+        if (content.isBlank()) {
+            throw new BizException(400, "未能从文件中提取到有效文本内容");
+        }
         String originalName = file.getOriginalFilename() != null ? file.getOriginalFilename() : "untitled.txt";
 
         KbDocument doc = new KbDocument();
@@ -80,6 +86,28 @@ public class KnowledgeBaseController {
 
         ingestService.ingestAsync(doc.getId(), kbId, tenantId, content);
         return ApiResponse.ok(doc);
+    }
+
+    @Data
+    public static class SearchDebugReq {
+        @NotBlank(message = "查询内容不能为空")
+        private String query;
+        private Integer topK = 5;
+    }
+
+    @PostMapping("/{kbId}/search-debug")
+    public ApiResponse<List<HybridSearchService.RetrievedChunk>> searchDebug(
+            @PathVariable Long kbId,
+            @Valid @RequestBody SearchDebugReq req) {
+        Long tenantId = TenantContext.getTenantId();
+        KnowledgeBase kb = kbMapper.selectOne(new LambdaQueryWrapper<KnowledgeBase>()
+                .eq(KnowledgeBase::getId, kbId)
+                .eq(KnowledgeBase::getTenantId, tenantId));
+        if (kb == null) {
+            throw new BizException(404, "知识库不存在或无权限");
+        }
+        int k = req.getTopK() != null ? Math.min(Math.max(req.getTopK(), 1), 20) : 5;
+        return ApiResponse.ok(hybridSearchService.search(kbId, tenantId, req.getQuery(), k));
     }
 
     @GetMapping("/{kbId}/documents")
