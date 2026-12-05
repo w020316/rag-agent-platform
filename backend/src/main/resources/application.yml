@@ -16,17 +16,25 @@ spring:
       password: ${REDIS_PASSWORD:}
       ssl:
         enabled: ${REDIS_SSL:false}
-  ai:
-    openai:
-      base-url: ${AI_BASE_URL:https://api.siliconflow.cn}
+
+langchain4j:
+  open-ai:
+    chat-model:
+      base-url: ${AI_BASE_URL:https://api.siliconflow.cn/v1}
       api-key: ${AI_API_KEY:sk-placeholder}
-      chat:
-        options:
-          model: ${AI_CHAT_MODEL:Qwen/Qwen2.5-7B-Instruct}
-          temperature: 0.3
-      embedding:
-        options:
-          model: ${AI_EMBEDDING_MODEL:BAAI/bge-m3}
+      model-name: ${AI_CHAT_MODEL:Qwen/Qwen2.5-7B-Instruct}
+      temperature: 0.3
+      log-requests: true
+      log-responses: true
+    streaming-chat-model:
+      base-url: ${AI_BASE_URL:https://api.siliconflow.cn/v1}
+      api-key: ${AI_API_KEY:sk-placeholder}
+      model-name: ${AI_CHAT_MODEL:Qwen/Qwen2.5-7B-Instruct}
+      temperature: 0.3
+    embedding-model:
+      base-url: ${AI_BASE_URL:https://api.siliconflow.cn/v1}
+      api-key: ${AI_API_KEY:sk-placeholder}
+      model-name: ${AI_EMBEDDING_MODEL:BAAI/bge-m3}
 
 mybatis-plus:
   configuration:
