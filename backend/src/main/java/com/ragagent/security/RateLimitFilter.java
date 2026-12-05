@@ -50,7 +50,15 @@ public class RateLimitFilter extends OncePerRequestFilter {
                 return false;
             }
             deque.addLast(nowMs);
-            return true;
         }
+        if (tenantWindows.size() > 1000) {
+            tenantWindows.entrySet().removeIf(e -> {
+                Deque<Long> d = e.getValue();
+                synchronized (d) {
+                    return d.isEmpty() || nowMs - d.peekLast() >= WINDOW_MS;
+                }
+            });
+        }
+        return true;
     }
 }
