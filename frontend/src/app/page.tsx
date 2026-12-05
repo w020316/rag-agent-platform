@@ -345,7 +345,7 @@ export default function WorkspacePage() {
           <div className="flex items-center gap-1">
             <button
               onClick={() => setDarkMode(!darkMode)}
-              className="min-w-[40px] min-h-[40px] rounded-lg hover:bg-zinc-800/40 flex items-center justify-center"
+              className="min-w-[48px] min-h-[48px] rounded-lg hover:bg-zinc-800/40 flex items-center justify-center shrink-0"
               aria-label="切换主题"
             >
               {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
@@ -353,7 +353,7 @@ export default function WorkspacePage() {
             {username && (
               <button
                 onClick={handleLogout}
-                className="min-w-[40px] min-h-[40px] rounded-lg hover:bg-zinc-800/40 flex items-center justify-center text-zinc-400 hover:text-red-400"
+                className="min-w-[48px] min-h-[48px] rounded-lg hover:bg-zinc-800/40 flex items-center justify-center text-zinc-400 hover:text-red-400 shrink-0"
                 aria-label="退出登录"
               >
                 <LogOut className="w-4 h-4" />
@@ -528,14 +528,14 @@ export default function WorkspacePage() {
               {authError && <p className="text-xs text-red-400">{authError}</p>}
               <button
                 type="submit"
-                className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-medium transition-colors"
+                className="w-full min-h-[48px] py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-medium transition-colors"
               >
                 {authMode === "login" ? "登录" : "注册并进入"}
               </button>
             </form>
             <button
               onClick={() => setAuthMode(authMode === "login" ? "register" : "login")}
-              className={`w-full text-center text-xs ${subtleText} hover:text-emerald-400`}
+              className={`w-full min-h-[48px] text-center text-xs ${subtleText} hover:text-emerald-400`}
             >
               {authMode === "login" ? "没有账号？点击注册" : "已有账号？点击登录"}
             </button>
