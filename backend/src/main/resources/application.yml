@@ -1,5 +1,5 @@
 server:
-  port: 8080
+  port: ${PORT:8080}
 
 spring:
   application:
@@ -32,8 +32,8 @@ langchain4j:
       model-name: ${AI_CHAT_MODEL:Qwen/Qwen2.5-7B-Instruct}
       temperature: 0.3
     embedding-model:
-      base-url: ${AI_BASE_URL:https://api.siliconflow.cn/v1}
-      api-key: ${AI_API_KEY:sk-placeholder}
+      base-url: ${AI_EMBEDDING_BASE_URL:${AI_BASE_URL:https://api.siliconflow.cn/v1}}
+      api-key: ${AI_EMBEDDING_API_KEY:${AI_API_KEY:sk-placeholder}}
       model-name: ${AI_EMBEDDING_MODEL:BAAI/bge-m3}
 
 mybatis-plus:
