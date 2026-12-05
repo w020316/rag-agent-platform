@@ -67,11 +67,13 @@ public class HybridSearchService {
         }
 
         String placeholders = String.join(",", Collections.nCopies(topIds.size(), "?"));
-        String sql = "SELECT id, doc_id, content FROM kb_chunk WHERE id IN (" + placeholders + ")";
+        String sql = "SELECT id, doc_id, content FROM kb_chunk WHERE id IN (" + placeholders + ") AND tenant_id = ?";
+        List<Object> params = new ArrayList<>(topIds);
+        params.add(tenantId);
         List<RetrievedChunk> chunks = jdbcTemplate.query(sql, (rs, rowNum) -> {
             Long id = rs.getLong("id");
             return new RetrievedChunk(id, rs.getLong("doc_id"), rs.getString("content"), rrfScores.getOrDefault(id, 0.0));
-        }, topIds.toArray());
+        }, params.toArray());
 
         chunks.sort(Comparator.comparingDouble(RetrievedChunk::getScore).reversed());
         return chunks;
