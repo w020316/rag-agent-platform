@@ -183,18 +183,18 @@ export default function WorkspacePage() {
 
   return (
     <div className={`min-h-screen flex transition-colors duration-200 ${themeBg}`}>
-      {/* Mobile Sidebar Overlay */}
+      {/* Mobile/Tablet Sidebar Overlay */}
       {sidebarOpen && (
         <div
-          className="fixed inset-0 bg-black/50 z-30 md:hidden"
+          className="fixed inset-0 bg-black/50 z-30 lg:hidden"
           onClick={() => setSidebarOpen(false)}
         />
       )}
 
       {/* Left Sidebar: Knowledge Base & Documents */}
       <aside
-        className={`fixed md:static inset-y-0 left-0 z-40 w-72 border-r flex flex-col transition-transform duration-200 ${panelBg} ${
-          sidebarOpen ? "translate-x-0" : "-translate-x-full md:translate-x-0"
+        className={`fixed lg:static inset-y-0 left-0 z-40 w-72 border-r flex flex-col transition-transform duration-200 ${panelBg} ${
+          sidebarOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"
         }`}
       >
         <div className="h-16 px-4 border-b border-inherit flex items-center justify-between">
@@ -206,7 +206,7 @@ export default function WorkspacePage() {
           </div>
           <button
             onClick={() => setSidebarOpen(false)}
-            className="md:hidden min-w-[48px] min-h-[48px] flex items-center justify-center"
+            className="lg:hidden min-w-[48px] min-h-[48px] flex items-center justify-center"
             aria-label="关闭侧边栏"
           >
             <X className="w-5 h-5" />
@@ -222,8 +222,9 @@ export default function WorkspacePage() {
               </span>
               <button
                 onClick={() => setShowNewKb(!showNewKb)}
-                className="min-w-[36px] min-h-[36px] rounded-md hover:bg-zinc-800/50 flex items-center justify-center"
+                className="min-w-[48px] min-h-[48px] -mr-2 rounded-md hover:bg-zinc-800/50 flex items-center justify-center"
                 title="新建知识库"
+                aria-label="新建知识库"
               >
                 <Plus className="w-4 h-4" />
               </button>
@@ -352,7 +353,7 @@ export default function WorkspacePage() {
           <div className="flex items-center gap-3">
             <button
               onClick={() => setSidebarOpen(true)}
-              className="md:hidden min-w-[48px] min-h-[48px] -ml-2 flex items-center justify-center"
+              className="lg:hidden min-w-[48px] min-h-[48px] -ml-2 flex items-center justify-center"
               aria-label="打开侧边栏"
             >
               <Menu className="w-5 h-5" />
@@ -379,6 +380,22 @@ export default function WorkspacePage() {
               <p className={`text-sm max-w-md ${subtleText}`}>
                 在左侧选择或创建一个知识库并上传文档，即可体验向量 + 全文混合检索与引用溯源。
               </p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-4 w-full max-w-2xl text-left">
+                {[
+                  "总结当前知识库的核心内容",
+                  "列出文档中提到的关键技术指标",
+                  "对比不同方案的优缺点与适用场景",
+                ].map((q) => (
+                  <button
+                    key={q}
+                    type="button"
+                    onClick={() => setInput(q)}
+                    className={`p-3.5 rounded-xl border text-xs leading-relaxed transition-all duration-150 hover:border-emerald-500/60 hover:-translate-y-0.5 ${panelBg}`}
+                  >
+                    {q}
+                  </button>
+                ))}
+              </div>
             </div>
           ) : (
             messages.map((msg) => (
