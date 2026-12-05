@@ -15,14 +15,6 @@ services:
         sync: false
       - key: DB_PASSWORD
         sync: false
-      - key: REDIS_HOST
-        sync: false
-      - key: REDIS_PORT
-        value: "6379"
-      - key: REDIS_PASSWORD
-        sync: false
-      - key: REDIS_SSL
-        value: "true"
       - key: AI_BASE_URL
         sync: false
       - key: AI_API_KEY
@@ -35,6 +27,8 @@ services:
         sync: false
       - key: AI_EMBEDDING_MODEL
         sync: false
+      - key: AI_EMBEDDING_DIMENSIONS
+        value: "1024"
       - key: JWT_SECRET
         generateValue: true
       - key: JWT_EXPIRATION_MS

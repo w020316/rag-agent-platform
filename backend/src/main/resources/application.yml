@@ -35,6 +35,7 @@ langchain4j:
       base-url: ${AI_EMBEDDING_BASE_URL:${AI_BASE_URL:https://api.siliconflow.cn/v1}}
       api-key: ${AI_EMBEDDING_API_KEY:${AI_API_KEY:sk-placeholder}}
       model-name: ${AI_EMBEDDING_MODEL:BAAI/bge-m3}
+      dimensions: ${AI_EMBEDDING_DIMENSIONS:}
 
 mybatis-plus:
   configuration:
