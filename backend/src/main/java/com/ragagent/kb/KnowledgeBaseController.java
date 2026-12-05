@@ -60,6 +60,12 @@ public class KnowledgeBaseController {
         if (kb == null) {
             throw new BizException(404, "知识库不存在或无权限");
         }
+        if (file == null || file.isEmpty()) {
+            throw new BizException(400, "上传文件不能为空");
+        }
+        if (file.getSize() > 10 * 1024 * 1024) {
+            throw new BizException(400, "单文件大小不能超过 10MB");
+        }
         String content = new String(file.getBytes(), StandardCharsets.UTF_8);
         String originalName = file.getOriginalFilename() != null ? file.getOriginalFilename() : "untitled.txt";
 
