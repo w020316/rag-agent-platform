@@ -53,6 +53,12 @@ public class DocumentIngestService {
     }
 
     public List<String> splitText(String text, int chunkSize, int overlap) {
+        if (chunkSize <= 0) {
+            throw new IllegalArgumentException("chunkSize must be positive");
+        }
+        if (overlap < 0 || overlap >= chunkSize) {
+            throw new IllegalArgumentException("overlap must be >= 0 and < chunkSize");
+        }
         List<String> result = new ArrayList<>();
         if (text == null || text.isBlank()) {
             return result;
