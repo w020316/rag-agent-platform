@@ -15,6 +15,7 @@ import {
   ChevronDown,
   ChevronUp,
   LogOut,
+  Square,
 } from "lucide-react";
 import { api, Citation, KbDocument, KnowledgeBase, streamChat } from "../lib/api";
 
@@ -44,8 +45,10 @@ export default function WorkspacePage() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [streaming, setStreaming] = useState(false);
+  const [coldStartHint, setColdStartHint] = useState(false);
   const [expandedCitations, setExpandedCitations] = useState<Record<string, boolean>>({});
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     const savedUser = localStorage.getItem("nexusrag_user");
@@ -167,30 +170,60 @@ export default function WorkspacePage() {
     setMessages((prev) => [...prev, userMsg, assistantMsg]);
     setInput("");
     setStreaming(true);
+    setColdStartHint(false);
 
-    await streamChat(selectedKbId, userMsg.content, {
-      onCitations: (citations) => {
-        setMessages((prev) =>
-          prev.map((m) => (m.id === assistantId ? { ...m, citations } : m))
-        );
-      },
-      onToken: (text) => {
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === assistantId ? { ...m, content: m.content + text } : m
-          )
-        );
-      },
-      onDone: () => setStreaming(false),
-      onError: (err) => {
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === assistantId ? { ...m, content: `请求出错：${err}` } : m
-          )
-        );
-        setStreaming(false);
-      },
-    });
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const coldTimer = setTimeout(() => setColdStartHint(true), 3000);
+
+    try {
+      await streamChat(
+        selectedKbId,
+        userMsg.content,
+        {
+          onCitations: (citations) => {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === assistantId ? { ...m, citations } : m))
+            );
+          },
+          onToken: (text) => {
+            clearTimeout(coldTimer);
+            setColdStartHint(false);
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId ? { ...m, content: m.content + text } : m
+              )
+            );
+          },
+          onDone: () => {
+            clearTimeout(coldTimer);
+            setColdStartHint(false);
+            setStreaming(false);
+          },
+          onError: (err) => {
+            clearTimeout(coldTimer);
+            setColdStartHint(false);
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId ? { ...m, content: `请求出错：${err}` } : m
+              )
+            );
+            setStreaming(false);
+          },
+        },
+        controller.signal
+      );
+    } catch {
+      clearTimeout(coldTimer);
+      setColdStartHint(false);
+      setStreaming(false);
+    }
+  }
+
+  function handleStop() {
+    abortRef.current?.abort();
+    setColdStartHint(false);
+    setStreaming(false);
   }
 
   const themeBg = darkMode ? "bg-zinc-950 text-zinc-100" : "bg-zinc-50 text-zinc-900";
@@ -301,7 +334,7 @@ export default function WorkspacePage() {
                   <span>上传</span>
                   <input
                     type="file"
-                    accept=".txt,.md"
+                    accept=".pdf,.docx,.txt,.md,.csv,.json"
                     onChange={handleUpload}
                     className="hidden"
                   />
@@ -309,7 +342,7 @@ export default function WorkspacePage() {
               </div>
               <div className="space-y-1.5">
                 {docs.length === 0 ? (
-                  <p className={`text-xs py-2 ${subtleText}`}>支持上传 .md / .txt 文档</p>
+                  <p className={`text-xs py-2 ${subtleText}`}>支持上传 .pdf / .docx / .md / .txt 文档</p>
                 ) : (
                   docs.map((doc) => (
                     <div
@@ -485,14 +518,29 @@ export default function WorkspacePage() {
               placeholder="输入你的问题，按 Enter 发送..."
               className="flex-1 bg-transparent px-3 py-2.5 text-sm focus:outline-none"
             />
-            <button
-              type="submit"
-              disabled={streaming || !input.trim()}
-              className="min-w-[48px] min-h-[48px] rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white flex items-center justify-center transition-colors"
-              aria-label="发送消息"
-            >
-              <Send className="w-4 h-4" />
-            </button>
+            {coldStartHint && streaming && (
+              <span className="text-xs text-amber-400 px-2 shrink-0">唤醒中…</span>
+            )}
+            {streaming ? (
+              <button
+                type="button"
+                onClick={handleStop}
+                className="min-w-[48px] min-h-[48px] rounded-xl bg-red-600/90 hover:bg-red-500 text-white flex items-center justify-center transition-colors shrink-0"
+                aria-label="停止生成"
+                title="停止生成"
+              >
+                <Square className="w-4 h-4" />
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={!input.trim()}
+                className="min-w-[48px] min-h-[48px] rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white flex items-center justify-center transition-colors shrink-0"
+                aria-label="发送消息"
+              >
+                <Send className="w-4 h-4" />
+              </button>
+            )}
           </form>
         </div>
       </main>

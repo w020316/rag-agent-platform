@@ -101,7 +101,8 @@ export async function streamChat(
     onToken: (text: string) => void;
     onDone: () => void;
     onError: (err: string) => void;
-  }
+  },
+  signal?: AbortSignal
 ) {
   const token = getToken();
   const res = await fetch(`${API_BASE}/api/chat/stream`, {
@@ -111,6 +112,7 @@ export async function streamChat(
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
     body: JSON.stringify({ kbId, question }),
+    signal,
   });
 
   if (!res.ok || !res.body) {
