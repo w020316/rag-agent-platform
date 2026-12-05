@@ -1,0 +1,72 @@
+-- Enable pgvector extension (Supabase supports this natively)
+CREATE EXTENSION IF NOT EXISTS vector;
+
+-- Users & Multi-tenant isolation
+CREATE TABLE IF NOT EXISTS sys_user (
+    id BIGSERIAL PRIMARY KEY,
+    username VARCHAR(64) NOT NULL UNIQUE,
+    password_hash VARCHAR(255) NOT NULL,
+    email VARCHAR(128),
+    tenant_id BIGINT NOT NULL DEFAULT 1,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Knowledge Base
+CREATE TABLE IF NOT EXISTS knowledge_base (
+    id BIGSERIAL PRIMARY KEY,
+    tenant_id BIGINT NOT NULL,
+    owner_id BIGINT NOT NULL,
+    name VARCHAR(128) NOT NULL,
+    description TEXT,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Document
+CREATE TABLE IF NOT EXISTS kb_document (
+    id BIGSERIAL PRIMARY KEY,
+    kb_id BIGINT NOT NULL REFERENCES knowledge_base(id) ON DELETE CASCADE,
+    tenant_id BIGINT NOT NULL,
+    file_name VARCHAR(255) NOT NULL,
+    file_type VARCHAR(32) NOT NULL,
+    status VARCHAR(32) NOT NULL DEFAULT 'PENDING', -- PENDING, PROCESSING, READY, FAILED
+    chunk_count INT NOT NULL DEFAULT 0,
+    error_message TEXT,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Document Chunks with pgvector (1024 dims for BAAI/bge-m3) + tsvector for hybrid search
+CREATE TABLE IF NOT EXISTS kb_chunk (
+    id BIGSERIAL PRIMARY KEY,
+    doc_id BIGINT NOT NULL REFERENCES kb_document(id) ON DELETE CASCADE,
+    kb_id BIGINT NOT NULL,
+    tenant_id BIGINT NOT NULL,
+    chunk_index INT NOT NULL,
+    content TEXT NOT NULL,
+    embedding vector(1024),
+    content_tsv tsvector GENERATED ALWAYS AS (to_tsvector('simple', content)) STORED,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_kb_chunk_embedding ON kb_chunk USING ivfflat (embedding vector_cosine_ops) WITH (lists = 100);
+CREATE INDEX IF NOT EXISTS idx_kb_chunk_tsv ON kb_chunk USING gin (content_tsv);
+CREATE INDEX IF NOT EXISTS idx_kb_chunk_kb_tenant ON kb_chunk (kb_id, tenant_id);
+
+-- Chat Session & Messages
+CREATE TABLE IF NOT EXISTS chat_session (
+    id BIGSERIAL PRIMARY KEY,
+    tenant_id BIGINT NOT NULL,
+    user_id BIGINT NOT NULL,
+    kb_id BIGINT,
+    title VARCHAR(128) NOT NULL DEFAULT '新对话',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS chat_message (
+    id BIGSERIAL PRIMARY KEY,
+    session_id BIGINT NOT NULL REFERENCES chat_session(id) ON DELETE CASCADE,
+    role VARCHAR(16) NOT NULL, -- user, assistant, tool
+    content TEXT NOT NULL,
+    citations JSONB,
+    token_usage INT DEFAULT 0,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);

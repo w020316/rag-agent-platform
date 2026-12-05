@@ -1,0 +1,37 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: rag-agent-backend
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/rag_agent}
+    username: ${DB_USERNAME:postgres}
+    password: ${DB_PASSWORD:postgres}
+    driver-class-name: org.postgresql.Driver
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      ssl:
+        enabled: ${REDIS_SSL:false}
+  ai:
+    openai:
+      base-url: ${AI_BASE_URL:https://api.siliconflow.cn}
+      api-key: ${AI_API_KEY:sk-placeholder}
+      chat:
+        options:
+          model: ${AI_CHAT_MODEL:Qwen/Qwen2.5-7B-Instruct}
+          temperature: 0.3
+      embedding:
+        options:
+          model: ${AI_EMBEDDING_MODEL:BAAI/bge-m3}
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+
+jwt:
+  secret: ${JWT_SECRET:change-this-to-a-256-bit-secret-key-in-production}
+  expiration-ms: ${JWT_EXPIRATION_MS:86400000}

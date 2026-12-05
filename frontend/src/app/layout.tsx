@@ -1,0 +1,21 @@
+import type { Metadata } from "next";
+import "./globals.css";
+
+export const metadata: Metadata = {
+  title: "NexusRAG — 企业级智能知识库与 Agent 问答平台",
+  description: "基于 Spring AI + pgvector 混合检索与 Tool Calling 的零成本企业级 RAG 平台",
+};
+
+export default function RootLayout({
+  children,
+}: Readonly<{
+  children: React.ReactNode;
+}>) {
+  return (
+    <html lang="zh-CN" suppressHydrationWarning>
+      <body className="antialiased bg-zinc-950 text-zinc-100 min-h-screen">
+        {children}
+      </body>
+    </html>
+  );
+}
