@@ -4,11 +4,14 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.ragagent.common.ApiResponse;
 import com.ragagent.common.BizException;
 import com.ragagent.rag.HybridSearchService;
+import com.ragagent.rag.RerankService;
 import com.ragagent.security.TenantContext;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -17,7 +20,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 @RestController
-@RequestMapping("/api/kb")
+@RequestMapping({"/api/kb", "/api/kbs"})
 @RequiredArgsConstructor
 public class KnowledgeBaseController {
 
@@ -26,6 +29,8 @@ public class KnowledgeBaseController {
     private final DocumentIngestService ingestService;
     private final DocumentParserService parserService;
     private final HybridSearchService hybridSearchService;
+    private final RerankService rerankService;
+    private final JdbcTemplate jdbcTemplate;
 
     @Data
     public static class CreateKbReq {
@@ -69,11 +74,8 @@ public class KnowledgeBaseController {
         if (file.getSize() > 10 * 1024 * 1024) {
             throw new BizException(400, "单文件大小不能超过 10MB");
         }
-        String content = parserService.parse(file);
-        if (content.isBlank()) {
-            throw new BizException(400, "未能从文件中提取到有效文本内容");
-        }
         String originalName = file.getOriginalFilename() != null ? file.getOriginalFilename() : "untitled.txt";
+        byte[] fileBytes = file.getBytes();
 
         KbDocument doc = new KbDocument();
         doc.setKbId(kbId);
@@ -84,7 +86,7 @@ public class KnowledgeBaseController {
         doc.setChunkCount(0);
         docMapper.insert(doc);
 
-        ingestService.ingestAsync(doc.getId(), kbId, tenantId, content);
+        ingestService.ingestAsync(doc.getId(), kbId, tenantId, fileBytes, originalName);
         return ApiResponse.ok(doc);
     }
 
@@ -95,8 +97,25 @@ public class KnowledgeBaseController {
         private Integer topK = 5;
     }
 
+    @Data
+    @AllArgsConstructor
+    public static class SearchDebugResp {
+        private String query;
+        private long latencyMs;
+        private List<RerankService.RerankResult> chunks;
+    }
+
+    @Data
+    @AllArgsConstructor
+    public static class ChunkPreview {
+        private Long id;
+        private Long docId;
+        private Integer chunkIndex;
+        private String content;
+    }
+
     @PostMapping("/{kbId}/search-debug")
-    public ApiResponse<List<HybridSearchService.RetrievedChunk>> searchDebug(
+    public ApiResponse<SearchDebugResp> searchDebug(
             @PathVariable Long kbId,
             @Valid @RequestBody SearchDebugReq req) {
         Long tenantId = TenantContext.getTenantId();
@@ -106,8 +125,36 @@ public class KnowledgeBaseController {
         if (kb == null) {
             throw new BizException(404, "知识库不存在或无权限");
         }
+        long start = System.currentTimeMillis();
         int k = req.getTopK() != null ? Math.min(Math.max(req.getTopK(), 1), 20) : 5;
-        return ApiResponse.ok(hybridSearchService.search(kbId, tenantId, req.getQuery(), k));
+        List<HybridSearchService.RetrievedChunk> candidates = hybridSearchService.search(kbId, tenantId, req.getQuery(), k * 2);
+        List<RerankService.RerankResult> reranked = rerankService.rerank(req.getQuery(), candidates, k);
+        long latencyMs = System.currentTimeMillis() - start;
+        return ApiResponse.ok(new SearchDebugResp(req.getQuery(), latencyMs, reranked));
+    }
+
+    @GetMapping("/{kbId}/documents/{docId}/chunks")
+    public ApiResponse<List<ChunkPreview>> listDocumentChunks(
+            @PathVariable Long kbId,
+            @PathVariable Long docId) {
+        Long tenantId = TenantContext.getTenantId();
+        KnowledgeBase kb = kbMapper.selectOne(new LambdaQueryWrapper<KnowledgeBase>()
+                .eq(KnowledgeBase::getId, kbId)
+                .eq(KnowledgeBase::getTenantId, tenantId));
+        if (kb == null) {
+            throw new BizException(404, "知识库不存在或无权限");
+        }
+        List<ChunkPreview> chunks = jdbcTemplate.query(
+                "SELECT id, doc_id, chunk_index, content FROM kb_chunk WHERE kb_id = ? AND doc_id = ? AND tenant_id = ? ORDER BY chunk_index ASC",
+                (rs, rowNum) -> new ChunkPreview(
+                        rs.getLong("id"),
+                        rs.getLong("doc_id"),
+                        rs.getInt("chunk_index"),
+                        rs.getString("content")
+                ),
+                kbId, docId, tenantId
+        );
+        return ApiResponse.ok(chunks);
     }
 
     @GetMapping("/{kbId}/documents")
@@ -117,5 +164,48 @@ public class KnowledgeBaseController {
                 .eq(KbDocument::getTenantId, TenantContext.getTenantId())
                 .orderByDesc(KbDocument::getId));
         return ApiResponse.ok(docs);
+    }
+
+    @DeleteMapping("/{kbId}")
+    public ApiResponse<Void> deleteKb(@PathVariable Long kbId) {
+        Long tenantId = TenantContext.getTenantId();
+        KnowledgeBase kb = kbMapper.selectOne(new LambdaQueryWrapper<KnowledgeBase>()
+                .eq(KnowledgeBase::getId, kbId)
+                .eq(KnowledgeBase::getTenantId, tenantId));
+        if (kb == null) {
+            throw new BizException(404, "知识库不存在或无权限");
+        }
+        jdbcTemplate.update("DELETE FROM kb_chunk WHERE kb_id = ? AND tenant_id = ?", kbId, tenantId);
+        docMapper.delete(new LambdaQueryWrapper<KbDocument>()
+                .eq(KbDocument::getKbId, kbId)
+                .eq(KbDocument::getTenantId, tenantId));
+        kbMapper.delete(new LambdaQueryWrapper<KnowledgeBase>()
+                .eq(KnowledgeBase::getId, kbId)
+                .eq(KnowledgeBase::getTenantId, tenantId));
+        return ApiResponse.ok(null);
+    }
+
+    @DeleteMapping("/{kbId}/documents/{docId}")
+    public ApiResponse<Void> deleteDocument(@PathVariable Long kbId, @PathVariable Long docId) {
+        Long tenantId = TenantContext.getTenantId();
+        KnowledgeBase kb = kbMapper.selectOne(new LambdaQueryWrapper<KnowledgeBase>()
+                .eq(KnowledgeBase::getId, kbId)
+                .eq(KnowledgeBase::getTenantId, tenantId));
+        if (kb == null) {
+            throw new BizException(404, "知识库不存在或无权限");
+        }
+        KbDocument doc = docMapper.selectOne(new LambdaQueryWrapper<KbDocument>()
+                .eq(KbDocument::getId, docId)
+                .eq(KbDocument::getKbId, kbId)
+                .eq(KbDocument::getTenantId, tenantId));
+        if (doc == null) {
+            throw new BizException(404, "文档不存在或无权限");
+        }
+        jdbcTemplate.update("DELETE FROM kb_chunk WHERE kb_id = ? AND doc_id = ? AND tenant_id = ?", kbId, docId, tenantId);
+        docMapper.delete(new LambdaQueryWrapper<KbDocument>()
+                .eq(KbDocument::getId, docId)
+                .eq(KbDocument::getKbId, kbId)
+                .eq(KbDocument::getTenantId, tenantId));
+        return ApiResponse.ok(null);
     }
 }

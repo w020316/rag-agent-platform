@@ -24,6 +24,68 @@ export interface Citation {
   score: number;
 }
 
+export interface Conversation {
+  id: number;
+  title: string;
+  kbId: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ConversationMessage {
+  id: number;
+  conversationId: number;
+  role: "user" | "assistant";
+  content: string;
+  citations?: Citation[];
+  createdAt: string;
+}
+
+export interface SearchDebugChunk {
+  chunkId: number;
+  docId: number;
+  fileName?: string;
+  content: string;
+  vectorScore?: number;
+  fulltextScore?: number;
+  rerankScore?: number;
+  score?: number;
+}
+
+export interface SearchDebugResponse {
+  chunks: SearchDebugChunk[];
+  latencyMs?: number;
+  query?: string;
+}
+
+export interface DocumentChunk {
+  id: number;
+  chunkIndex?: number;
+  content: string;
+  tokenCount?: number;
+  metadata?: Record<string, unknown>;
+}
+
+export interface RagTrace {
+  id: number | string;
+  query: string;
+  latencyMs: number;
+  tokenUsage?: number;
+  promptTokens?: number;
+  completionTokens?: number;
+  chunkIds?: number[];
+  createdAt: string;
+}
+
+export interface McpTool {
+  name: string;
+  description: string;
+  endpointUrl: string;
+  method?: string;
+  headers?: Record<string, string>;
+  createdAt?: string;
+}
+
 function getToken(): string | null {
   if (typeof window === "undefined") return null;
   return localStorage.getItem("nexusrag_token");
@@ -81,7 +143,17 @@ export const api = {
       body: JSON.stringify({ name, description }),
     }),
 
+  deleteKnowledgeBase: (kbId: number) =>
+    request<void>(`/api/kb/${kbId}`, {
+      method: "DELETE",
+    }),
+
   listDocs: (kbId: number) => request<KbDocument[]>(`/api/kb/${kbId}/documents`),
+
+  deleteDocument: (kbId: number, docId: number) =>
+    request<void>(`/api/kb/${kbId}/documents/${docId}`, {
+      method: "DELETE",
+    }),
 
   uploadDoc: (kbId: number, file: File) => {
     const formData = new FormData();
@@ -91,6 +163,52 @@ export const api = {
       body: formData,
     });
   },
+
+  listConversations: () => request<Conversation[]>("/api/conversations"),
+
+  createConversation: (title: string, kbId: number | null = null) =>
+    request<Conversation>("/api/conversations", {
+      method: "POST",
+      body: JSON.stringify({ title, kbId }),
+    }),
+
+  getMessages: (conversationId: number) =>
+    request<ConversationMessage[]>(`/api/conversations/${conversationId}/messages`),
+
+  renameConversation: (id: number, title: string) =>
+    request<Conversation>(`/api/conversations/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ title }),
+    }),
+
+  deleteConversation: (id: number) =>
+    request<void>(`/api/conversations/${id}`, {
+      method: "DELETE",
+    }),
+
+  listMcpTools: () => request<McpTool[]>("/api/mcp/tools"),
+
+  registerMcpTool: (data: Omit<McpTool, "createdAt">) =>
+    request<McpTool>("/api/mcp/tools", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+
+  deleteMcpTool: (name: string) =>
+    request<void>(`/api/mcp/tools/${encodeURIComponent(name)}`, {
+      method: "DELETE",
+    }),
+
+  searchDebug: (kbId: number, query: string, topK = 5) =>
+    request<SearchDebugResponse>(`/api/kb/${kbId}/search-debug`, {
+      method: "POST",
+      body: JSON.stringify({ query, topK }),
+    }),
+
+  getDocumentChunks: (kbId: number, docId: number) =>
+    request<DocumentChunk[]>(`/api/kb/${kbId}/documents/${docId}/chunks`),
+
+  listTraces: () => request<RagTrace[]>("/api/traces"),
 };
 
 export async function streamChat(
@@ -102,7 +220,8 @@ export async function streamChat(
     onDone: () => void;
     onError: (err: string) => void;
   },
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  conversationId?: number | null
 ) {
   const token = getToken();
   const res = await fetch(`${API_BASE}/api/chat/stream`, {
@@ -111,7 +230,7 @@ export async function streamChat(
       "Content-Type": "application/json",
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
-    body: JSON.stringify({ kbId, question }),
+    body: JSON.stringify({ kbId, question, conversationId: conversationId ?? undefined }),
     signal,
   });
 
