@@ -56,7 +56,23 @@ export default function WorkspacePage() {
     } else {
       setAuthModal(true);
     }
+    const onUnauthorized = () => {
+      setUsername(null);
+      setAuthModal(true);
+    };
+    window.addEventListener("nexusrag:unauthorized", onUnauthorized);
+    return () => window.removeEventListener("nexusrag:unauthorized", onUnauthorized);
   }, []);
+
+  useEffect(() => {
+    if (!selectedKbId) return;
+    const hasPending = docs.some((d) => d.status === "PENDING" || d.status === "PROCESSING");
+    if (!hasPending) return;
+    const timer = setInterval(() => {
+      loadDocs(selectedKbId);
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [selectedKbId, docs]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });

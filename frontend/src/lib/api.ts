@@ -42,11 +42,22 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   }
 
   const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
-  const json = await res.json();
+  if (res.status === 401 && typeof window !== "undefined") {
+    localStorage.removeItem("nexusrag_token");
+    localStorage.removeItem("nexusrag_user");
+    window.dispatchEvent(new Event("nexusrag:unauthorized"));
+  }
+  const text = await res.text();
+  let json: { code?: number; message?: string; data?: T };
+  try {
+    json = JSON.parse(text);
+  } catch {
+    throw new Error(res.ok ? "响应格式异常" : `服务暂不可用 (${res.status})`);
+  }
   if (json.code !== 200) {
     throw new Error(json.message || "请求失败");
   }
-  return json.data;
+  return json.data as T;
 }
 
 export const api = {
