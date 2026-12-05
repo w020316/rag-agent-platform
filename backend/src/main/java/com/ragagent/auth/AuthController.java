@@ -45,8 +45,10 @@ public class AuthController {
         user.setUsername(req.getUsername());
         user.setPasswordHash(passwordEncoder.encode(req.getPassword()));
         user.setEmail(req.getEmail());
-        user.setTenantId(1L);
+        user.setTenantId(0L);
         userMapper.insert(user);
+        user.setTenantId(user.getId());
+        userMapper.updateById(user);
 
         String token = jwtTokenProvider.generateToken(user.getId(), user.getTenantId(), user.getUsername());
         return ApiResponse.ok(Map.of("token", token, "username", user.getUsername(), "tenantId", user.getTenantId()));

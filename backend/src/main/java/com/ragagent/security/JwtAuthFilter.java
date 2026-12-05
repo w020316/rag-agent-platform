@@ -28,11 +28,19 @@ public class JwtAuthFilter extends OncePerRequestFilter {
             String header = request.getHeader("Authorization");
             if (StringUtils.hasText(header) && header.startsWith("Bearer ")) {
                 String token = header.substring(7);
-                TenantContext.UserPrincipal principal = jwtTokenProvider.parseToken(token);
-                TenantContext.set(principal);
-                UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(
-                        principal, null, Collections.emptyList());
-                SecurityContextHolder.getContext().setAuthentication(auth);
+                try {
+                    TenantContext.UserPrincipal principal = jwtTokenProvider.parseToken(token);
+                    TenantContext.set(principal);
+                    UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(
+                            principal, null, Collections.emptyList());
+                    SecurityContextHolder.getContext().setAuthentication(auth);
+                } catch (Exception e) {
+                    SecurityContextHolder.clearContext();
+                    response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+                    response.setContentType("application/json;charset=UTF-8");
+                    response.getWriter().write("{\"code\":401,\"message\":\"登录已过期或凭证无效\"}");
+                    return;
+                }
             }
             filterChain.doFilter(request, response);
         } finally {
