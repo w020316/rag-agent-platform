@@ -1,6 +1,7 @@
 package com.ragagent.kb;
 
 import dev.langchain4j.data.embedding.Embedding;
+import dev.langchain4j.data.segment.TextSegment;
 import dev.langchain4j.model.embedding.EmbeddingModel;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -22,6 +23,7 @@ public class DocumentIngestService {
 
     private static final int CHUNK_SIZE = 500;
     private static final int CHUNK_OVERLAP = 80;
+    private static final int EMBED_BATCH_SIZE = 16;
 
     @Async
     public void ingestAsync(Long docId, Long kbId, Long tenantId, String text) {
@@ -32,14 +34,22 @@ public class DocumentIngestService {
 
         try {
             List<String> chunks = splitText(text, CHUNK_SIZE, CHUNK_OVERLAP);
-            for (int i = 0; i < chunks.size(); i++) {
-                String chunk = chunks.get(i);
-                Embedding embedding = embeddingModel.embed(chunk).content();
-                String vectorLiteral = toPgVectorLiteral(embedding.vector());
-                jdbcTemplate.update(
-                        "INSERT INTO kb_chunk (doc_id, kb_id, tenant_id, chunk_index, content, embedding) VALUES (?, ?, ?, ?, ?, ?::vector)",
-                        docId, kbId, tenantId, i, chunk, vectorLiteral
-                );
+            int chunkIndex = 0;
+            for (int start = 0; start < chunks.size(); start += EMBED_BATCH_SIZE) {
+                List<String> batch = chunks.subList(start, Math.min(start + EMBED_BATCH_SIZE, chunks.size()));
+                List<TextSegment> segments = batch.stream().map(TextSegment::from).toList();
+                List<Embedding> embeddings = embedWithRetry(segments);
+
+                for (int i = 0; i < batch.size(); i++) {
+                    String vectorLiteral = toPgVectorLiteral(embeddings.get(i).vector());
+                    jdbcTemplate.update(
+                            "INSERT INTO kb_chunk (doc_id, kb_id, tenant_id, chunk_index, content, embedding) VALUES (?, ?, ?, ?, ?, ?::vector)",
+                            docId, kbId, tenantId, chunkIndex++, batch.get(i), vectorLiteral
+                    );
+                }
+                if (start + EMBED_BATCH_SIZE < chunks.size()) {
+                    Thread.sleep(500);
+                }
             }
             update.setStatus("READY");
             update.setChunkCount(chunks.size());
@@ -50,6 +60,22 @@ public class DocumentIngestService {
             update.setErrorMessage(e.getMessage());
             documentMapper.updateById(update);
         }
+    }
+
+    private List<Embedding> embedWithRetry(List<TextSegment> segments) throws InterruptedException {
+        RuntimeException lastError = null;
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            try {
+                return embeddingModel.embedAll(segments).content();
+            } catch (RuntimeException e) {
+                lastError = e;
+                log.warn("Embedding attempt {}/3 failed: {}", attempt, e.getMessage());
+                if (attempt < 3) {
+                    Thread.sleep(2000L * attempt);
+                }
+            }
+        }
+        throw lastError;
     }
 
     public List<String> splitText(String text, int chunkSize, int overlap) {
