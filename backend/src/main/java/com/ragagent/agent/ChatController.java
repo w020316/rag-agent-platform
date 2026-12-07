@@ -50,9 +50,15 @@ public class ChatController {
     public static class ChatReq {
         private Long kbId;
         private Long conversationId;
+        /** 兼容别名：前端或探测方传 convId 时等价于 conversationId */
+        private Long convId;
         private Integer topK = 4;
         @NotBlank(message = "问题不能为空")
         private String question;
+
+        public Long resolveConversationId() {
+            return conversationId != null ? conversationId : convId;
+        }
     }
 
     @PostMapping(value = "/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -62,7 +68,7 @@ public class ChatController {
         TenantContext.UserPrincipal principal = TenantContext.get();
         Long tenantId = TenantContext.getTenantId();
         Long userId = TenantContext.getUserId();
-        Long conversationId = req.getConversationId();
+        Long conversationId = req.resolveConversationId();
         int topK = req.getTopK() != null ? Math.min(Math.max(req.getTopK(), 1), 10) : 4;
 
         String historySection = "";
@@ -88,7 +94,8 @@ public class ChatController {
                     ? List.of()
                     : rerankService.rerank(req.getQuestion(), rawChunks, topK);
             chunks = reranked.stream()
-                    .map(r -> new HybridSearchService.RetrievedChunk(r.getChunkId(), r.getDocId(), r.getContent(), r.getRerankScore()))
+                    .map(r -> new HybridSearchService.RetrievedChunk(r.getChunkId(), r.getDocId(), r.getContent(),
+                            r.getRerankScore(), r.getVectorScore(), r.getFulltextScore()))
                     .toList();
         } catch (Exception e) {
             log.warn("Retrieval failed before streaming: {}", e.getMessage());

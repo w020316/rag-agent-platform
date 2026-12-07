@@ -26,6 +26,7 @@ public class ConversationService {
         conversation.setUserId(userId);
         conversation.setKbId(kbId);
         conversation.setTitle(title != null && !title.isBlank() ? title.trim() : "新对话");
+        conversation.setCreatedAt(java.time.LocalDateTime.now());
         conversationMapper.insert(conversation);
         return conversation;
     }

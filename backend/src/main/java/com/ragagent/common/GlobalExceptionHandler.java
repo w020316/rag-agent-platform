@@ -13,6 +13,8 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.servlet.NoHandlerFoundException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 @Slf4j
 @RestControllerAdvice
@@ -58,6 +60,12 @@ public class GlobalExceptionHandler {
     public ApiResponse<Void> handleBadRequest(Exception e) {
         log.warn("Bad request: {}", e.getMessage());
         return ApiResponse.error(400, e.getMessage() == null ? "请求参数不合法" : e.getMessage());
+    }
+
+    @ExceptionHandler({NoHandlerFoundException.class, NoResourceFoundException.class})
+    @ResponseStatus(HttpStatus.NOT_FOUND)
+    public ApiResponse<Void> handleNotFound(Exception e) {
+        return ApiResponse.error(404, "请求的资源不存在");
     }
 
     @ExceptionHandler(Exception.class)

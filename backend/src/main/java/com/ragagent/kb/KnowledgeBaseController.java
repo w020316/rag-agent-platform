@@ -46,6 +46,7 @@ public class KnowledgeBaseController {
         kb.setOwnerId(TenantContext.getUserId());
         kb.setName(req.getName());
         kb.setDescription(req.getDescription());
+        kb.setCreatedAt(java.time.LocalDateTime.now());
         kbMapper.insert(kb);
         return ApiResponse.ok(kb);
     }
