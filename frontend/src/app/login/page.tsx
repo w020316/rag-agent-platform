@@ -16,6 +16,7 @@ export default function LoginPage() {
   const [authError, setAuthError] = useState("");
   const [touched, setTouched] = useState({ username: false, password: false });
   const [submitting, setSubmitting] = useState(false);
+  const [coldStartHint, setColdStartHint] = useState(false);
 
   useEffect(() => {
     const token = localStorage.getItem("nexusrag_token");
@@ -39,6 +40,8 @@ export default function LoginPage() {
 
     setAuthError("");
     setSubmitting(true);
+    setColdStartHint(false);
+    const coldTimer = setTimeout(() => setColdStartHint(true), 3000);
     try {
       const res =
         authMode === "login"
@@ -49,8 +52,10 @@ export default function LoginPage() {
       setUsername(res.username);
       router.replace("/chat");
     } catch (err: unknown) {
-      setAuthError(err instanceof Error ? err.message : "认证失败");
+      setAuthError(err instanceof Error ? err.message : "认证失败，请稍后重试");
     } finally {
+      clearTimeout(coldTimer);
+      setColdStartHint(false);
       setSubmitting(false);
     }
   }
@@ -194,10 +199,28 @@ export default function LoginPage() {
             )}
           </div>
 
+          {coldStartHint && submitting && (
+            <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-300 space-y-1.5">
+              <p>正在唤醒后端服务（首次冷启动约需 30–60 秒），请稍候...</p>
+              <div className="w-full h-1 rounded-full bg-amber-500/20 overflow-hidden">
+                <div className="h-full w-2/3 rounded-full bg-amber-400 animate-pulse" />
+              </div>
+            </div>
+          )}
+
           {authError && (
-            <div className="flex items-center gap-2 p-3 rounded-xl bg-[#DC2626]/10 border border-[#DC2626]/30 text-xs text-red-400">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{authError}</span>
+            <div className="flex items-center justify-between gap-2 p-3 rounded-xl bg-[#DC2626]/10 border border-[#DC2626]/30 text-xs text-red-400">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{authError}</span>
+              </div>
+              <button
+                type="submit"
+                disabled={submitting}
+                className="px-2.5 py-1 rounded-lg bg-red-500/20 hover:bg-red-500/30 text-red-300 font-medium shrink-0 transition-colors"
+              >
+                重试
+              </button>
             </div>
           )}
 

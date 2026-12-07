@@ -91,6 +91,30 @@ function getToken(): string | null {
   return localStorage.getItem("nexusrag_token");
 }
 
+async function fetchWithRetry(
+  url: string,
+  options: RequestInit,
+  retries = 1
+): Promise<Response> {
+  try {
+    const res = await fetch(url, options);
+    if ((res.status === 502 || res.status === 503 || res.status === 504) && retries > 0) {
+      await new Promise((r) => setTimeout(r, 1500));
+      return fetchWithRetry(url, options, retries - 1);
+    }
+    return res;
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw err;
+    }
+    if (retries > 0) {
+      await new Promise((r) => setTimeout(r, 1500));
+      return fetchWithRetry(url, options, retries - 1);
+    }
+    throw new Error("网络请求失败，后端服务可能正在冷启动唤醒中，请稍后重试");
+  }
+}
+
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = getToken();
   const headers: Record<string, string> = {
@@ -103,7 +127,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     headers["Content-Type"] = "application/json";
   }
 
-  const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
+  const res = await fetchWithRetry(`${API_BASE}${path}`, { ...options, headers }, 1);
   if (res.status === 401 && typeof window !== "undefined") {
     localStorage.removeItem("nexusrag_token");
     localStorage.removeItem("nexusrag_user");
