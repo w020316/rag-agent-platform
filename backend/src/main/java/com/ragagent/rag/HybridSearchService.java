@@ -29,6 +29,9 @@ public class HybridSearchService {
         private Double vectorScore;
         private Double fulltextScore;
 
+        public RetrievedChunk() {
+        }
+
         public RetrievedChunk(Long chunkId, Long docId, String content, double score) {
             this(chunkId, docId, content, score, null, null);
         }
