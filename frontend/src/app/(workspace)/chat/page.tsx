@@ -14,9 +14,10 @@ import {
   Send,
   Sparkles,
   Square,
+  Wrench,
   X,
 } from "lucide-react";
-import { api, Citation, streamChat } from "../../../lib/api";
+import { api, Citation, streamChat, ToolCallEvent } from "../../../lib/api";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
 
 interface ChatMessage {
@@ -24,6 +25,7 @@ interface ChatMessage {
   role: "user" | "assistant";
   content: string;
   citations?: Citation[];
+  toolCalls?: ToolCallEvent[];
   stopped?: boolean;
 }
 
@@ -43,6 +45,7 @@ export default function ChatPage() {
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
+  const [topK, setTopK] = useState(4);
   const [coldStartHint, setColdStartHint] = useState(false);
   const [expandedCitations, setExpandedCitations] = useState<Record<string, boolean>>({});
   const [activeCitationKey, setActiveCitationKey] = useState<string | null>(null);
@@ -87,8 +90,11 @@ export default function ChatPage() {
   async function handleSend(e: React.FormEvent) {
     e.preventDefault();
     if (!input.trim() || streaming) return;
+    await submitQuestion(input.trim());
+  }
 
-    const questionText = input.trim();
+  async function submitQuestion(questionText: string) {
+    if (!questionText || streaming) return;
     let convId = activeConversationId;
 
     if (!convId) {
@@ -146,6 +152,17 @@ export default function ChatPage() {
               )
             );
           },
+          onToolCall: (toolCall) => {
+            clearTimeout(coldTimer);
+            setColdStartHint(false);
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? { ...m, toolCalls: [...(m.toolCalls ?? []), toolCall] }
+                  : m
+              )
+            );
+          },
           onDone: () => {
             clearTimeout(coldTimer);
             setColdStartHint(false);
@@ -156,14 +173,22 @@ export default function ChatPage() {
             setColdStartHint(false);
             setMessages((prev) =>
               prev.map((m) =>
-                m.id === assistantId ? { ...m, content: `请求出错：${err}` } : m
+                m.id === assistantId
+                  ? {
+                      ...m,
+                      content: m.content
+                        ? `${m.content}\n\n[请求中断：${err}]`
+                        : `请求出错：${err}`,
+                    }
+                  : m
               )
             );
             setStreaming(false);
           },
         },
         controller.signal,
-        convId
+        convId,
+        topK
       );
     } catch {
       clearTimeout(coldTimer);
@@ -235,7 +260,7 @@ export default function ChatPage() {
     if (streaming) return;
     for (let i = assistantIdx - 1; i >= 0; i--) {
       if (messages[i].role === "user") {
-        setInput(messages[i].content);
+        void submitQuestion(messages[i].content);
         break;
       }
     }
@@ -397,8 +422,34 @@ export default function ChatPage() {
                           aria-label="重新生成"
                         >
                           <RotateCcw className="w-3.5 h-3.5" />
-                          <span>重填提问</span>
+                          <span>重新生成</span>
                         </button>
+                      </div>
+                    )}
+
+                    {msg.toolCalls && msg.toolCalls.length > 0 && (
+                      <div className="space-y-1.5">
+                        {msg.toolCalls.map((tc, tIdx) => (
+                          <div
+                            key={`${msg.id}-tc-${tIdx}`}
+                            className={`px-3 py-2 rounded-xl border text-xs space-y-1 ${cardBg}`}
+                          >
+                            <div className="flex items-center gap-1.5 font-medium text-[#2563EB]">
+                              <Wrench className="w-3.5 h-3.5" />
+                              <span>调用工具：{tc.name}</span>
+                            </div>
+                            {tc.arguments && (
+                              <div className={`text-[11px] font-mono break-all ${subtleText}`}>
+                                入参：{tc.arguments}
+                              </div>
+                            )}
+                            {tc.result && (
+                              <div className={`text-[11px] break-all ${subtleText}`}>
+                                返回：{tc.result}
+                              </div>
+                            )}
+                          </div>
+                        ))}
                       </div>
                     )}
 
@@ -527,22 +578,34 @@ export default function ChatPage() {
           </div>
 
           <div className="flex items-center justify-between px-2 pt-1 border-t border-inherit">
-            <div className="flex items-center gap-1.5">
-              <Database className={`w-3.5 h-3.5 ${subtleText}`} />
+            <div className="flex items-center gap-3">
+              <div className="flex items-center gap-1.5">
+                <Database className={`w-3.5 h-3.5 ${subtleText}`} />
+                <select
+                  value={selectedKbId ?? ""}
+                  onChange={(e) =>
+                    setSelectedKbId(e.target.value ? Number(e.target.value) : null)
+                  }
+                  aria-label="选择知识库"
+                  className={`text-xs py-1 pr-2 rounded-md bg-transparent focus:outline-none ${subtleText}`}
+                >
+                  <option value="">不使用知识库</option>
+                  {knowledgeBases.map((kb) => (
+                    <option key={kb.id} value={kb.id}>
+                      {kb.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
               <select
-                value={selectedKbId ?? ""}
-                onChange={(e) =>
-                  setSelectedKbId(e.target.value ? Number(e.target.value) : null)
-                }
-                aria-label="选择知识库"
-                className={`text-xs py-1 pr-2 rounded-md bg-transparent focus:outline-none ${subtleText}`}
+                value={topK}
+                onChange={(e) => setTopK(Number(e.target.value))}
+                aria-label="检索 TopK"
+                className={`text-xs py-1 px-1.5 rounded-md bg-transparent focus:outline-none ${subtleText}`}
               >
-                <option value="">不使用知识库</option>
-                {knowledgeBases.map((kb) => (
-                  <option key={kb.id} value={kb.id}>
-                    {kb.name}
-                  </option>
-                ))}
+                <option value={4}>Top-4</option>
+                <option value={6}>Top-6</option>
+                <option value={8}>Top-8</option>
               </select>
             </div>
             <span className={`text-[11px] ${subtleText}`}>

@@ -94,8 +94,10 @@ CREATE TABLE IF NOT EXISTS message (
 
 -- Default admin user (password: admin123)
 INSERT INTO sys_user (username, password_hash, email, tenant_id)
-VALUES ('admin', '$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy', 'admin@nexusrag.local', 1)
-ON CONFLICT (username) DO NOTHING;
+VALUES ('admin', '$2a$10$M1yDpSTiHHGr2MhKDFMFp.f3CNW2MQEF5ShyVzwnnNwkAS8TvyfoC', 'admin@nexusrag.local', 1)
+ON CONFLICT (username) DO UPDATE
+SET password_hash = EXCLUDED.password_hash
+WHERE sys_user.password_hash = '$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy';
 
 -- RAG Observability Traces
 CREATE TABLE IF NOT EXISTS rag_trace (
@@ -113,4 +115,16 @@ CREATE TABLE IF NOT EXISTS rag_trace (
 );
 
 CREATE INDEX IF NOT EXISTS idx_rag_trace_tenant_created ON rag_trace (tenant_id, created_at DESC);
+
+-- Registered MCP Tools
+CREATE TABLE IF NOT EXISTS mcp_tool (
+    id BIGSERIAL PRIMARY KEY,
+    tenant_id BIGINT NOT NULL DEFAULT 0,
+    name VARCHAR(128) NOT NULL,
+    description TEXT,
+    endpoint_url VARCHAR(512) NOT NULL,
+    method VARCHAR(16) NOT NULL DEFAULT 'POST',
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (tenant_id, name)
+);
 

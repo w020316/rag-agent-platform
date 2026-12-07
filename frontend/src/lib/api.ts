@@ -24,6 +24,12 @@ export interface Citation {
   score: number;
 }
 
+export interface ToolCallEvent {
+  name: string;
+  arguments: string;
+  result: string;
+}
+
 export interface Conversation {
   id: number;
   title: string;
@@ -196,8 +202,22 @@ export const api = {
       body: JSON.stringify({ title, kbId }),
     }),
 
-  getMessages: (conversationId: number) =>
-    request<ConversationMessage[]>(`/api/conversations/${conversationId}/messages`),
+  getMessages: async (conversationId: number) => {
+    const list = await request<ConversationMessage[]>(`/api/conversations/${conversationId}/messages`);
+    return list.map((m) => ({
+      ...m,
+      citations:
+        typeof m.citations === "string"
+          ? (() => {
+              try {
+                return JSON.parse(m.citations as unknown as string) as Citation[];
+              } catch {
+                return [];
+              }
+            })()
+          : m.citations,
+    }));
+  },
 
   renameConversation: (id: number, title: string) =>
     request<Conversation>(`/api/conversations/${id}`, {
@@ -241,11 +261,13 @@ export async function streamChat(
   callbacks: {
     onCitations: (citations: Citation[]) => void;
     onToken: (text: string) => void;
+    onToolCall?: (toolCall: ToolCallEvent) => void;
     onDone: () => void;
     onError: (err: string) => void;
   },
   signal?: AbortSignal,
-  conversationId?: number | null
+  conversationId?: number | null,
+  topK?: number
 ) {
   const token = getToken();
   const res = await fetch(`${API_BASE}/api/chat/stream`, {
@@ -254,18 +276,65 @@ export async function streamChat(
       "Content-Type": "application/json",
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
-    body: JSON.stringify({ kbId, question, conversationId: conversationId ?? undefined }),
+    body: JSON.stringify({
+      kbId,
+      question,
+      conversationId: conversationId ?? undefined,
+      topK: topK ?? undefined,
+    }),
     signal,
   });
 
+  if (res.status === 401 && typeof window !== "undefined") {
+    localStorage.removeItem("nexusrag_token");
+    localStorage.removeItem("nexusrag_user");
+    window.dispatchEvent(new Event("nexusrag:unauthorized"));
+  }
+
   if (!res.ok || !res.body) {
-    callbacks.onError("无法连接流式问答服务");
+    let message = `无法连接流式问答服务 (${res.status})`;
+    try {
+      const errText = await res.text();
+      const parsed = JSON.parse(errText);
+      if (parsed?.message) message = parsed.message;
+    } catch {
+      // keep fallback message
+    }
+    callbacks.onError(message);
     return;
   }
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  let doneCalled = false;
+
+  const dispatchEventBlock = (rawEvent: string) => {
+    const lines = rawEvent.split("\n");
+    let eventName = "message";
+    let dataStr = "";
+    for (const line of lines) {
+      if (line.startsWith("event:")) eventName = line.slice(6).trim();
+      if (line.startsWith("data:")) dataStr += line.slice(5).trim();
+    }
+    if (!dataStr) return;
+
+    if (eventName === "citations") {
+      callbacks.onCitations(JSON.parse(dataStr));
+    } else if (eventName === "tool_call") {
+      callbacks.onToolCall?.(JSON.parse(dataStr));
+    } else if (eventName === "error") {
+      const parsed = JSON.parse(dataStr);
+      callbacks.onError(parsed.message || "服务暂时不可用，请稍后重试");
+      doneCalled = true;
+    } else if (eventName === "token") {
+      const parsed = JSON.parse(dataStr);
+      callbacks.onToken(parsed.text || "");
+    } else if (eventName === "done") {
+      doneCalled = true;
+      callbacks.onDone();
+    }
+  };
 
   while (true) {
     const { done, value } = await reader.read();
@@ -276,23 +345,14 @@ export async function streamChat(
     buffer = events.pop() || "";
 
     for (const rawEvent of events) {
-      const lines = rawEvent.split("\n");
-      let eventName = "message";
-      let dataStr = "";
-      for (const line of lines) {
-        if (line.startsWith("event:")) eventName = line.slice(6).trim();
-        if (line.startsWith("data:")) dataStr += line.slice(5).trim();
-      }
-      if (!dataStr) continue;
-
-      if (eventName === "citations") {
-        callbacks.onCitations(JSON.parse(dataStr));
-      } else if (eventName === "token") {
-        const parsed = JSON.parse(dataStr);
-        callbacks.onToken(parsed.text || "");
-      } else if (eventName === "done") {
-        callbacks.onDone();
-      }
+      dispatchEventBlock(rawEvent);
     }
+  }
+
+  if (buffer.trim()) {
+    dispatchEventBlock(buffer);
+  }
+  if (!doneCalled) {
+    callbacks.onDone();
   }
 }

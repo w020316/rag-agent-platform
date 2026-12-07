@@ -24,6 +24,7 @@ public class McpToolController {
         private String description;
         @NotBlank(message = "工具端点 URL 不能为空")
         private String endpointUrl;
+        private String method = "POST";
     }
 
     @GetMapping
@@ -33,7 +34,7 @@ public class McpToolController {
 
     @PostMapping
     public ApiResponse<McpToolRegistry.McpToolDefinition> register(@Valid @RequestBody RegisterMcpToolReq req) {
-        mcpToolRegistry.registerTool(req.getName(), req.getDescription(), req.getEndpointUrl());
+        mcpToolRegistry.registerTool(req.getName(), req.getDescription(), req.getEndpointUrl(), req.getMethod());
         return ApiResponse.ok(mcpToolRegistry.getTool(req.getName()));
     }
 

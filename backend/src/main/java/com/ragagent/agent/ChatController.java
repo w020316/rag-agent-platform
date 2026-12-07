@@ -6,13 +6,17 @@ import com.ragagent.rag.RerankService;
 import com.ragagent.security.TenantContext;
 import com.ragagent.session.ConversationService;
 import com.ragagent.session.Message;
+import dev.langchain4j.agent.tool.P;
+import dev.langchain4j.agent.tool.Tool;
+import dev.langchain4j.memory.chat.MessageWindowChatMemory;
 import dev.langchain4j.model.chat.StreamingChatLanguageModel;
-import dev.langchain4j.model.chat.response.ChatResponse;
-import dev.langchain4j.model.chat.response.StreamingChatResponseHandler;
+import dev.langchain4j.service.AiServices;
+import dev.langchain4j.service.TokenStream;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -23,6 +27,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
+@Slf4j
 @RestController
 @RequestMapping("/api/chat")
 @RequiredArgsConstructor
@@ -35,11 +40,17 @@ public class ChatController {
     private final RerankService rerankService;
     private final ConversationService conversationService;
     private final TraceService traceService;
+    private final AgentTools agentTools;
+
+    interface RagAssistant {
+        TokenStream chat(String userMessage);
+    }
 
     @Data
     public static class ChatReq {
         private Long kbId;
         private Long conversationId;
+        private Integer topK = 4;
         @NotBlank(message = "问题不能为空")
         private String question;
     }
@@ -48,9 +59,11 @@ public class ChatController {
     public SseEmitter stream(@Valid @RequestBody ChatReq req) {
         long startTime = System.currentTimeMillis();
         SseEmitter emitter = new SseEmitter(120_000L);
+        TenantContext.UserPrincipal principal = TenantContext.get();
         Long tenantId = TenantContext.getTenantId();
         Long userId = TenantContext.getUserId();
         Long conversationId = req.getConversationId();
+        int topK = req.getTopK() != null ? Math.min(Math.max(req.getTopK(), 1), 10) : 4;
 
         String historySection = "";
         if (conversationId != null) {
@@ -64,15 +77,30 @@ public class ChatController {
             conversationService.saveUserMessage(conversationId, req.getQuestion());
         }
 
-        List<HybridSearchService.RetrievedChunk> rawChunks = req.getKbId() != null
-                ? hybridSearchService.search(req.getKbId(), tenantId, req.getQuestion(), 8)
-                : List.of();
-        List<RerankService.RerankResult> reranked = rawChunks.isEmpty()
-                ? List.of()
-                : rerankService.rerank(req.getQuestion(), rawChunks, 4);
-        List<HybridSearchService.RetrievedChunk> chunks = reranked.stream()
-                .map(r -> new HybridSearchService.RetrievedChunk(r.getChunkId(), r.getDocId(), r.getContent(), r.getRerankScore()))
-                .toList();
+        List<HybridSearchService.RetrievedChunk> rawChunks;
+        List<RerankService.RerankResult> reranked;
+        List<HybridSearchService.RetrievedChunk> chunks;
+        try {
+            rawChunks = req.getKbId() != null
+                    ? hybridSearchService.search(req.getKbId(), tenantId, req.getQuestion(), topK * 2)
+                    : List.of();
+            reranked = rawChunks.isEmpty()
+                    ? List.of()
+                    : rerankService.rerank(req.getQuestion(), rawChunks, topK);
+            chunks = reranked.stream()
+                    .map(r -> new HybridSearchService.RetrievedChunk(r.getChunkId(), r.getDocId(), r.getContent(), r.getRerankScore()))
+                    .toList();
+        } catch (Exception e) {
+            log.warn("Retrieval failed before streaming: {}", e.getMessage());
+            try {
+                String msg = e.getMessage() != null ? e.getMessage() : "知识库检索服务暂不可用";
+                emitter.send(SseEmitter.event().name("error").data(Map.of("message", msg)));
+                emitter.complete();
+            } catch (IOException ex) {
+                emitter.completeWithError(e);
+            }
+            return emitter;
+        }
 
         String context = chunks.isEmpty()
                 ? "无知识库参考内容。"
@@ -128,40 +156,115 @@ public class ChatController {
         emitter.onCompletion(persistAssistant);
         emitter.onTimeout(persistAssistant);
 
-        streamingChatModel.chat(prompt, new StreamingChatResponseHandler() {
-            @Override
-            public void onPartialResponse(String partialResponse) {
-                fullResponse.append(partialResponse);
-                try {
-                    emitter.send(SseEmitter.event().name("token").data(Map.of("text", partialResponse)));
-                } catch (IOException e) {
+        RagAssistant assistant = AiServices.builder(RagAssistant.class)
+                .streamingChatLanguageModel(streamingChatModel)
+                .chatMemory(MessageWindowChatMemory.withMaxMessages(10))
+                .tools(new TenantScopedTools(agentTools, principal))
+                .build();
+
+        TokenStream tokenStream = assistant.chat(prompt);
+        tokenStream
+                .onPartialResponse(partialResponse -> {
+                    fullResponse.append(partialResponse);
+                    try {
+                        emitter.send(SseEmitter.event().name("token").data(Map.of("text", partialResponse)));
+                    } catch (IOException e) {
+                        persistAssistant.run();
+                        emitter.completeWithError(e);
+                    }
+                })
+                .onToolExecuted(toolExecution -> {
+                    try {
+                        String toolName = toolExecution.request() != null && toolExecution.request().name() != null
+                                ? toolExecution.request().name()
+                                : "unknown";
+                        String args = toolExecution.request() != null ? toolExecution.request().arguments() : "";
+                        String result = toolExecution.result() != null ? toolExecution.result() : "";
+                        if (result.length() > 500) {
+                            result = result.substring(0, 500) + "...";
+                        }
+                        emitter.send(SseEmitter.event().name("tool_call").data(Map.of(
+                                "name", toolName,
+                                "arguments", args != null ? args : "",
+                                "result", result
+                        )));
+                    } catch (IOException e) {
+                        log.debug("Failed to send tool_call SSE event: {}", e.getMessage());
+                    }
+                })
+                .onCompleteResponse(completeResponse -> {
+                    if (completeResponse != null && completeResponse.tokenUsage() != null
+                            && completeResponse.tokenUsage().totalTokenCount() != null) {
+                        tokenUsage.set(completeResponse.tokenUsage().totalTokenCount());
+                    }
                     persistAssistant.run();
-                    emitter.completeWithError(e);
-                }
-            }
-
-            @Override
-            public void onCompleteResponse(ChatResponse completeResponse) {
-                if (completeResponse != null && completeResponse.tokenUsage() != null
-                        && completeResponse.tokenUsage().totalTokenCount() != null) {
-                    tokenUsage.set(completeResponse.tokenUsage().totalTokenCount());
-                }
-                persistAssistant.run();
-                try {
-                    emitter.send(SseEmitter.event().name("done").data("[DONE]"));
-                    emitter.complete();
-                } catch (IOException e) {
-                    emitter.completeWithError(e);
-                }
-            }
-
-            @Override
-            public void onError(Throwable error) {
-                persistAssistant.run();
-                emitter.completeWithError(error);
-            }
-        });
+                    try {
+                        emitter.send(SseEmitter.event().name("done").data("[DONE]"));
+                        emitter.complete();
+                    } catch (IOException e) {
+                        emitter.completeWithError(e);
+                    }
+                })
+                .onError(error -> {
+                    log.warn("Streaming chat error: {}", error.getMessage());
+                    persistAssistant.run();
+                    try {
+                        String errMsg = error.getMessage() != null ? error.getMessage() : "模型服务暂时不可用";
+                        emitter.send(SseEmitter.event().name("error").data(Map.of("message", errMsg)));
+                        emitter.complete();
+                    } catch (IOException ex) {
+                        emitter.completeWithError(error);
+                    }
+                })
+                .start();
 
         return emitter;
+    }
+
+    static class TenantScopedTools {
+        private final AgentTools delegate;
+        private final TenantContext.UserPrincipal principal;
+
+        TenantScopedTools(AgentTools delegate, TenantContext.UserPrincipal principal) {
+            this.delegate = delegate;
+            this.principal = principal;
+        }
+
+        private <T> T withTenant(java.util.function.Supplier<T> action) {
+            TenantContext.UserPrincipal prev = TenantContext.get();
+            if (principal != null) {
+                TenantContext.set(principal);
+            }
+            try {
+                return action.get();
+            } finally {
+                if (prev != null) {
+                    TenantContext.set(prev);
+                } else {
+                    TenantContext.clear();
+                }
+            }
+        }
+
+        @Tool("获取当前系统时间，用于回答与时间、日期相关的问题")
+        public String getCurrentTime() {
+            return withTenant(delegate::getCurrentTime);
+        }
+
+        @Tool("查询指定知识库的文档统计信息，包括名称和已就绪的文档数量")
+        public String getKnowledgeBaseStats(@P("知识库ID") Long kbId) {
+            return withTenant(() -> delegate.getKnowledgeBaseStats(kbId));
+        }
+
+        @Tool("列出所有已注册的外部 MCP 工具及其功能描述")
+        public String listMcpTools() {
+            return withTenant(delegate::listMcpTools);
+        }
+
+        @Tool("调用已注册的外部 MCP 工具，传入工具名称和 JSON 格式的参数")
+        public String callMcpTool(@P("MCP 工具名称") String toolName,
+                                  @P("JSON 格式的参数字符串，例如 {\"query\":\"test\"}") String argumentsJson) {
+            return withTenant(() -> delegate.callMcpTool(toolName, argumentsJson));
+        }
     }
 }

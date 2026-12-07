@@ -13,6 +13,7 @@ export default function KnowledgeBasePage() {
     setKnowledgeBases,
     setSelectedKbId,
     setSidebarOpen,
+    showToast,
   } = useWorkspaceStore();
 
   const [docs, setDocs] = useState<KbDocument[]>([]);
@@ -46,7 +47,12 @@ export default function KnowledgeBasePage() {
   useEffect(() => {
     if (!selectedKbId) return;
     const hasPending = docs.some(
-      (d) => d.status === "PENDING" || d.status === "PROCESSING"
+      (d) =>
+        d.status === "PENDING" ||
+        d.status === "PROCESSING" ||
+        (d.status as string) === "PARSING" ||
+        (d.status as string) === "CHUNKING" ||
+        (d.status as string) === "EMBEDDING"
     );
     if (!hasPending) return;
     const timer = setInterval(() => {
@@ -58,19 +64,27 @@ export default function KnowledgeBasePage() {
   async function handleCreateKb(e: React.FormEvent) {
     e.preventDefault();
     if (!newKbName.trim()) return;
-    const kb = await api.createKb(newKbName.trim(), newKbDesc.trim());
-    setKnowledgeBases([kb, ...knowledgeBases]);
-    setSelectedKbId(kb.id);
-    setDocs([]);
-    setNewKbName("");
-    setNewKbDesc("");
-    setShowNewKb(false);
+    try {
+      const kb = await api.createKb(newKbName.trim(), newKbDesc.trim());
+      setKnowledgeBases([kb, ...knowledgeBases]);
+      setSelectedKbId(kb.id);
+      setDocs([]);
+      setNewKbName("");
+      setNewKbDesc("");
+      setShowNewKb(false);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "创建知识库失败");
+    }
   }
 
   async function uploadFile(file: File) {
     if (!selectedKbId) return;
-    const doc = await api.uploadDoc(selectedKbId, file);
-    setDocs((prev) => [doc, ...prev]);
+    try {
+      const doc = await api.uploadDoc(selectedKbId, file);
+      setDocs((prev) => [doc, ...prev]);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "上传文档失败");
+    }
   }
 
   async function handleUpload(e: React.ChangeEvent<HTMLInputElement>) {
@@ -100,8 +114,8 @@ export default function KnowledgeBasePage() {
         setSelectedKbId(remaining.length > 0 ? remaining[0].id : null);
         setDocs([]);
       }
-    } catch {
-      // ignore error
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "删除知识库失败");
     }
   }
 
@@ -115,8 +129,8 @@ export default function KnowledgeBasePage() {
       if (previewDoc?.id === docId) {
         setPreviewDoc(null);
       }
-    } catch {
-      // ignore error
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "删除文档失败");
     }
   }
 
@@ -376,10 +390,22 @@ export default function KnowledgeBasePage() {
                             ? "bg-[#059669]/15 text-[#059669]"
                             : doc.status === "FAILED"
                             ? "bg-[#DC2626]/15 text-[#DC2626]"
-                            : "bg-[#D97706]/15 text-[#D97706]"
+                            : "bg-[#D97706]/15 text-[#D97706] animate-pulse"
                         }`}
                       >
-                        {doc.status}
+                        {doc.status === "READY"
+                          ? "已就绪 READY"
+                          : doc.status === "FAILED"
+                          ? "失败 FAILED"
+                          : doc.status === "PENDING"
+                          ? "排队中"
+                          : (doc.status as string) === "PARSING"
+                          ? "解析中"
+                          : (doc.status as string) === "CHUNKING"
+                          ? "切片中"
+                          : (doc.status as string) === "EMBEDDING"
+                          ? "向量化中"
+                          : "处理中"}
                       </span>
                       <button
                         type="button"

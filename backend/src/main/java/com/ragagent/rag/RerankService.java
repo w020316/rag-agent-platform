@@ -42,6 +42,13 @@ public class RerankService {
         private String content;
         private double baseScore;
         private double rerankScore;
+        private Double vectorScore;
+        private Double fulltextScore;
+        private double score;
+
+        public RerankResult(Long chunkId, Long docId, String content, double baseScore, double rerankScore) {
+            this(chunkId, docId, content, baseScore, rerankScore, null, null, rerankScore);
+        }
     }
 
     public List<RerankResult> rerank(String query, List<HybridSearchService.RetrievedChunk> chunks, int topK) {
@@ -87,7 +94,10 @@ public class RerankService {
             double score = item.has("relevance_score") ? item.get("relevance_score").asDouble() : item.path("score").asDouble(0.0);
             if (idx >= 0 && idx < chunks.size()) {
                 HybridSearchService.RetrievedChunk c = chunks.get(idx);
-                reranked.add(new RerankResult(c.getChunkId(), c.getDocId(), c.getContent(), c.getScore(), score));
+                reranked.add(new RerankResult(
+                        c.getChunkId(), c.getDocId(), c.getContent(),
+                        c.getScore(), score, c.getVectorScore(), c.getFulltextScore(), score
+                ));
             }
         }
         reranked.sort(Comparator.comparingDouble(RerankResult::getRerankScore).reversed());
@@ -101,7 +111,10 @@ public class RerankService {
         for (HybridSearchService.RetrievedChunk c : chunks) {
             double lexicalOverlap = computeOverlap(queryTerms, c.getContent());
             double combined = 0.65 * c.getScore() + 0.35 * lexicalOverlap;
-            results.add(new RerankResult(c.getChunkId(), c.getDocId(), c.getContent(), c.getScore(), combined));
+            results.add(new RerankResult(
+                    c.getChunkId(), c.getDocId(), c.getContent(),
+                    c.getScore(), combined, c.getVectorScore(), c.getFulltextScore(), combined
+            ));
         }
 
         results.sort(Comparator.comparingDouble(RerankResult::getRerankScore).reversed());

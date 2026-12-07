@@ -40,7 +40,13 @@ public class DocumentIngestService {
             processText(docId, kbId, tenantId, text);
         } catch (Exception e) {
             log.error("Document ingest failed for docId={}", docId, e);
-            updateStatus(docId, "FAILED", null, e.getMessage());
+            String msg = e.getMessage() != null && !e.getMessage().isBlank()
+                    ? e.getMessage()
+                    : e.getClass().getSimpleName();
+            if (msg.length() > 500) {
+                msg = msg.substring(0, 500);
+            }
+            updateStatus(docId, "FAILED", null, msg);
         }
     }
 
@@ -50,7 +56,13 @@ public class DocumentIngestService {
             processText(docId, kbId, tenantId, text);
         } catch (Exception e) {
             log.error("Document ingest failed for docId={}", docId, e);
-            updateStatus(docId, "FAILED", null, e.getMessage());
+            String msg = e.getMessage() != null && !e.getMessage().isBlank()
+                    ? e.getMessage()
+                    : e.getClass().getSimpleName();
+            if (msg.length() > 500) {
+                msg = msg.substring(0, 500);
+            }
+            updateStatus(docId, "FAILED", null, msg);
         }
     }
 
@@ -76,7 +88,7 @@ public class DocumentIngestService {
                 Thread.sleep(500);
             }
         }
-        updateStatus(docId, "COMPLETED", chunks.size(), null);
+        updateStatus(docId, "READY", chunks.size(), null);
     }
 
     private void updateStatus(Long docId, String status, Integer chunkCount, String errorMessage) {

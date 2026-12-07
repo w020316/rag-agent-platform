@@ -1,13 +1,18 @@
 package com.ragagent.session;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ragagent.common.ApiResponse;
+import com.ragagent.rag.HybridSearchService;
 import com.ragagent.security.TenantContext;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 @RestController
@@ -16,6 +21,7 @@ import java.util.List;
 public class ConversationController {
 
     private final ConversationService conversationService;
+    private final ObjectMapper objectMapper;
 
     @Data
     public static class CreateConversationReq {
@@ -43,13 +49,46 @@ public class ConversationController {
         ));
     }
 
+    @Data
+    @AllArgsConstructor
+    public static class MessageItem {
+        private Long id;
+        private Long conversationId;
+        private String role;
+        private String content;
+        private List<HybridSearchService.RetrievedChunk> citations;
+        private LocalDateTime createdAt;
+    }
+
     @GetMapping("/{id}/messages")
-    public ApiResponse<List<Message>> listMessages(@PathVariable Long id) {
-        return ApiResponse.ok(conversationService.listMessages(
+    public ApiResponse<List<MessageItem>> listMessages(@PathVariable Long id) {
+        List<Message> messages = conversationService.listMessages(
                 id,
                 TenantContext.getTenantId(),
                 TenantContext.getUserId()
-        ));
+        );
+        List<MessageItem> items = messages.stream()
+                .map(m -> new MessageItem(
+                        m.getId(),
+                        m.getConversationId(),
+                        m.getRole(),
+                        m.getContent(),
+                        parseCitations(m.getCitations()),
+                        m.getCreatedAt()
+                ))
+                .toList();
+        return ApiResponse.ok(items);
+    }
+
+    private List<HybridSearchService.RetrievedChunk> parseCitations(String json) {
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            return objectMapper.readValue(json, new TypeReference<>() {});
+        } catch (Exception e) {
+            return List.of();
+        }
     }
 
     @Data

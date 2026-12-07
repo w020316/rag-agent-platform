@@ -102,8 +102,8 @@ export function Sidebar() {
       if (activeConversationId === id) {
         setActiveConversationId(null);
       }
-    } catch {
-      // ignore error
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "删除对话失败");
     }
   }
 

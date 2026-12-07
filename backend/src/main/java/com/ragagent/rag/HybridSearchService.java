@@ -26,6 +26,12 @@ public class HybridSearchService {
         private Long docId;
         private String content;
         private double score;
+        private Double vectorScore;
+        private Double fulltextScore;
+
+        public RetrievedChunk(Long chunkId, Long docId, String content, double score) {
+            this(chunkId, docId, content, score, null, null);
+        }
     }
 
     public List<RetrievedChunk> search(Long kbId, Long tenantId, String query, int topK) {
@@ -49,11 +55,17 @@ public class HybridSearchService {
 
         // 3. RRF 融合排序
         Map<Long, Double> rrfScores = new HashMap<>();
+        Map<Long, Double> vectorRankScores = new HashMap<>();
+        Map<Long, Double> ftsRankScores = new HashMap<>();
         for (int i = 0; i < vectorIds.size(); i++) {
-            rrfScores.merge(vectorIds.get(i), 1.0 / (RRF_K + i + 1), Double::sum);
+            Long id = vectorIds.get(i);
+            rrfScores.merge(id, 1.0 / (RRF_K + i + 1), Double::sum);
+            vectorRankScores.putIfAbsent(id, 1.0 / (i + 1));
         }
         for (int i = 0; i < ftsIds.size(); i++) {
-            rrfScores.merge(ftsIds.get(i), 1.0 / (RRF_K + i + 1), Double::sum);
+            Long id = ftsIds.get(i);
+            rrfScores.merge(id, 1.0 / (RRF_K + i + 1), Double::sum);
+            ftsRankScores.putIfAbsent(id, 1.0 / (i + 1));
         }
 
         List<Long> topIds = rrfScores.entrySet().stream()
@@ -72,7 +84,14 @@ public class HybridSearchService {
         params.add(tenantId);
         List<RetrievedChunk> chunks = jdbcTemplate.query(sql, (rs, rowNum) -> {
             Long id = rs.getLong("id");
-            return new RetrievedChunk(id, rs.getLong("doc_id"), rs.getString("content"), rrfScores.getOrDefault(id, 0.0));
+            return new RetrievedChunk(
+                    id,
+                    rs.getLong("doc_id"),
+                    rs.getString("content"),
+                    rrfScores.getOrDefault(id, 0.0),
+                    vectorRankScores.getOrDefault(id, 0.0),
+                    ftsRankScores.getOrDefault(id, 0.0)
+            );
         }, params.toArray());
 
         chunks.sort(Comparator.comparingDouble(RetrievedChunk::getScore).reversed());
