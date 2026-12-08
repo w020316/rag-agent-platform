@@ -1,8 +1,8 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Activity, Menu, RefreshCw, Search } from "lucide-react";
-import { api, RagTrace, SearchDebugChunk } from "../../../lib/api";
+import { Activity, Download, Menu, RefreshCw, Save, Search, Trash2 } from "lucide-react";
+import { api, EvalAnnotation, RagEval, RagTrace, SearchDebugChunk } from "../../../lib/api";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
 
 function ScoreBar({
@@ -62,6 +62,7 @@ export default function DebugPage() {
     selectedKbId,
     setSelectedKbId,
     setSidebarOpen,
+    showToast,
   } = useWorkspaceStore();
 
   const [query, setQuery] = useState("");
@@ -71,10 +72,31 @@ export default function DebugPage() {
   const [chunks, setChunks] = useState<SearchDebugChunk[]>([]);
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const [relevanceMap, setRelevanceMap] = useState<Record<number, boolean | null>>({});
+  const [savingEval, setSavingEval] = useState(false);
 
   const [traces, setTraces] = useState<RagTrace[]>([]);
   const [tracesLoading, setTracesLoading] = useState(false);
   const [tracesError, setTracesError] = useState<string | null>(null);
+
+  // M-10：评估记录历史
+  const [evals, setEvals] = useState<RagEval[]>([]);
+  const [evalsLoading, setEvalsLoading] = useState(false);
+
+  async function loadEvals() {
+    setEvalsLoading(true);
+    try {
+      const list = await api.listEvaluations();
+      setEvals(Array.isArray(list) ? list : []);
+    } catch {
+      setEvals([]);
+    } finally {
+      setEvalsLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    loadEvals();
+  }, []);
 
   async function loadTraces() {
     setTracesLoading(true);
@@ -93,6 +115,90 @@ export default function DebugPage() {
   useEffect(() => {
     loadTraces();
   }, []);
+
+  /** M-10：保存当前评估结果 */
+  async function handleSaveEval() {
+    const annotated = chunks.filter((c) => relevanceMap[c.chunkId] !== undefined && relevanceMap[c.chunkId] !== null);
+    if (annotated.length === 0 || !query.trim()) {
+      showToast("请先执行检索并标注至少一条相关性结果", "error");
+      return;
+    }
+    const relevantCount = annotated.filter((c) => relevanceMap[c.chunkId] === true).length;
+    const precision = relevantCount / annotated.length;
+    const firstRelIdx = chunks.findIndex((c) => relevanceMap[c.chunkId] === true);
+    const mrr = firstRelIdx >= 0 ? 1 / (firstRelIdx + 1) : null;
+    const annotations: EvalAnnotation[] = annotated.map((c) => ({
+      chunkId: c.chunkId,
+      relevant: relevanceMap[c.chunkId] === true,
+    }));
+    setSavingEval(true);
+    try {
+      await api.saveEvaluation({
+        kbId: selectedKbId,
+        query: query.trim(),
+        topK,
+        annotations,
+        precisionK: precision,
+        mrr,
+      });
+      showToast("评估结果已保存，可在下方历史记录中查看与导出", "success");
+      await loadEvals();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "保存评估失败");
+    } finally {
+      setSavingEval(false);
+    }
+  }
+
+  /** M-10：导出评估历史（JSON / CSV） */
+  function handleExportEvals(format: "json" | "csv") {
+    if (evals.length === 0) {
+      showToast("暂无评估记录可导出", "error");
+      return;
+    }
+    let content: string;
+    let mime: string;
+    if (format === "json") {
+      content = JSON.stringify(evals, null, 2);
+      mime = "application/json;charset=utf-8";
+    } else {
+      const header = "id,query,topK,precision,mrr,annotated,relevant,createdAt";
+      const rows = evals.map((e) => {
+        const annotated = e.annotations?.length ?? 0;
+        const relevant = e.annotations?.filter((a) => a.relevant).length ?? 0;
+        return [
+          e.id,
+          `"${e.query.replace(/"/g, '""')}"`,
+          e.topK,
+          e.precisionK != null ? e.precisionK.toFixed(4) : "",
+          e.mrr != null ? e.mrr.toFixed(4) : "",
+          annotated,
+          relevant,
+          e.createdAt,
+        ].join(",");
+      });
+      content = "\uFEFF" + [header, ...rows].join("\n");
+      mime = "text/csv;charset=utf-8";
+    }
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `nexusrag-evaluations.${format}`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast(`已导出 ${evals.length} 条评估记录（${format.toUpperCase()}）`, "success");
+  }
+
+  async function handleDeleteEval(id: number) {
+    try {
+      await api.deleteEvaluation(id);
+      setEvals(evals.filter((e) => e.id !== id));
+      showToast("评估记录已删除", "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "删除评估记录失败");
+    }
+  }
 
   async function handleSearch(e: React.FormEvent) {
     e.preventDefault();
@@ -252,6 +358,17 @@ export default function DebugPage() {
                     <div className="flex items-center gap-4 tabular-nums">
                       <span>Precision@K: {precision !== null ? `${precision}%` : "--"}</span>
                       <span>MRR: {mrr ?? "--"}</span>
+                      {/* M-10：评估结果沉淀 */}
+                      <button
+                        type="button"
+                        onClick={handleSaveEval}
+                        disabled={savingEval || annotated.length === 0}
+                        className="px-2.5 py-1 rounded-lg bg-[#2563EB] hover:bg-blue-500 disabled:opacity-40 text-white text-[11px] font-medium inline-flex items-center gap-1 transition-colors"
+                        title="将本次标注与指标保存到评估历史"
+                      >
+                        <Save className="w-3 h-3" />
+                        {savingEval ? "保存中..." : "保存评估"}
+                      </button>
                     </div>
                   </div>
                 );
@@ -267,7 +384,10 @@ export default function DebugPage() {
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-semibold text-[#2563EB] tabular-nums">
-                      #{idx + 1} · Chunk #{c.chunkId} · 文档 #{c.docId}
+                      #{idx + 1} ·{" "}
+                      {/* B-8：展示文档内分块序号，全局 ID 仅作次要信息 */}
+                      {c.chunkIndex != null ? `第 ${c.chunkIndex + 1} 块` : `Chunk #${c.chunkId}`}
+                      {` · 文档 #${c.docId}`}
                       {c.fileName ? ` (${c.fileName})` : ""}
                     </span>
                     <div className="flex items-center gap-1.5">
@@ -377,6 +497,69 @@ export default function DebugPage() {
                   })}
                 </tbody>
               </table>
+            </div>
+          )}
+        </section>
+        {/* M-10：评估历史记录 */}
+        <section className={`p-5 rounded-2xl border space-y-4 ${cardBg}`}>
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold flex items-center gap-2">
+              <Save className="w-4 h-4 text-[#2563EB]" />
+              <span>评估历史（已沉淀 {evals.length} 条）</span>
+            </h2>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleExportEvals("json")}
+                className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-500/10 text-xs inline-flex items-center gap-1.5"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>JSON</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleExportEvals("csv")}
+                className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-500/10 text-xs inline-flex items-center gap-1.5"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>CSV</span>
+              </button>
+            </div>
+          </div>
+          {evalsLoading ? (
+            <p className={`text-xs py-3 text-center ${subtleText}`}>加载评估历史...</p>
+          ) : evals.length === 0 ? (
+            <p className={`text-xs py-3 text-center ${subtleText}`}>
+              暂无评估记录。执行检索并标注相关性后，点击「保存评估」即可沉淀结果。
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {evals.map((e) => (
+                <div
+                  key={e.id}
+                  className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-3 ${
+                    darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="font-medium truncate">{e.query}</div>
+                    <div className={`text-[11px] tabular-nums mt-0.5 ${subtleText}`}>
+                      Top-{e.topK} · Precision {(e.precisionK != null ? (e.precisionK * 100).toFixed(0) : "--")}%
+                      · MRR {e.mrr != null ? e.mrr.toFixed(2) : "--"} ·{" "}
+                      {e.annotations?.length ?? 0} 条标注 · {e.createdAt?.replace("T", " ").slice(0, 19)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteEval(e.id)}
+                    className="p-1.5 rounded-lg hover:bg-[#DC2626]/15 text-slate-400 hover:text-[#DC2626] transition-colors shrink-0"
+                    aria-label="删除评估记录"
+                    title="删除评估记录"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
             </div>
           )}
         </section>

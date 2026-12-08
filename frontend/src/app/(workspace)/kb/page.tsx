@@ -1,8 +1,21 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { BookOpen, FileText, Menu, Plus, Trash2, Upload, X } from "lucide-react";
+import {
+  BookOpen,
+  Check,
+  Eye,
+  FileText,
+  Menu,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
 import { api, DocumentChunk, KbDocument } from "../../../lib/api";
+import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
 
 export default function KnowledgeBasePage() {
@@ -19,13 +32,27 @@ export default function KnowledgeBasePage() {
   const [docs, setDocs] = useState<KbDocument[]>([]);
   const [newKbName, setNewKbName] = useState("");
   const [newKbDesc, setNewKbDesc] = useState("");
+  const [newKbChunkSize, setNewKbChunkSize] = useState(500);
+  const [newKbChunkOverlap, setNewKbChunkOverlap] = useState(80);
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [showNewKb, setShowNewKb] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const [uploadingCount, setUploadingCount] = useState(0);
 
   const [previewDoc, setPreviewDoc] = useState<KbDocument | null>(null);
   const [previewChunks, setPreviewChunks] = useState<DocumentChunk[]>([]);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
+
+  // 重命名状态（M-8）
+  const [editingKbId, setEditingKbId] = useState<number | null>(null);
+  const [editingKbName, setEditingKbName] = useState("");
+  const [editingDocId, setEditingDocId] = useState<number | null>(null);
+  const [editingDocName, setEditingDocName] = useState("");
+
+  // B-12：删除确认
+  const [deleteKbTarget, setDeleteKbTarget] = useState<{ id: number; name: string } | null>(null);
+  const [deleteDocTarget, setDeleteDocTarget] = useState<{ id: number; name: string } | null>(null);
 
   const docsLoadFailedRef = useRef(false);
 
@@ -72,77 +99,106 @@ export default function KnowledgeBasePage() {
   async function handleCreateKb(e: React.FormEvent) {
     e.preventDefault();
     if (!newKbName.trim()) {
-      // M-8：空名称提交时给出明确反馈，而非静默无响应
       showToast("请输入知识库名称后再创建");
       return;
     }
     try {
-      const kb = await api.createKb(newKbName.trim(), newKbDesc.trim());
+      const kb = await api.createKb(newKbName.trim(), newKbDesc.trim(), newKbChunkSize, newKbChunkOverlap);
       setKnowledgeBases([kb, ...knowledgeBases]);
       setSelectedKbId(kb.id);
       setDocs([]);
       setNewKbName("");
       setNewKbDesc("");
       setShowNewKb(false);
+      setShowAdvanced(false);
+      showToast(`知识库「${kb.name}」创建成功`, "success");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "创建知识库失败");
     }
   }
 
-  async function uploadFile(file: File) {
-    if (!selectedKbId) return;
+  async function uploadOneFile(file: File): Promise<boolean> {
+    if (!selectedKbId) return false;
+    // C-1：前端前置校验文件大小（后端同样限制 10MB）
+    if (file.size > 10 * 1024 * 1024) {
+      showToast(`「${file.name}」超过 10MB 上限，已跳过`, "error");
+      return false;
+    }
     try {
       const doc = await api.uploadDoc(selectedKbId, file);
       setDocs((prev) => [doc, ...prev]);
+      return true;
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "上传文档失败");
+      showToast(`「${file.name}」上传失败：${err instanceof Error ? err.message : "未知错误"}`);
+      return false;
     }
   }
 
+  /** M-5 批量上传 + C-1 大小提示 */
   async function handleUpload(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    await uploadFile(file);
+    const files = Array.from(e.target.files ?? []);
     e.target.value = "";
+    if (files.length === 0) return;
+    setUploadingCount(files.length);
+    let ok = 0;
+    for (const file of files) {
+      const success = await uploadOneFile(file);
+      if (success) ok++;
+    }
+    setUploadingCount(0);
+    if (files.length > 1) {
+      showToast(`批量上传完成：成功 ${ok}/${files.length} 个文件`, ok === files.length ? "success" : "error");
+    }
   }
 
   async function handleDrop(e: React.DragEvent<HTMLLabelElement>) {
     e.preventDefault();
     setDragging(false);
-    const file = e.dataTransfer.files?.[0];
-    if (file) {
-      await uploadFile(file);
+    const files = Array.from(e.dataTransfer.files ?? []);
+    if (files.length === 0) return;
+    setUploadingCount(files.length);
+    let ok = 0;
+    for (const file of files) {
+      const success = await uploadOneFile(file);
+      if (success) ok++;
+    }
+    setUploadingCount(0);
+    if (files.length > 1) {
+      showToast(`批量上传完成：成功 ${ok}/${files.length} 个文件`, ok === files.length ? "success" : "error");
     }
   }
 
-  async function handleDeleteKb(e: React.MouseEvent, kbId: number, kbName: string) {
-    e.stopPropagation();
-    if (!window.confirm(`确定要删除知识库「${kbName}」及其所有文档吗？`)) return;
+  async function handleConfirmDeleteKb() {
+    if (!deleteKbTarget) return;
+    const { id, name } = deleteKbTarget;
+    setDeleteKbTarget(null);
     try {
-      await api.deleteKnowledgeBase(kbId);
-      const remaining = knowledgeBases.filter((k) => k.id !== kbId);
+      await api.deleteKnowledgeBase(id);
+      const remaining = knowledgeBases.filter((k) => k.id !== id);
       setKnowledgeBases(remaining);
-      if (selectedKbId === kbId) {
+      if (selectedKbId === id) {
         setSelectedKbId(remaining.length > 0 ? remaining[0].id : null);
         setDocs([]);
       }
+      showToast(`知识库「${name}」已删除`, "success");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "删除知识库失败");
     }
   }
 
-  async function handleDeleteDoc(e: React.MouseEvent, docId: number, fileName: string) {
-    e.stopPropagation();
-    if (!selectedKbId) return;
-    if (!window.confirm(`确定要删除文档「${fileName}」吗？`)) return;
-    // L-3：乐观移除，删除后立即从列表消失，与知识库删除表现一致
+  async function handleConfirmDeleteDoc() {
+    if (!deleteDocTarget || !selectedKbId) return;
+    const { id, name } = deleteDocTarget;
+    setDeleteDocTarget(null);
+    // L-3：乐观移除，删除后立即从列表消失
     const snapshot = docs;
-    setDocs((prev) => prev.filter((d) => d.id !== docId));
-    if (previewDoc?.id === docId) {
+    setDocs((prev) => prev.filter((d) => d.id !== id));
+    if (previewDoc?.id === id) {
       setPreviewDoc(null);
     }
     try {
-      await api.deleteDocument(selectedKbId, docId);
+      await api.deleteDocument(selectedKbId, id);
+      showToast(`文档「${name}」已删除`, "success");
     } catch (err) {
       setDocs(snapshot);
       showToast(err instanceof Error ? err.message : "删除文档失败");
@@ -165,6 +221,47 @@ export default function KnowledgeBasePage() {
     }
   }
 
+  async function handleSaveKbRename(kbId: number) {
+    const trimmed = editingKbName.trim();
+    setEditingKbId(null);
+    if (!trimmed) return;
+    try {
+      const updated = await api.updateKb(kbId, { name: trimmed });
+      setKnowledgeBases(knowledgeBases.map((k) => (k.id === kbId ? { ...k, name: updated.name || trimmed } : k)));
+      showToast("知识库已重命名", "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "重命名知识库失败");
+    }
+  }
+
+  async function handleSaveDocRename(docId: number) {
+    const trimmed = editingDocName.trim();
+    setEditingDocId(null);
+    if (!trimmed || !selectedKbId) return;
+    try {
+      await api.renameDocument(selectedKbId, docId, trimmed);
+      setDocs(docs.map((d) => (d.id === docId ? { ...d, fileName: trimmed } : d)));
+      showToast("文档已重命名", "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "重命名文档失败");
+    }
+  }
+
+  /** M-6：失败重试 / 重建索引 */
+  async function handleReindex(doc: KbDocument) {
+    if (!selectedKbId) return;
+    try {
+      await api.reindexDocument(selectedKbId, doc.id);
+      setDocs(docs.map((d) => (d.id === doc.id ? { ...d, status: "PENDING", errorMessage: undefined } : d)));
+      showToast(
+        doc.status === "FAILED" ? `「${doc.fileName}」已重新提交处理` : `「${doc.fileName}」已开始重建索引`,
+        "success"
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "重建索引失败");
+    }
+  }
+
   const headerBg = darkMode
     ? "bg-[#0F172A]/90 border-slate-800"
     : "bg-white/90 border-slate-200";
@@ -173,6 +270,7 @@ export default function KnowledgeBasePage() {
     : "bg-white border-slate-200";
   const subtleText = darkMode ? "text-slate-400" : "text-slate-500";
   const selectedKb = knowledgeBases.find((k) => k.id === selectedKbId);
+  const selectedKbDocCount = selectedKb?.documentCount ?? docs.length;
 
   return (
     <div
@@ -223,7 +321,7 @@ export default function KnowledgeBasePage() {
               当前文档数
             </div>
             <div className="text-xl font-semibold tabular-nums mt-1">
-              {docs.length}
+              {selectedKbDocCount}
             </div>
           </div>
           <div className={`p-4 rounded-2xl border ${cardBg}`}>
@@ -256,6 +354,49 @@ export default function KnowledgeBasePage() {
                 className="px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
               />
             </div>
+            {/* M-4：知识库高级配置（分块参数） */}
+            <button
+              type="button"
+              onClick={() => setShowAdvanced((v) => !v)}
+              className={`text-xs ${subtleText} hover:text-[#2563EB] transition-colors`}
+            >
+              {showAdvanced ? "收起高级配置 ▲" : "高级配置（分块参数）▼"}
+            </button>
+            {showAdvanced && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl border border-inherit">
+                <label className="text-xs space-y-1 block">
+                  <span className={subtleText}>分块大小（字符，200–2000）</span>
+                  <input
+                    type="number"
+                    min={200}
+                    max={2000}
+                    value={newKbChunkSize}
+                    onChange={(e) =>
+                      setNewKbChunkSize(Math.min(2000, Math.max(200, Number(e.target.value) || 500)))
+                    }
+                    className="w-full px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB] tabular-nums"
+                  />
+                </label>
+                <label className="text-xs space-y-1 block">
+                  <span className={subtleText}>分块重叠（字符，0–{Math.floor(newKbChunkSize / 2)}）</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={Math.floor(newKbChunkSize / 2)}
+                    value={newKbChunkOverlap}
+                    onChange={(e) =>
+                      setNewKbChunkOverlap(
+                        Math.min(Math.floor(newKbChunkSize / 2), Math.max(0, Number(e.target.value) || 0))
+                      )
+                    }
+                    className="w-full px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB] tabular-nums"
+                  />
+                </label>
+                <p className={`text-[11px] sm:col-span-2 ${subtleText}`}>
+                  分块越大上下文越完整但检索粒度变粗；重叠可减少语义切断。上传文档后按此配置切片。
+                </p>
+              </div>
+            )}
             <div className="flex justify-end gap-2">
               <button
                 type="button"
@@ -288,6 +429,7 @@ export default function KnowledgeBasePage() {
               <div className="space-y-2">
                 {knowledgeBases.map((kb) => {
                   const active = selectedKbId === kb.id;
+                  const isEditing = editingKbId === kb.id;
                   return (
                     <div
                       key={kb.id}
@@ -306,23 +448,59 @@ export default function KnowledgeBasePage() {
                       <div className="flex items-start gap-2.5 min-w-0">
                         <BookOpen className="w-4 h-4 shrink-0 mt-0.5" />
                         <div className="min-w-0">
-                          <div className="truncate">{kb.name}</div>
-                          {kb.description && (
+                          {isEditing ? (
+                            <input
+                              autoFocus
+                              value={editingKbName}
+                              onChange={(e) => setEditingKbName(e.target.value)}
+                              onClick={(e) => e.stopPropagation()}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") handleSaveKbRename(kb.id);
+                                if (e.key === "Escape") setEditingKbId(null);
+                              }}
+                              className="w-full bg-transparent outline-none text-sm border-b border-[#2563EB]"
+                            />
+                          ) : (
+                            <div className="truncate">{kb.name}</div>
+                          )}
+                          <div className={`text-xs mt-0.5 ${subtleText}`}>
+                            {kb.documentCount != null ? `${kb.documentCount} 个文档 · ` : ""}
+                            {kb.chunkSize ? `分块 ${kb.chunkSize}/${kb.chunkOverlap}` : ""}
+                          </div>
+                          {kb.description && !isEditing && (
                             <div className={`text-xs truncate mt-0.5 ${subtleText}`}>
                               {kb.description}
                             </div>
                           )}
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={(e) => handleDeleteKb(e, kb.id, kb.name)}
-                        className="opacity-0 group-hover:opacity-100 p-1 rounded-lg hover:bg-[#DC2626]/15 text-slate-400 hover:text-[#DC2626] transition-all shrink-0"
-                        aria-label={`删除知识库 ${kb.name}`}
-                        title="删除知识库"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      <div className="flex flex-col gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setEditingKbId(kb.id);
+                            setEditingKbName(kb.name);
+                          }}
+                          className="opacity-0 group-hover:opacity-100 p-1 rounded-lg hover:bg-slate-500/15 text-slate-400 hover:text-[#2563EB] transition-all"
+                          aria-label={`重命名知识库 ${kb.name}`}
+                          title="重命名知识库"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setDeleteKbTarget({ id: kb.id, name: kb.name });
+                          }}
+                          className="opacity-0 group-hover:opacity-100 p-1 rounded-lg hover:bg-[#DC2626]/15 text-slate-400 hover:text-[#DC2626] transition-all"
+                          aria-label={`删除知识库 ${kb.name}`}
+                          title="删除知识库"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
                   );
                 })}
@@ -336,6 +514,9 @@ export default function KnowledgeBasePage() {
               <h2 className={`text-[11px] font-semibold uppercase tracking-wider ${subtleText}`}>
                 {selectedKb ? `${selectedKb.name} · 文档列表` : "文档列表"}
               </h2>
+              {uploadingCount > 0 && (
+                <span className="text-xs text-[#2563EB]">正在上传 {uploadingCount} 个文件...</span>
+              )}
             </div>
 
             {selectedKbId && (
@@ -354,14 +535,15 @@ export default function KnowledgeBasePage() {
               >
                 <Upload className="w-5 h-5 text-[#2563EB]" />
                 <span className="text-xs font-medium">
-                  拖拽文件到此处，或点击选择上传
+                  拖拽文件到此处，或点击选择上传（支持多选）
                 </span>
                 <span className={`text-[11px] ${subtleText}`}>
-                  支持 .pdf / .docx / .md / .txt / .csv / .json
+                  支持 .pdf / .docx / .md / .txt / .csv / .json · 单文件 ≤ 10MB
                 </span>
                 <input
                   type="file"
                   accept=".pdf,.docx,.txt,.md,.csv,.json"
+                  multiple
                   onChange={handleUpload}
                   className="hidden"
                 />
@@ -378,62 +560,126 @@ export default function KnowledgeBasePage() {
               </div>
             ) : (
               <div className="space-y-2">
-                {docs.map((doc) => (
-                  <div
-                    key={doc.id}
-                    onClick={() => handlePreviewDoc(doc)}
-                    className={`px-4 py-3 rounded-xl border text-xs flex items-center justify-between gap-3 ${cardBg} ${
-                      doc.status === "READY"
-                        ? "cursor-pointer hover:border-[#2563EB]/60 transition-colors"
-                        : ""
-                    }`}
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <FileText className={`w-4 h-4 shrink-0 ${subtleText}`} />
-                      <div className="min-w-0">
-                        <div className="truncate font-medium">{doc.fileName}</div>
-                        <div className={`text-[11px] tabular-nums ${subtleText}`}>
-                          {doc.fileType} · {doc.chunkCount} 个分片
-                          {doc.errorMessage ? ` · ${doc.errorMessage}` : ""}
+                {docs.map((doc) => {
+                  const isEditingDoc = editingDocId === doc.id;
+                  return (
+                    <div
+                      key={doc.id}
+                      onClick={() => handlePreviewDoc(doc)}
+                      className={`px-4 py-3 rounded-xl border text-xs flex items-center justify-between gap-3 ${cardBg} ${
+                        doc.status === "READY"
+                          ? "cursor-pointer hover:border-[#2563EB]/60 transition-colors"
+                          : ""
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <FileText className={`w-4 h-4 shrink-0 ${subtleText}`} />
+                        <div className="min-w-0">
+                          {isEditingDoc ? (
+                            <input
+                              autoFocus
+                              value={editingDocName}
+                              onChange={(e) => setEditingDocName(e.target.value)}
+                              onClick={(e) => e.stopPropagation()}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") handleSaveDocRename(doc.id);
+                                if (e.key === "Escape") setEditingDocId(null);
+                              }}
+                              className="w-full bg-transparent outline-none text-xs border-b border-[#2563EB]"
+                            />
+                          ) : (
+                            <div className="truncate font-medium">{doc.fileName}</div>
+                          )}
+                          <div className={`text-[11px] tabular-nums ${subtleText}`}>
+                            {doc.fileType} · {doc.chunkCount} 个分片
+                            {doc.errorMessage ? ` · ${doc.errorMessage}` : ""}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-semibold tracking-wide ${
+                            doc.status === "READY"
+                              ? "bg-[#059669]/15 text-[#059669]"
+                              : doc.status === "FAILED"
+                              ? "bg-[#DC2626]/15 text-[#DC2626]"
+                              : "bg-[#D97706]/15 text-[#D97706] animate-pulse"
+                          }`}
+                        >
+                          {doc.status === "READY"
+                            ? "已就绪 READY"
+                            : doc.status === "FAILED"
+                            ? "失败 FAILED"
+                            : doc.status === "PENDING"
+                            ? "排队中"
+                            : (doc.status as string) === "PARSING"
+                            ? "解析中"
+                            : (doc.status as string) === "CHUNKING"
+                            ? "切片中"
+                            : (doc.status as string) === "EMBEDDING"
+                            ? "向量化中"
+                            : "处理中"}
+                        </span>
+                        <div className="flex items-center gap-0.5">
+                          {doc.status === "READY" && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handlePreviewDoc(doc);
+                              }}
+                              className="p-1.5 rounded-lg hover:bg-[#2563EB]/15 text-slate-400 hover:text-[#2563EB] transition-colors"
+                              aria-label={`预览分块 ${doc.fileName}`}
+                              title="分块预览"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {/* M-6：失败重试 / 重建索引 */}
+                          {(doc.status === "FAILED" || doc.status === "READY") && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleReindex(doc);
+                              }}
+                              className="p-1.5 rounded-lg hover:bg-[#D97706]/15 text-slate-400 hover:text-[#D97706] transition-colors"
+                              aria-label={doc.status === "FAILED" ? `重试处理 ${doc.fileName}` : `重建索引 ${doc.fileName}`}
+                              title={doc.status === "FAILED" ? "重试处理" : "重建索引"}
+                            >
+                              <RefreshCw className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setEditingDocId(doc.id);
+                              setEditingDocName(doc.fileName);
+                            }}
+                            className="p-1.5 rounded-lg hover:bg-slate-500/15 text-slate-400 hover:text-[#2563EB] transition-colors"
+                            aria-label={`重命名文档 ${doc.fileName}`}
+                            title="重命名文档"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setDeleteDocTarget({ id: doc.id, name: doc.fileName });
+                            }}
+                            className="p-1.5 rounded-lg hover:bg-[#DC2626]/15 text-slate-400 hover:text-[#DC2626] transition-colors"
+                            aria-label={`删除文档 ${doc.fileName}`}
+                            title="删除文档"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span
-                        className={`px-2 py-0.5 rounded-md text-[10px] font-semibold tracking-wide ${
-                          doc.status === "READY"
-                            ? "bg-[#059669]/15 text-[#059669]"
-                            : doc.status === "FAILED"
-                            ? "bg-[#DC2626]/15 text-[#DC2626]"
-                            : "bg-[#D97706]/15 text-[#D97706] animate-pulse"
-                        }`}
-                      >
-                        {doc.status === "READY"
-                          ? "已就绪 READY"
-                          : doc.status === "FAILED"
-                          ? "失败 FAILED"
-                          : doc.status === "PENDING"
-                          ? "排队中"
-                          : (doc.status as string) === "PARSING"
-                          ? "解析中"
-                          : (doc.status as string) === "CHUNKING"
-                          ? "切片中"
-                          : (doc.status as string) === "EMBEDDING"
-                          ? "向量化中"
-                          : "处理中"}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={(e) => handleDeleteDoc(e, doc.id, doc.fileName)}
-                        className="p-1.5 rounded-lg hover:bg-[#DC2626]/15 text-slate-400 hover:text-[#DC2626] transition-colors"
-                        aria-label={`删除文档 ${doc.fileName}`}
-                        title="删除文档"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -487,7 +733,7 @@ export default function KnowledgeBasePage() {
                   }`}
                 >
                   <div className="flex items-center justify-between font-medium text-[#2563EB] tabular-nums">
-                    <span>Chunk #{chunk.chunkIndex ?? idx + 1}</span>
+                    <span>第 {chunk.chunkIndex ?? idx + 1} 块</span>
                     {chunk.tokenCount !== undefined && (
                       <span className={subtleText}>{chunk.tokenCount} tokens</span>
                     )}
@@ -499,6 +745,27 @@ export default function KnowledgeBasePage() {
           </div>
         </div>
       )}
+
+      {/* B-12：删除确认（知识库需输入名称二次确认） */}
+      <ConfirmDialog
+        open={deleteKbTarget != null}
+        title="删除知识库"
+        description={`将删除知识库「${deleteKbTarget?.name ?? ""}」及其全部文档、分块与向量索引，此操作不可恢复。`}
+        confirmLabel="永久删除"
+        danger
+        requireText={deleteKbTarget?.name}
+        onConfirm={handleConfirmDeleteKb}
+        onCancel={() => setDeleteKbTarget(null)}
+      />
+      <ConfirmDialog
+        open={deleteDocTarget != null}
+        title="删除文档"
+        description={`确定要删除文档「${deleteDocTarget?.name ?? ""}」吗？其分块与向量索引将一并删除。`}
+        confirmLabel="删除"
+        danger
+        onConfirm={handleConfirmDeleteDoc}
+        onCancel={() => setDeleteDocTarget(null)}
+      />
     </div>
   );
 }

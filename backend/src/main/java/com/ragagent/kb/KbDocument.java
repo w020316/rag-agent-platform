@@ -20,4 +20,7 @@ public class KbDocument {
     private Integer chunkCount;
     private String errorMessage;
     private LocalDateTime createdAt;
+    /** 原始文件内容留档（重建索引用）：不参与默认查询与 JSON 序列化 */
+    @com.baomidou.mybatisplus.annotation.TableField(select = false)
+    private byte[] fileContent;
 }

@@ -11,6 +11,10 @@ CREATE TABLE IF NOT EXISTS sys_user (
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 用户角色（管理员控制台，M-1）：admin 可访问 /api/admin/**
+ALTER TABLE sys_user ADD COLUMN IF NOT EXISTS role VARCHAR(16) NOT NULL DEFAULT 'user';
+UPDATE sys_user SET role = 'admin' WHERE username = 'admin' AND role <> 'admin';
+
 -- Knowledge Base
 CREATE TABLE IF NOT EXISTS knowledge_base (
     id BIGSERIAL PRIMARY KEY,
@@ -20,6 +24,10 @@ CREATE TABLE IF NOT EXISTS knowledge_base (
     description TEXT,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+-- 知识库高级配置（M-4）：分块大小与重叠可按知识库自定义
+ALTER TABLE knowledge_base ADD COLUMN IF NOT EXISTS chunk_size INT NOT NULL DEFAULT 500;
+ALTER TABLE knowledge_base ADD COLUMN IF NOT EXISTS chunk_overlap INT NOT NULL DEFAULT 80;
 
 -- Document
 CREATE TABLE IF NOT EXISTS kb_document (
@@ -33,6 +41,9 @@ CREATE TABLE IF NOT EXISTS kb_document (
     error_message TEXT,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+-- 文档原始内容留档（M-6）：支撑失败重试与重建索引
+ALTER TABLE kb_document ADD COLUMN IF NOT EXISTS file_content BYTEA;
 
 -- Document Chunks with pgvector (1024 dims for BAAI/bge-m3) + tsvector for hybrid search
 CREATE TABLE IF NOT EXISTS kb_chunk (
@@ -83,6 +94,9 @@ CREATE TABLE IF NOT EXISTS conversation (
 
 CREATE INDEX IF NOT EXISTS idx_conversation_tenant_user ON conversation (tenant_id, user_id);
 
+-- 对话置顶（M-9）
+ALTER TABLE conversation ADD COLUMN IF NOT EXISTS pinned BOOLEAN NOT NULL DEFAULT FALSE;
+
 CREATE TABLE IF NOT EXISTS message (
     id BIGSERIAL PRIMARY KEY,
     conversation_id BIGINT NOT NULL REFERENCES conversation(id) ON DELETE CASCADE,
@@ -130,4 +144,40 @@ CREATE TABLE IF NOT EXISTS mcp_tool (
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (tenant_id, name)
 );
+
+-- MCP 工具进阶配置（M-11）：自定义请求头与超时
+ALTER TABLE mcp_tool ADD COLUMN IF NOT EXISTS headers TEXT;
+ALTER TABLE mcp_tool ADD COLUMN IF NOT EXISTS timeout_ms INT NOT NULL DEFAULT 10000;
+
+-- 清理指向保留域的示例预置工具（C-15：get_weather 等必然失败的演示工具）
+DELETE FROM mcp_tool WHERE endpoint_url LIKE '%api.example.com%';
+
+-- 检索评估沉淀（M-10）
+CREATE TABLE IF NOT EXISTS rag_eval (
+    id BIGSERIAL PRIMARY KEY,
+    tenant_id BIGINT NOT NULL,
+    user_id BIGINT NOT NULL,
+    kb_id BIGINT,
+    query TEXT NOT NULL,
+    top_k INT NOT NULL DEFAULT 5,
+    annotations JSONB,
+    precision_k DOUBLE PRECISION,
+    mrr DOUBLE PRECISION,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_rag_eval_tenant_created ON rag_eval (tenant_id, created_at DESC);
+
+-- 开放 API Key 管理（M-12）
+CREATE TABLE IF NOT EXISTS api_key (
+    id BIGSERIAL PRIMARY KEY,
+    tenant_id BIGINT NOT NULL,
+    user_id BIGINT NOT NULL,
+    name VARCHAR(128) NOT NULL,
+    key_prefix VARCHAR(16) NOT NULL,
+    key_hash VARCHAR(128) NOT NULL,
+    revoked BOOLEAN NOT NULL DEFAULT FALSE,
+    last_used_at TIMESTAMP,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_api_key_hash ON api_key (key_hash);
 

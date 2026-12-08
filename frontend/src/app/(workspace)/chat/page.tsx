@@ -18,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { api, Citation, streamChat, ToolCallEvent } from "../../../lib/api";
+import { MarkdownView } from "../../../components/MarkdownView";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
 
 interface ChatMessage {
@@ -29,6 +30,47 @@ interface ChatMessage {
   stopped?: boolean;
   error?: string;
   kbUsed?: boolean;
+}
+
+/** 工具调用卡片（B-9）：默认折叠，点击标题展开入参/返回详情 */
+function ToolCallCard({ tc, cardBg, subtleText }: { tc: ToolCallEvent; cardBg: string; subtleText: string }) {
+  const [open, setOpen] = useState(false);
+  const failed = tc.result && (tc.result.includes("失败") || tc.result.includes("错误"));
+  return (
+    <div className={`px-3 py-2 rounded-xl border text-xs ${cardBg}`}>
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="w-full flex items-center gap-1.5 font-medium text-[#2563EB] text-left"
+        aria-expanded={open}
+      >
+        <Wrench className="w-3.5 h-3.5 shrink-0" />
+        <span className="flex-1 min-w-0 truncate">调用工具：{tc.name}</span>
+        {failed && (
+          <span className="px-1.5 py-0.5 rounded bg-[#DC2626]/15 text-[#DC2626] text-[10px] font-semibold shrink-0">
+            异常
+          </span>
+        )}
+        {open ? (
+          <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+        ) : (
+          <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+        )}
+      </button>
+      {open && (
+        <div className="mt-2 space-y-1.5">
+          {tc.arguments && (
+            <div className={`text-[11px] font-mono break-all whitespace-pre-wrap ${subtleText}`}>
+              入参：{tc.arguments}
+            </div>
+          )}
+          {tc.result && (
+            <div className={`text-[11px] break-all whitespace-pre-wrap ${subtleText}`}>返回：{tc.result}</div>
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export default function ChatPage() {
@@ -43,16 +85,20 @@ export default function ChatPage() {
     streaming,
     setStreaming,
     setSidebarOpen,
+    showToast,
   } = useWorkspaceStore();
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [loadingHistory, setLoadingHistory] = useState(true);
   const [input, setInput] = useState("");
   const [topK, setTopK] = useState(4);
+  const [carryHistory, setCarryHistory] = useState(true);
   const [coldStartHint, setColdStartHint] = useState(false);
   const [expandedCitations, setExpandedCitations] = useState<Record<string, boolean>>({});
   const [activeCitationKey, setActiveCitationKey] = useState<string | null>(null);
   const [previewCitation, setPreviewCitation] = useState<Citation | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [kbDocCount, setKbDocCount] = useState<number | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const composerInputRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -62,12 +108,15 @@ export default function ChatPage() {
   useEffect(() => {
     let cancelled = false;
     async function loadHistory() {
+      setLoadingHistory(true);
       if (skipHistoryLoadRef.current) {
         skipHistoryLoadRef.current = false;
+        setLoadingHistory(false);
         return;
       }
       if (!activeConversationId) {
         setMessages([]);
+        setLoadingHistory(false);
         return;
       }
       try {
@@ -85,6 +134,8 @@ export default function ChatPage() {
         }
       } catch {
         if (!cancelled) setMessages([]);
+      } finally {
+        if (!cancelled) setLoadingHistory(false);
       }
     }
     loadHistory();
@@ -92,6 +143,27 @@ export default function ChatPage() {
       cancelled = true;
     };
   }, [activeConversationId]);
+
+  // 空知识库引导（C-9）：检测当前所选知识库的文档数量
+  useEffect(() => {
+    let cancelled = false;
+    async function checkKbDocs() {
+      if (!selectedKbId) {
+        setKbDocCount(null);
+        return;
+      }
+      try {
+        const docs = await api.listDocs(selectedKbId);
+        if (!cancelled) setKbDocCount(docs.length);
+      } catch {
+        if (!cancelled) setKbDocCount(null);
+      }
+    }
+    checkKbDocs();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedKbId]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -103,16 +175,23 @@ export default function ChatPage() {
     await submitQuestion(input.trim());
   }
 
-  async function submitQuestion(questionText: string) {
+  /** A-5：显式处理 Enter 键发送，不依赖浏览器隐式表单提交 */
+  function handleComposerKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      if (input.trim() && !streaming) {
+        void submitQuestion(input.trim());
+      }
+    }
+  }
+
+  async function submitQuestion(questionText: string, opts?: { truncateFrom?: number }) {
     if (!questionText || streaming) return;
     let convId = activeConversationId;
 
     if (!convId) {
       try {
-        const created = await api.createConversation(
-          questionText.slice(0, 30),
-          selectedKbId
-        );
+        const created = await api.createConversation(questionText.slice(0, 30), selectedKbId);
         convId = created.id;
         skipHistoryLoadRef.current = true;
         setActiveConversationId(created.id);
@@ -136,7 +215,11 @@ export default function ChatPage() {
       kbUsed: selectedKbId != null,
     };
 
-    setMessages((prev) => [...prev, userMsg, assistantMsg]);
+    // B-10：重新生成时截断旧回答（truncateFrom），替换而非追加
+    setMessages((prev) => {
+      const base = opts?.truncateFrom != null ? prev.slice(0, opts.truncateFrom) : prev;
+      return [...base, userMsg, assistantMsg];
+    });
     setInput("");
     setStreaming(true);
     setColdStartHint(false);
@@ -201,7 +284,8 @@ export default function ChatPage() {
         },
         controller.signal,
         convId,
-        topK
+        topK,
+        carryHistory
       );
     } catch {
       clearTimeout(coldTimer);
@@ -233,33 +317,6 @@ export default function ChatPage() {
     }
   }
 
-  /** 将回答正文中的 [n] 角标渲染为可点击引用标记 */
-  function renderInlineCitations(msg: ChatMessage) {
-    const parts = msg.content.split(/(\[\d+\])/g);
-    return parts.map((part, i) => {
-      const match = part.match(/^\[(\d+)\]$/);
-      if (match && msg.citations) {
-        const idx = Number(match[1]) - 1;
-        const citation = msg.citations[idx];
-        if (citation) {
-          return (
-            <button
-              key={i}
-              type="button"
-              onClick={() => handleCitationBadgeClick(msg.id, citation.chunkId, citation)}
-              className="inline-flex items-center justify-center align-super mx-0.5 px-1.5 py-0 rounded-full text-[10px] font-semibold leading-none bg-[#2563EB]/15 text-[#2563EB] hover:bg-[#2563EB] hover:text-white transition-colors"
-              aria-label={`查看引用来源 ${match[1]}`}
-              title={citation.fileName ? `${citation.fileName}（点击查看原文）` : "点击查看引用原文"}
-            >
-              {match[1]}
-            </button>
-          );
-        }
-      }
-      return <React.Fragment key={i}>{part}</React.Fragment>;
-    });
-  }
-
   function handleExport(format: "md" | "json") {
     if (messages.length === 0) return;
     const filename = `nexusrag-chat-${activeConversationId ?? "session"}.${format}`;
@@ -284,23 +341,27 @@ export default function ChatPage() {
     a.download = filename;
     a.click();
     URL.revokeObjectURL(url);
+    // B-11：交付类操作给出可见反馈
+    showToast(`已导出 ${format.toUpperCase()} 文件（${filename}）`, "success");
   }
 
   async function handleCopy(msgId: string, content: string) {
     try {
       await navigator.clipboard.writeText(content);
       setCopiedId(msgId);
+      showToast("回答已复制到剪贴板", "success");
       setTimeout(() => setCopiedId((prev) => (prev === msgId ? null : prev)), 1800);
     } catch {
-      // ignore clipboard errors
+      showToast("复制失败，请手动选择文本复制", "error");
     }
   }
 
+  /** B-10：重新生成 = 截断该条回答后重新提交，替换而非追加 */
   function handleRegenerate(assistantIdx: number) {
     if (streaming) return;
     for (let i = assistantIdx - 1; i >= 0; i--) {
       if (messages[i].role === "user") {
-        void submitQuestion(messages[i].content);
+        void submitQuestion(messages[i].content, { truncateFrom: assistantIdx });
         break;
       }
     }
@@ -315,6 +376,7 @@ export default function ChatPage() {
   const subtleText = darkMode ? "text-slate-400" : "text-slate-500";
   const currentKbName =
     knowledgeBases.find((k) => k.id === selectedKbId)?.name || "智能问答工作台";
+  const selectedKbEmpty = selectedKbId != null && kbDocCount === 0;
 
   return (
     <div
@@ -367,7 +429,21 @@ export default function ChatPage() {
       {/* 768px centered reading column */}
       <div className="flex-1 overflow-y-auto px-4 py-6 md:py-8">
         <div className="max-w-3xl w-full mx-auto space-y-6">
-          {messages.length === 0 && !streaming ? (
+          {/* 空知识库引导（C-9） */}
+          {selectedKbEmpty && messages.length === 0 && !loadingHistory && (
+            <div className="p-4 rounded-2xl border border-[#D97706]/40 bg-[#D97706]/10 text-xs space-y-1.5">
+              <div className="font-semibold text-[#D97706]">
+                当前知识库「{currentKbName}」还没有文档
+              </div>
+              <p className={subtleText}>
+                空知识库无法命中检索内容，请先前往「知识库管理」页上传文档（支持 .pdf / .docx / .md / .txt / .csv / .json），
+                等文档状态变为「已就绪」后再提问；或在本页切换到其他知识库。
+              </p>
+            </div>
+          )}
+          {loadingHistory && messages.length === 0 ? (
+            <div className={`py-14 text-center text-xs ${subtleText}`}>正在加载对话记录...</div>
+          ) : messages.length === 0 && !streaming ? (
             <div className="flex flex-col items-center justify-center text-center py-14 space-y-4">
               <div className="w-12 h-12 rounded-2xl bg-[#2563EB]/12 text-[#2563EB] flex items-center justify-center">
                 <Sparkles className="w-6 h-6" />
@@ -415,11 +491,21 @@ export default function ChatPage() {
                   </div>
                   <div className="flex-1 min-w-0 space-y-2.5">
                     <div
-                      className={`rounded-2xl rounded-tl-sm px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap border ${cardBg}`}
+                      className={`rounded-2xl rounded-tl-sm px-4 py-3 text-sm leading-relaxed border ${cardBg}`}
                     >
                       {msg.content ? (
                         <>
-                          {renderInlineCitations(msg)}
+                          {/* A-1：完整 Markdown 渲染，引用角标 [n] 转为可点击来源标记 */}
+                          <MarkdownView
+                            content={msg.content}
+                            citations={msg.citations}
+                            onCitationClick={(num) => {
+                              const citation = msg.citations?.[num - 1];
+                              if (citation) {
+                                handleCitationBadgeClick(msg.id, citation.chunkId, citation);
+                              }
+                            }}
+                          />
                           {streaming &&
                             msgIdx === messages.length - 1 &&
                             msg.role === "assistant" && (
@@ -514,25 +600,12 @@ export default function ChatPage() {
                     {msg.toolCalls && msg.toolCalls.length > 0 && (
                       <div className="space-y-1.5">
                         {msg.toolCalls.map((tc, tIdx) => (
-                          <div
+                          <ToolCallCard
                             key={`${msg.id}-tc-${tIdx}`}
-                            className={`px-3 py-2 rounded-xl border text-xs space-y-1 ${cardBg}`}
-                          >
-                            <div className="flex items-center gap-1.5 font-medium text-[#2563EB]">
-                              <Wrench className="w-3.5 h-3.5" />
-                              <span>调用工具：{tc.name}</span>
-                            </div>
-                            {tc.arguments && (
-                              <div className={`text-[11px] font-mono break-all ${subtleText}`}>
-                                入参：{tc.arguments}
-                              </div>
-                            )}
-                            {tc.result && (
-                              <div className={`text-[11px] break-all ${subtleText}`}>
-                                返回：{tc.result}
-                              </div>
-                            )}
-                          </div>
+                            tc={tc}
+                            cardBg={cardBg}
+                            subtleText={subtleText}
+                          />
                         ))}
                       </div>
                     )}
@@ -593,7 +666,11 @@ export default function ChatPage() {
                                 >
                                   <div className="flex items-center justify-between mb-1 font-medium text-[#2563EB]">
                                     <span className="truncate mr-2" title={c.fileName || undefined}>
-                                      [{idx + 1}] {c.fileName || `文档 #${c.docId}`} · Chunk #{c.chunkId}
+                                      [{idx + 1}] {c.fileName || `文档 #${c.docId}`}
+                                      {/* B-8：展示文档内分块序号而非全局 ID */}
+                                      {c.chunkIndex != null
+                                        ? ` · 第 ${c.chunkIndex + 1} 块`
+                                        : ` · Chunk #${c.chunkId}`}
                                     </span>
                                     <span className="tabular-nums shrink-0">
                                       Score {c.score.toFixed(4)}
@@ -640,6 +717,7 @@ export default function ChatPage() {
               ref={composerInputRef}
               value={input}
               onChange={(e) => setInput(e.target.value)}
+              onKeyDown={handleComposerKeyDown}
               placeholder="输入你的问题，按 Enter 发送..."
               className="flex-1 min-w-[140px] bg-transparent px-3 py-2 text-sm focus:outline-none"
             />
@@ -652,7 +730,7 @@ export default function ChatPage() {
                 onClick={handleStop}
                 className="px-3.5 h-10 rounded-xl bg-[#DC2626] hover:bg-red-500 text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors shrink-0"
                 aria-label="停止生成"
-                title="停止生成"
+                title="停止生成：中断本次请求，已输出的内容会保留"
               >
                 <Square className="w-3.5 h-3.5 fill-current" />
                 <span>停止</span>
@@ -689,19 +767,35 @@ export default function ChatPage() {
                   ))}
                 </select>
               </div>
+              {/* C-7：TopK 与检索调试页口径统一（1–20），附说明 */}
               <select
                 value={topK}
                 onChange={(e) => setTopK(Number(e.target.value))}
                 aria-label="检索 TopK"
+                title="TopK：每次检索召回的分块数量，越大召回越多，低相关分块仍会被相关性阈值过滤"
                 className={`text-xs py-1 px-1.5 rounded-md bg-transparent focus:outline-none ${subtleText}`}
               >
-                <option value={4}>Top-4</option>
-                <option value={6}>Top-6</option>
-                <option value={8}>Top-8</option>
+                {[1, 2, 4, 6, 8, 10, 12, 15, 20].map((k) => (
+                  <option key={k} value={k}>
+                    Top-{k}
+                  </option>
+                ))}
               </select>
+              <label
+                className={`flex items-center gap-1.5 text-xs cursor-pointer select-none ${subtleText}`}
+                title="开启后，Agent 携带最近多轮对话作为上下文；关闭则每次仅单轮问答"
+              >
+                <input
+                  type="checkbox"
+                  checked={carryHistory}
+                  onChange={(e) => setCarryHistory(e.target.checked)}
+                  className="accent-[#2563EB]"
+                />
+                多轮上下文
+              </label>
             </div>
             <span className={`text-[11px] ${subtleText}`}>
-              Enter 发送
+              Enter 发送 · Shift+Enter 换行
             </span>
           </div>
         </form>
@@ -714,7 +808,13 @@ export default function ChatPage() {
               <div>
                 <h3 className="text-sm font-semibold">文档分块预览</h3>
                 <p className={`text-[11px] ${subtleText}`}>
-                  文档 #{previewCitation.docId} · Chunk #{previewCitation.chunkId} · Score {previewCitation.score.toFixed(4)}
+                  文档 #{previewCitation.docId}
+                  {" · "}
+                  {previewCitation.chunkIndex != null
+                    ? `第 ${previewCitation.chunkIndex + 1} 块`
+                    : `Chunk #${previewCitation.chunkId}`}
+                  {" · Score "}
+                  {previewCitation.score.toFixed(4)}
                 </p>
               </div>
               <button

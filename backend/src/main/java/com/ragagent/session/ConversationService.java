@@ -35,7 +35,32 @@ public class ConversationService {
         return conversationMapper.selectList(new LambdaQueryWrapper<Conversation>()
                 .eq(Conversation::getTenantId, tenantId)
                 .eq(Conversation::getUserId, userId)
+                .orderByDesc(Conversation::getPinned)
                 .orderByDesc(Conversation::getId));
+    }
+
+    /** 置顶/取消置顶（M-9） */
+    public Conversation setPinned(Long conversationId, Long tenantId, Long userId, boolean pinned) {
+        Conversation conversation = getConversation(conversationId, tenantId, userId);
+        conversation.setPinned(pinned);
+        conversationMapper.updateById(conversation);
+        return conversation;
+    }
+
+    /** 清空全部历史对话（M-9） */
+    public void deleteAllConversations(Long tenantId, Long userId) {
+        List<Long> ids = conversationMapper.selectList(new LambdaQueryWrapper<Conversation>()
+                        .eq(Conversation::getTenantId, tenantId)
+                        .eq(Conversation::getUserId, userId)
+                        .select(Conversation::getId))
+                .stream().map(Conversation::getId).toList();
+        if (!ids.isEmpty()) {
+            messageMapper.delete(new LambdaQueryWrapper<Message>()
+                    .in(Message::getConversationId, ids));
+            conversationMapper.delete(new LambdaQueryWrapper<Conversation>()
+                    .eq(Conversation::getTenantId, tenantId)
+                    .eq(Conversation::getUserId, userId));
+        }
     }
 
     public Conversation getConversation(Long conversationId, Long tenantId, Long userId) {

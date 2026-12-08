@@ -1,0 +1,28 @@
+package com.ragagent.auth;
+
+import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableId;
+import com.baomidou.mybatisplus.annotation.TableName;
+import lombok.Data;
+
+import java.time.LocalDateTime;
+
+/**
+ * 开放 API Key（M-12）：用于第三方以 X-API-Key 头调用平台开放接口。
+ * 仅保存密钥哈希（SHA-256），明文仅在创建时返回一次。
+ */
+@Data
+@TableName("api_key")
+public class ApiKey {
+    @TableId(type = IdType.AUTO)
+    private Long id;
+    private Long tenantId;
+    private Long userId;
+    private String name;
+    /** 密钥前缀（nxr_ 开头前 12 位），用于列表展示识别 */
+    private String keyPrefix;
+    private String keyHash;
+    private Boolean revoked;
+    private LocalDateTime lastUsedAt;
+    private LocalDateTime createdAt;
+}

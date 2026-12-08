@@ -11,6 +11,16 @@ public class TenantContext {
         private Long userId;
         private Long tenantId;
         private String username;
+        /** 用户角色：user / admin（管理员控制台鉴权用） */
+        private String role;
+
+        public UserPrincipal(Long userId, Long tenantId, String username) {
+            this(userId, tenantId, username, "user");
+        }
+
+        public boolean isAdmin() {
+            return "admin".equals(role);
+        }
     }
 
     private static final ThreadLocal<UserPrincipal> HOLDER = new ThreadLocal<>();

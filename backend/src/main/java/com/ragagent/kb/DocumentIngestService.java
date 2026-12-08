@@ -30,6 +30,12 @@ public class DocumentIngestService {
 
     @Async
     public void ingestAsync(Long docId, Long kbId, Long tenantId, byte[] fileBytes, String fileName) {
+        ingestAsync(docId, kbId, tenantId, fileBytes, fileName, CHUNK_SIZE, CHUNK_OVERLAP);
+    }
+
+    @Async
+    public void ingestAsync(Long docId, Long kbId, Long tenantId, byte[] fileBytes, String fileName,
+                            int chunkSize, int chunkOverlap) {
         try {
             updateStatus(docId, "PARSING", null, null);
             String ext = extractExtension(fileName);
@@ -37,9 +43,33 @@ public class DocumentIngestService {
             if (text == null || text.isBlank()) {
                 throw new IllegalArgumentException("未能从文件中提取到有效文本内容");
             }
-            processText(docId, kbId, tenantId, text);
+            processText(docId, kbId, tenantId, text, chunkSize, chunkOverlap);
         } catch (Exception e) {
             log.error("Document ingest failed for docId={}", docId, e);
+            updateStatus(docId, "FAILED", null, friendlyIngestError(e));
+        }
+    }
+
+    /** 重建索引（M-6）：使用留档的原始文件字节重新解析、切片、向量化 */
+    @Async
+    public void reindexAsync(Long docId, Long kbId, Long tenantId, String fileName, int chunkSize, int chunkOverlap) {
+        try {
+            // file_content 标记 select=false，须单独读取
+            byte[] fileBytes = jdbcTemplate.queryForObject(
+                    "SELECT file_content FROM kb_document WHERE id = ?", byte[].class, docId);
+            if (fileBytes == null || fileBytes.length == 0) {
+                throw new IllegalArgumentException("该文档未保留原始文件内容，无法重建索引，请删除后重新上传");
+            }
+            jdbcTemplate.update("DELETE FROM kb_chunk WHERE doc_id = ? AND tenant_id = ?", docId, tenantId);
+            updateStatus(docId, "PARSING", 0, null);
+            String ext = extractExtension(fileName);
+            String text = parserService.parseStream(new ByteArrayInputStream(fileBytes), ext);
+            if (text == null || text.isBlank()) {
+                throw new IllegalArgumentException("未能从文件中提取到有效文本内容");
+            }
+            processText(docId, kbId, tenantId, text, chunkSize, chunkOverlap);
+        } catch (Exception e) {
+            log.error("Document reindex failed for docId={}", docId, e);
             updateStatus(docId, "FAILED", null, friendlyIngestError(e));
         }
     }
@@ -77,8 +107,12 @@ public class DocumentIngestService {
     }
 
     private void processText(Long docId, Long kbId, Long tenantId, String text) throws InterruptedException {
+        processText(docId, kbId, tenantId, text, CHUNK_SIZE, CHUNK_OVERLAP);
+    }
+
+    private void processText(Long docId, Long kbId, Long tenantId, String text, int chunkSize, int chunkOverlap) throws InterruptedException {
         updateStatus(docId, "CHUNKING", null, null);
-        List<String> chunks = splitText(text, CHUNK_SIZE, CHUNK_OVERLAP);
+        List<String> chunks = splitText(text, chunkSize, chunkOverlap);
 
         updateStatus(docId, "EMBEDDING", null, null);
         int chunkIndex = 0;

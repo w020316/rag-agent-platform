@@ -25,6 +25,7 @@ import java.util.List;
 public class SecurityConfig {
 
     private final JwtAuthFilter jwtAuthFilter;
+    private final com.ragagent.security.ApiKeyAuthFilter apiKeyAuthFilter;
 
     @Value("${app.cors.allowed-origins:http://localhost:3000,http://127.0.0.1:3000,https://rag-agent-platform-ten.vercel.app,https://nexusrag-app.onrender.com,https://rag-agent-frontend-s1h4.onrender.com,https://*.edgeone.app}")
     private String allowedOrigins;
@@ -39,7 +40,8 @@ public class SecurityConfig {
                         .requestMatchers("/api/health", "/actuator/health", "/api/auth/**").permitAll()
                         .anyRequest().authenticated()
                 )
-                .addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class);
+                .addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class)
+                .addFilterBefore(apiKeyAuthFilter, JwtAuthFilter.class);
         return http.build();
     }
 

@@ -1,8 +1,9 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { AlertCircle, Sparkles } from "lucide-react";
+import { AlertCircle, CircleHelp, Sparkles } from "lucide-react";
 import { api } from "../../lib/api";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 
@@ -12,16 +13,17 @@ export default function LoginPage() {
   const containerRef = useRef<HTMLDivElement>(null);
 
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
-  const [authForm, setAuthForm] = useState({ username: "", password: "" });
+  const [authForm, setAuthForm] = useState({ username: "", password: "", confirmPassword: "" });
   const [authError, setAuthError] = useState("");
-  const [touched, setTouched] = useState({ username: false, password: false });
+  const [touched, setTouched] = useState({ username: false, password: false, confirmPassword: false });
   const [submitting, setSubmitting] = useState(false);
   const [coldStartHint, setColdStartHint] = useState(false);
 
   useEffect(() => {
     const token = localStorage.getItem("nexusrag_token");
+    const mode = localStorage.getItem("nexusrag_auth_mode");
     const user = localStorage.getItem("nexusrag_user");
-    if (token && user) {
+    if (user && (token || mode === "cookie")) {
       setUsername(user);
       router.replace("/chat");
     }
@@ -29,13 +31,46 @@ export default function LoginPage() {
 
   const usernameInvalid = touched.username && authForm.username.trim().length < 2;
   const passwordInvalid = touched.password && authForm.password.length < 4;
+  const confirmInvalid =
+    authMode === "register" &&
+    touched.confirmPassword &&
+    authForm.confirmPassword !== authForm.password;
+
+  /** C-3：注册密码强度要求（与后端一致）：≥6 位且同时包含字母和数字 */
+  function passwordStrengthError(pwd: string): string | null {
+    if (pwd.length < 6) return "密码至少需要 6 个字符";
+    if (!/[a-zA-Z]/.test(pwd) || !/\d/.test(pwd)) return "密码需同时包含字母和数字";
+    return null;
+  }
+
+  function passwordStrengthLabel(pwd: string): { label: string; color: string } {
+    let score = 0;
+    if (pwd.length >= 6) score++;
+    if (pwd.length >= 10) score++;
+    if (/[a-zA-Z]/.test(pwd) && /\d/.test(pwd)) score++;
+    if (/[A-Z]/.test(pwd) && /[^a-zA-Z0-9]/.test(pwd)) score++;
+    if (score <= 1) return { label: "弱", color: "bg-[#DC2626]" };
+    if (score === 2) return { label: "中", color: "bg-[#D97706]" };
+    return { label: "强", color: "bg-[#059669]" };
+  }
 
   async function handleAuth(e: React.FormEvent) {
     e.preventDefault();
-    setTouched({ username: true, password: true });
+    setTouched({ username: true, password: true, confirmPassword: true });
     if (authForm.username.trim().length < 2 || authForm.password.length < 4) {
       setAuthError("请输入至少 2 位用户名和 4 位密码");
       return;
+    }
+    if (authMode === "register") {
+      const strengthErr = passwordStrengthError(authForm.password);
+      if (strengthErr) {
+        setAuthError(strengthErr);
+        return;
+      }
+      if (authForm.confirmPassword !== authForm.password) {
+        setAuthError("两次输入的密码不一致");
+        return;
+      }
     }
 
     setAuthError("");
@@ -47,7 +82,6 @@ export default function LoginPage() {
         authMode === "login"
           ? await api.login(authForm.username.trim(), authForm.password)
           : await api.register(authForm.username.trim(), authForm.password);
-      localStorage.setItem("nexusrag_token", res.token);
       localStorage.setItem("nexusrag_user", res.username);
       setUsername(res.username);
       router.replace("/chat");
@@ -58,6 +92,14 @@ export default function LoginPage() {
       setColdStartHint(false);
       setSubmitting(false);
     }
+  }
+
+  /** B-7：切换登录/注册时统一清空全部字段，行为一致可预期 */
+  function switchMode(mode: "login" | "register") {
+    setAuthMode(mode);
+    setAuthError("");
+    setAuthForm({ username: "", password: "", confirmPassword: "" });
+    setTouched({ username: false, password: false, confirmPassword: false });
   }
 
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -125,13 +167,7 @@ export default function LoginPage() {
         <div className="grid grid-cols-2 p-1 rounded-xl bg-[#0F172A] border border-slate-800">
           <button
             type="button"
-            onClick={() => {
-              setAuthMode("login");
-              setAuthError("");
-              // L-7：切换模式时清空密码与校验状态，避免残留上一次输入造成歧义
-              setAuthForm((f) => ({ ...f, password: "" }));
-              setTouched({ username: false, password: false });
-            }}
+            onClick={() => switchMode("login")}
             className={`py-2 text-xs font-medium rounded-lg transition-colors ${
               authMode === "login"
                 ? "bg-[#2563EB] text-white shadow-sm"
@@ -142,12 +178,7 @@ export default function LoginPage() {
           </button>
           <button
             type="button"
-            onClick={() => {
-              setAuthMode("register");
-              setAuthError("");
-              setAuthForm((f) => ({ ...f, password: "" }));
-              setTouched({ username: false, password: false });
-            }}
+            onClick={() => switchMode("register")}
             className={`py-2 text-xs font-medium rounded-lg transition-colors ${
               authMode === "register"
                 ? "bg-[#2563EB] text-white shadow-sm"
@@ -202,7 +233,7 @@ export default function LoginPage() {
                 setAuthForm({ ...authForm, password: e.target.value });
                 if (authError) setAuthError("");
               }}
-              placeholder="输入密码（至少 4 位）"
+              placeholder={authMode === "login" ? "输入密码" : "输入密码（至少 6 位，含字母和数字）"}
               className={`w-full h-12 px-4 text-sm rounded-xl bg-[#090D16]/80 border transition-colors focus:outline-none ${
                 passwordInvalid
                   ? "border-[#DC2626] focus:border-[#DC2626]"
@@ -210,9 +241,55 @@ export default function LoginPage() {
               }`}
             />
             {passwordInvalid && (
-              <p className="text-[11px] text-red-400">密码至少需要 4 位</p>
+              <p className="text-[11px] text-red-400">
+                {authMode === "register" ? "密码至少需要 6 位" : "密码至少需要 4 位"}
+              </p>
+            )}
+            {authMode === "register" && authForm.password.length > 0 && (
+              <div className="flex items-center gap-2">
+                <div className="flex-1 h-1 rounded-full bg-slate-700/50 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${passwordStrengthLabel(authForm.password).color}`}
+                    style={{ width: `${Math.min(100, authForm.password.length * 8)}%` }}
+                  />
+                </div>
+                <span className="text-[11px] text-slate-400 shrink-0">
+                  强度：{passwordStrengthLabel(authForm.password).label}
+                </span>
+              </div>
             )}
           </div>
+
+          {/* C-3：注册模式确认密码 */}
+          {authMode === "register" && (
+            <div className="space-y-1">
+              <label htmlFor="auth-confirm-password" className="text-xs font-medium text-slate-300">
+                确认密码
+              </label>
+              <input
+                id="auth-confirm-password"
+                name="confirmPassword"
+                required
+                type="password"
+                autoComplete="new-password"
+                value={authForm.confirmPassword}
+                onBlur={() => setTouched((t) => ({ ...t, confirmPassword: true }))}
+                onChange={(e) => {
+                  setAuthForm({ ...authForm, confirmPassword: e.target.value });
+                  if (authError) setAuthError("");
+                }}
+                placeholder="再次输入密码"
+                className={`w-full h-12 px-4 text-sm rounded-xl bg-[#090D16]/80 border transition-colors focus:outline-none ${
+                  confirmInvalid
+                    ? "border-[#DC2626] focus:border-[#DC2626]"
+                    : "border-slate-700/80 focus:border-[#2563EB]"
+                }`}
+              />
+              {confirmInvalid && (
+                <p className="text-[11px] text-red-400">两次输入的密码不一致</p>
+              )}
+            </div>
+          )}
 
           {coldStartHint && submitting && (
             <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-300 space-y-1.5">
@@ -250,6 +327,31 @@ export default function LoginPage() {
               ? "登录工作台"
               : "注册并进入"}
           </button>
+
+          {/* M-3 忘记密码 + C-2 登录限流说明 */}
+          <div className="flex items-center justify-between text-[11px] text-slate-400">
+            {authMode === "login" ? (
+              <>
+                <span>忘记密码？请联系管理员重置</span>
+                <Link
+                  href="/help"
+                  className="inline-flex items-center gap-1 text-slate-400 hover:text-[#2563EB] transition-colors"
+                >
+                  <CircleHelp className="w-3.5 h-3.5" />
+                  帮助文档
+                </Link>
+              </>
+            ) : (
+              <span className="w-full text-center">
+                密码要求：至少 6 位且同时包含字母和数字
+              </span>
+            )}
+          </div>
+          {authMode === "login" && (
+            <p className="text-[10px] text-slate-500 text-center">
+              安全提示：连续登录失败 5 次将临时锁定 15 分钟，锁定结束后可自动重试；忘记密码可由管理员在控制台重置。
+            </p>
+          )}
         </form>
       </div>
     </div>

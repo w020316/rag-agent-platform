@@ -25,9 +25,8 @@ public class JwtAuthFilter extends OncePerRequestFilter {
                                     HttpServletResponse response,
                                     FilterChain filterChain) throws ServletException, IOException {
         try {
-            String header = request.getHeader("Authorization");
-            if (StringUtils.hasText(header) && header.startsWith("Bearer ")) {
-                String token = header.substring(7);
+            String token = resolveToken(request);
+            if (StringUtils.hasText(token)) {
                 try {
                     TenantContext.UserPrincipal principal = jwtTokenProvider.parseToken(token);
                     TenantContext.set(principal);
@@ -46,5 +45,22 @@ public class JwtAuthFilter extends OncePerRequestFilter {
         } finally {
             TenantContext.clear();
         }
+    }
+
+    /** C-14：优先 Authorization 头，其次 httpOnly Cookie（nexusrag_token） */
+    private String resolveToken(HttpServletRequest request) {
+        String header = request.getHeader("Authorization");
+        if (StringUtils.hasText(header) && header.startsWith("Bearer ")) {
+            return header.substring(7);
+        }
+        jakarta.servlet.http.Cookie[] cookies = request.getCookies();
+        if (cookies != null) {
+            for (jakarta.servlet.http.Cookie cookie : cookies) {
+                if ("nexusrag_token".equals(cookie.getName()) && StringUtils.hasText(cookie.getValue())) {
+                    return cookie.getValue();
+                }
+            }
+        }
+        return null;
     }
 }

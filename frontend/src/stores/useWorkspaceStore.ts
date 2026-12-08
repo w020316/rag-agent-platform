@@ -1,8 +1,22 @@
 import { create } from "zustand";
 import { api, Conversation, KnowledgeBase } from "../lib/api";
 
+/** 主题三态（B-6 / M-13）：light / dark / system（跟随系统） */
+export type ThemeMode = "light" | "dark" | "system";
+
+export type ToastType = "error" | "success" | "info";
+
+interface ToastState {
+  message: string;
+  type: ToastType;
+}
+
 interface WorkspaceState {
   username: string | null;
+  /** 用户角色：user / admin（管理员控制台入口用） */
+  role: string | null;
+  themeMode: ThemeMode;
+  /** 兼容旧代码：由 themeMode 解析出的布尔值 */
   darkMode: boolean;
   sidebarOpen: boolean;
 
@@ -13,13 +27,15 @@ interface WorkspaceState {
   selectedKbId: number | null;
 
   streaming: boolean;
-  toastMessage: string | null;
+  toast: ToastState | null;
 
   setUsername: (username: string | null) => void;
-  setDarkMode: (darkMode: boolean) => void;
+  setRole: (role: string | null) => void;
+  setThemeMode: (mode: ThemeMode) => void;
+  /** 兼容旧代码：切换明暗两态 */
   toggleDarkMode: () => void;
   setSidebarOpen: (open: boolean) => void;
-  showToast: (message: string) => void;
+  showToast: (message: string, type?: ToastType) => void;
   clearToast: () => void;
 
   setConversations: (conversations: Conversation[]) => void;
@@ -34,8 +50,31 @@ interface WorkspaceState {
   logout: () => void;
 }
 
+export function resolveDark(themeMode: ThemeMode): boolean {
+  if (themeMode === "system") {
+    if (typeof window === "undefined") return false;
+    return window.matchMedia("(prefers-color-scheme: dark)").matches;
+  }
+  return themeMode === "dark";
+}
+
+export function loadStoredTheme(): ThemeMode {
+  if (typeof window === "undefined") return "system";
+  const stored = localStorage.getItem("nexusrag_theme");
+  if (stored === "light" || stored === "dark" || stored === "system") {
+    return stored;
+  }
+  // 兼容旧版两态持久化
+  const legacy = localStorage.getItem("nexusrag_dark");
+  if (legacy === "true") return "dark";
+  if (legacy === "false") return "light";
+  return "system";
+}
+
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   username: null,
+  role: null,
+  themeMode: "system",
   darkMode: true,
   sidebarOpen: false,
 
@@ -46,26 +85,46 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   selectedKbId: null,
 
   streaming: false,
-  toastMessage: null,
+  toast: null,
 
   setUsername: (username) => set({ username }),
-  setDarkMode: (darkMode) => set({ darkMode }),
-  toggleDarkMode: () => set((state) => ({ darkMode: !state.darkMode })),
+  setRole: (role) => set({ role }),
+  setThemeMode: (themeMode) => {
+    if (typeof window !== "undefined") {
+      localStorage.setItem("nexusrag_theme", themeMode);
+    }
+    set({ themeMode, darkMode: resolveDark(themeMode) });
+  },
+  toggleDarkMode: () => {
+    const next = get().darkMode ? "light" : "dark";
+    get().setThemeMode(next);
+  },
   setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
-  showToast: (message) => {
-    set({ toastMessage: message });
+  showToast: (message, type = "error") => {
+    set({ toast: { message, type } });
     if (typeof window !== "undefined") {
       setTimeout(() => {
-        if (get().toastMessage === message) {
-          set({ toastMessage: null });
+        const current = get().toast;
+        if (current && current.message === message) {
+          set({ toast: null });
         }
       }, 3500);
     }
   },
-  clearToast: () => set({ toastMessage: null }),
+  clearToast: () => set({ toast: null }),
 
   setConversations: (conversations) => set({ conversations }),
-  setActiveConversationId: (activeConversationId) => set({ activeConversationId }),
+  setActiveConversationId: (activeConversationId) => {
+    set({ activeConversationId });
+    // 刷新后恢复上次会话（B-2 相关：避免历史点击状态丢失）
+    if (typeof window !== "undefined") {
+      if (activeConversationId != null) {
+        localStorage.setItem("nexusrag_last_conversation", String(activeConversationId));
+      } else {
+        localStorage.removeItem("nexusrag_last_conversation");
+      }
+    }
+  },
   loadConversations: async () => {
     try {
       const list = await api.listConversations();
@@ -97,12 +156,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   setStreaming: (streaming) => set({ streaming }),
   logout: () => {
+    // C-14：同步清除 httpOnly Cookie 与本地凭证
+    void api.logout();
     if (typeof window !== "undefined") {
-      localStorage.removeItem("nexusrag_token");
-      localStorage.removeItem("nexusrag_user");
+      localStorage.removeItem("nexusrag_last_conversation");
     }
     set({
       username: null,
+      role: null,
       conversations: [],
       activeConversationId: null,
       knowledgeBases: [],

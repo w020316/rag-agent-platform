@@ -1,12 +1,35 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Menu, Plus, Trash2, Wrench } from "lucide-react";
+import { Activity, Menu, Play, Plus, Trash2, Wrench } from "lucide-react";
 import { api, McpTool } from "../../../lib/api";
+import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
 
+/** 将 headers 对象序列化为 "Key: Value" 行文本，便于编辑 */
+function headersToText(headers?: Record<string, string> | null): string {
+  if (!headers) return "";
+  return Object.entries(headers)
+    .map(([k, v]) => `${k}: ${v}`)
+    .join("\n");
+}
+
+function textToHeaders(text: string): Record<string, string> | undefined {
+  const result: Record<string, string> = {};
+  for (const line of text.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const sep = trimmed.indexOf(":");
+    if (sep <= 0) continue;
+    const key = trimmed.slice(0, sep).trim();
+    const value = trimmed.slice(sep + 1).trim();
+    if (key && value) result[key] = value;
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
 export default function McpToolsPage() {
-  const { darkMode, setSidebarOpen } = useWorkspaceStore();
+  const { darkMode, setSidebarOpen, showToast } = useWorkspaceStore();
 
   const [tools, setTools] = useState<McpTool[]>([]);
   const [loading, setLoading] = useState(true);
@@ -17,8 +40,13 @@ export default function McpToolsPage() {
   const [description, setDescription] = useState("");
   const [endpointUrl, setEndpointUrl] = useState("");
   const [method, setMethod] = useState("POST");
+  const [headersText, setHeadersText] = useState("");
+  const [timeoutMs, setTimeoutMs] = useState(10000);
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [testingName, setTestingName] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
 
   async function loadTools() {
     setLoading(true);
@@ -40,7 +68,7 @@ export default function McpToolsPage() {
 
   async function handleRegister(e: React.FormEvent) {
     e.preventDefault();
-    // 显式校验并给出表单内错误提示（M-3：原生 required/type=url 校验失败时可能静默拦截，无任何可见反馈）
+    // 显式校验并给出表单内错误提示
     const trimmedName = name.trim();
     const trimmedUrl = endpointUrl.trim();
     if (!trimmedName) {
@@ -55,6 +83,11 @@ export default function McpToolsPage() {
       setFormError("端点 URL 必须以 http:// 或 https:// 开头");
       return;
     }
+    const headerLines = headersText.trim();
+    if (headerLines && headerLines.split("\n").some((l) => l.trim() && !l.includes(":"))) {
+      setFormError("请求头格式不正确：每行应为「Key: Value」");
+      return;
+    }
     setFormError(null);
     setSubmitting(true);
     setError(null);
@@ -64,13 +97,20 @@ export default function McpToolsPage() {
         description: description.trim(),
         endpointUrl: trimmedUrl,
         method,
+        headers: textToHeaders(headersText),
+        timeoutMs,
       });
-      setTools((prev) => [created, ...prev.filter((t) => t.name !== created.name)]);
+      // A-4：注册成功后立即刷新列表（以服务端数据为准）
+      await loadTools();
       setName("");
       setDescription("");
       setEndpointUrl("");
       setMethod("POST");
+      setHeadersText("");
+      setTimeoutMs(10000);
       setShowForm(false);
+      setShowAdvanced(false);
+      showToast(`工具「${created?.name ?? trimmedName}」注册成功`, "success");
     } catch (err) {
       const message = err instanceof Error ? err.message : "注册 MCP 工具失败";
       setError(message);
@@ -80,12 +120,33 @@ export default function McpToolsPage() {
     }
   }
 
-  async function handleDelete(toolName: string) {
-    if (!window.confirm(`确定要注销 MCP 工具「${toolName}」吗？`)) return;
+  /** M-11：试运行 / 健康检查 */
+  async function handleTest(tool: McpTool) {
+    setTestingName(tool.name);
+    setError(null);
+    try {
+      const res = await api.testMcpTool(tool.name, {});
+      if (res.ok) {
+        showToast(`工具「${tool.name}」试运行成功：${res.result.slice(0, 120)}`, "success");
+      } else {
+        showToast(`工具「${tool.name}」试运行失败：${res.result}`, "error");
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "试运行请求失败");
+    } finally {
+      setTestingName(null);
+    }
+  }
+
+  async function handleConfirmDelete() {
+    if (!deleteTarget) return;
+    const toolName = deleteTarget;
+    setDeleteTarget(null);
     setError(null);
     try {
       await api.deleteMcpTool(toolName);
       setTools((prev) => prev.filter((t) => t.name !== toolName));
+      showToast(`工具「${toolName}」已注销`, "success");
     } catch (err) {
       setError(err instanceof Error ? err.message : "注销 MCP 工具失败");
     }
@@ -119,7 +180,7 @@ export default function McpToolsPage() {
           <div>
             <h1 className="text-sm font-semibold">MCP 工具注册中心</h1>
             <p className={`text-[11px] ${subtleText}`}>
-              管理 Agent 可调用的外部 MCP 工具与 HTTP 端点
+              管理 Agent 可调用的外部 MCP 工具与 HTTP 端点（按租户隔离）
             </p>
           </div>
         </div>
@@ -183,7 +244,7 @@ export default function McpToolsPage() {
                 setEndpointUrl(e.target.value);
                 if (formError) setFormError(null);
               }}
-              placeholder="端点 URL（如 https://example.com/mcp/weather）"
+              placeholder="端点 URL（如 https://api.example.com/mcp/weather）"
               className="w-full px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
             />
             <input
@@ -192,6 +253,46 @@ export default function McpToolsPage() {
               placeholder="工具描述（帮助 Agent 理解何时调用）"
               className="w-full px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
             />
+
+            {/* M-11：进阶配置（自定义请求头 / 超时） */}
+            <button
+              type="button"
+              onClick={() => setShowAdvanced((v) => !v)}
+              className={`text-xs ${subtleText} hover:text-[#2563EB] transition-colors`}
+            >
+              {showAdvanced ? "收起进阶配置 ▲" : "进阶配置（请求头 / 超时）▼"}
+            </button>
+            {showAdvanced && (
+              <div className="space-y-3 p-3 rounded-xl border border-inherit">
+                <label className="text-xs space-y-1 block">
+                  <span className={subtleText}>
+                    自定义请求头（每行「Key: Value」，可配置鉴权如 Authorization: Bearer xxx）
+                  </span>
+                  <textarea
+                    value={headersText}
+                    onChange={(e) => setHeadersText(e.target.value)}
+                    rows={3}
+                    placeholder={"X-Api-Key: your-key\nAuthorization: Bearer token"}
+                    className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+                  />
+                </label>
+                <label className="text-xs space-y-1 block">
+                  <span className={subtleText}>调用超时（毫秒，1000–60000）</span>
+                  <input
+                    type="number"
+                    min={1000}
+                    max={60000}
+                    step={1000}
+                    value={timeoutMs}
+                    onChange={(e) =>
+                      setTimeoutMs(Math.min(60000, Math.max(1000, Number(e.target.value) || 10000)))
+                    }
+                    className="w-48 px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB] tabular-nums"
+                  />
+                </label>
+              </div>
+            )}
+
             <div className="flex justify-end gap-2">
               <button
                 type="button"
@@ -221,7 +322,7 @@ export default function McpToolsPage() {
             </div>
           ) : tools.length === 0 ? (
             <div className={`p-6 rounded-2xl border text-xs text-center ${cardBg} ${subtleText}`}>
-              暂无已注册的 MCP 工具，点击右上角「注册工具」添加。
+              暂无已注册的 MCP 工具，点击右上角「注册工具」添加。工具按租户隔离，仅本租户可见。
             </div>
           ) : (
             <div className="space-y-2.5">
@@ -235,11 +336,21 @@ export default function McpToolsPage() {
                       <Wrench className="w-4 h-4" />
                     </div>
                     <div className="min-w-0 space-y-1">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-sm font-semibold truncate">{tool.name}</span>
                         <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-[#2563EB]/12 text-[#2563EB]">
                           {tool.method || "POST"}
                         </span>
+                        {tool.timeoutMs != null && (
+                          <span className={`px-1.5 py-0.5 rounded text-[10px] ${subtleText} border border-inherit`}>
+                            {tool.timeoutMs / 1000}s 超时
+                          </span>
+                        )}
+                        {tool.headers && Object.keys(tool.headers).length > 0 && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] bg-[#D97706]/12 text-[#D97706]">
+                            {Object.keys(tool.headers).length} 个自定义头
+                          </span>
+                        )}
                       </div>
                       {tool.description && (
                         <p className={`text-xs ${subtleText}`}>{tool.description}</p>
@@ -249,21 +360,46 @@ export default function McpToolsPage() {
                       </p>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => handleDelete(tool.name)}
-                    className="p-2 rounded-lg hover:bg-[#DC2626]/15 text-slate-400 hover:text-[#DC2626] transition-colors shrink-0"
-                    aria-label={`注销工具 ${tool.name}`}
-                    title="注销工具"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleTest(tool)}
+                      disabled={testingName === tool.name}
+                      className="p-2 rounded-lg hover:bg-[#059669]/15 text-slate-400 hover:text-[#059669] transition-colors disabled:opacity-50"
+                      aria-label={`试运行工具 ${tool.name}`}
+                      title="试运行 / 健康检查"
+                    >
+                      <Activity
+                        className={`w-4 h-4 ${testingName === tool.name ? "animate-pulse" : ""}`}
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeleteTarget(tool.name)}
+                      className="p-2 rounded-lg hover:bg-[#DC2626]/15 text-slate-400 hover:text-[#DC2626] transition-colors"
+                      aria-label={`注销工具 ${tool.name}`}
+                      title="注销工具"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
           )}
         </div>
       </div>
+
+      {/* B-12：自定义确认框 */}
+      <ConfirmDialog
+        open={deleteTarget != null}
+        title="注销 MCP 工具"
+        description={`确定要注销工具「${deleteTarget ?? ""}」吗？Agent 将无法再调用该工具。`}
+        confirmLabel="注销"
+        danger
+        onConfirm={handleConfirmDelete}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </div>
   );
 }

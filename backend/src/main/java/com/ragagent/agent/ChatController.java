@@ -60,11 +60,17 @@ public class ChatController {
         /** 兼容别名：前端或探测方传 convId 时等价于 conversationId */
         private Long convId;
         private Integer topK = 4;
+        /** 多轮上下文开关（M-9）：false 时不携带历史对话，仅单轮问答 */
+        private Boolean carryHistory = true;
         @NotBlank(message = "问题不能为空")
         private String question;
 
         public Long resolveConversationId() {
             return conversationId != null ? conversationId : convId;
+        }
+
+        public boolean resolveCarryHistory() {
+            return carryHistory == null || carryHistory;
         }
     }
 
@@ -76,10 +82,10 @@ public class ChatController {
         Long tenantId = TenantContext.getTenantId();
         Long userId = TenantContext.getUserId();
         Long conversationId = req.resolveConversationId();
-        int topK = req.getTopK() != null ? Math.min(Math.max(req.getTopK(), 1), 10) : 4;
+        int topK = req.getTopK() != null ? Math.min(Math.max(req.getTopK(), 1), 20) : 4;
 
         String historySection = "";
-        if (conversationId != null) {
+        if (conversationId != null && req.resolveCarryHistory()) {
             conversationService.getConversation(conversationId, tenantId, userId);
             List<Message> recentMessages = conversationService.loadRecentMessages(conversationId, HISTORY_LIMIT);
             if (!recentMessages.isEmpty()) {
@@ -87,6 +93,9 @@ public class ChatController {
                         .map(m -> ("user".equals(m.getRole()) ? "用户" : "助手") + ": " + m.getContent())
                         .collect(Collectors.joining("\n")) + "\n\n";
             }
+        }
+        if (conversationId != null) {
+            conversationService.getConversation(conversationId, tenantId, userId);
             conversationService.saveUserMessage(conversationId, req.getQuestion());
         }
 
@@ -109,6 +118,7 @@ public class ChatController {
                         HybridSearchService.RetrievedChunk c = new HybridSearchService.RetrievedChunk(
                                 r.getChunkId(), r.getDocId(), r.getContent(),
                                 r.getRerankScore(), r.getVectorScore(), r.getFulltextScore());
+                        c.setChunkIndex(r.getChunkIndex());
                         c.setFileName(r.getFileName());
                         return c;
                     })
@@ -147,8 +157,10 @@ public class ChatController {
                     + "其余可用工具为 getCurrentTime、listMcpTools、callMcpTool。"
                     + "当问题需要这些数据时必须先调用工具，不要凭记忆编造。";
         } else {
-            toolHint = "工具使用提示：你可以调用以下工具获取真实数据——getCurrentTime（当前时间）、getKnowledgeBaseStats（知识库统计）、"
-                    + "listMcpTools（列出外部 MCP 工具）、callMcpTool（调用外部 MCP 工具）。"
+            // A-3：把已选知识库 ID 明确写入提示词，杜绝模型编造 kbId=0
+            toolHint = "工具使用提示：当前会话已选择知识库，kbId=" + req.getKbId()
+                    + "。调用 getKnowledgeBaseStats 工具时，参数 kbId 必须传 " + req.getKbId() + "，禁止传 0 或其他值。"
+                    + "其余可用工具为 getCurrentTime、listMcpTools、callMcpTool。"
                     + "当问题需要这些数据时必须先调用工具，不要凭记忆编造。";
         }
 
@@ -207,7 +219,7 @@ public class ChatController {
         RagAssistant assistant = AiServices.builder(RagAssistant.class)
                 .streamingChatLanguageModel(streamingChatModel)
                 .chatMemory(MessageWindowChatMemory.withMaxMessages(10))
-                .tools(new TenantScopedTools(agentTools, principal))
+                .tools(new TenantScopedTools(agentTools, principal, req.getKbId()))
                 .build();
 
         TokenStream tokenStream = assistant.chat(prompt);
@@ -273,10 +285,13 @@ public class ChatController {
     static class TenantScopedTools {
         private final AgentTools delegate;
         private final TenantContext.UserPrincipal principal;
+        /** 会话已选知识库 ID：模型漏传/传 0 时兜底（A-3） */
+        private final Long sessionKbId;
 
-        TenantScopedTools(AgentTools delegate, TenantContext.UserPrincipal principal) {
+        TenantScopedTools(AgentTools delegate, TenantContext.UserPrincipal principal, Long sessionKbId) {
             this.delegate = delegate;
             this.principal = principal;
+            this.sessionKbId = sessionKbId;
         }
 
         private <T> T withTenant(java.util.function.Supplier<T> action) {
@@ -302,11 +317,12 @@ public class ChatController {
 
         @Tool("查询指定知识库的文档统计信息，包括名称和已就绪的文档数量。当前会话未选择知识库时不要调用本工具")
         public String getKnowledgeBaseStats(@P("知识库ID") Long kbId) {
-            if (kbId == null || kbId <= 0) {
+            Long effectiveKbId = (kbId == null || kbId <= 0) ? sessionKbId : kbId;
+            if (effectiveKbId == null || effectiveKbId <= 0) {
                 // 未选择知识库时模型可能填 0 占位，直接给出友好提示而非报错（M-2）
                 return "当前会话未选择知识库，无法查询知识库统计。如需知识库数据，请让用户先在界面选择知识库。";
             }
-            return withTenant(() -> delegate.getKnowledgeBaseStats(kbId));
+            return withTenant(() -> delegate.getKnowledgeBaseStats(effectiveKbId));
         }
 
         @Tool("列出所有已注册的外部 MCP 工具及其功能描述")

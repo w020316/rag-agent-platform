@@ -45,9 +45,9 @@ public class AgentTools {
         return String.format("知识库「%s」共有 %d 份已就绪文档。", kb.getName(), docCount);
     }
 
-    @Tool("列出所有已注册的外部 MCP 工具及其功能描述")
+    @Tool("列出当前租户已注册的外部 MCP 工具及其功能描述")
     public String listMcpTools() {
-        List<McpToolRegistry.McpToolDefinition> tools = mcpToolRegistry.listTools();
+        List<McpToolRegistry.McpToolDefinition> tools = mcpToolRegistry.listTools(TenantContext.getTenantId());
         if (tools.isEmpty()) {
             return "当前没有已注册的外部 MCP 工具。";
         }
@@ -56,9 +56,9 @@ public class AgentTools {
                 .collect(Collectors.joining("\n"));
     }
 
-    @Tool("调用已注册的外部 MCP 工具，传入工具名称和 JSON 格式的参数")
+    @Tool("调用当前租户已注册的外部 MCP 工具，传入工具名称和 JSON 格式的参数")
     public String callMcpTool(@P("MCP 工具名称") String toolName,
                               @P("JSON 格式的参数字符串，例如 {\"query\":\"test\"}") String argumentsJson) {
-        return mcpToolRegistry.invokeTool(toolName, argumentsJson);
+        return mcpToolRegistry.invokeTool(TenantContext.getTenantId(), toolName, argumentsJson);
     }
 }

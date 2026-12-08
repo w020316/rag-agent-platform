@@ -16,5 +16,7 @@ public class SysUser {
     private String passwordHash;
     private String email;
     private Long tenantId;
+    /** 用户角色：user / admin */
+    private String role;
     private LocalDateTime createdAt;
 }

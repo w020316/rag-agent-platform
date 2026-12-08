@@ -25,6 +25,8 @@ public class HybridSearchService {
     public static class RetrievedChunk {
         private Long chunkId;
         private Long docId;
+        /** 文档内分块序号（从 0 开始），用于面向用户的友好展示（B-8） */
+        private Integer chunkIndex;
         private String fileName;
         private String content;
         private double score;
@@ -113,7 +115,7 @@ public class HybridSearchService {
         }
 
         String placeholders = String.join(",", Collections.nCopies(topIds.size(), "?"));
-        String sql = "SELECT c.id, c.doc_id, c.content, d.file_name FROM kb_chunk c " +
+        String sql = "SELECT c.id, c.doc_id, c.chunk_index, c.content, d.file_name FROM kb_chunk c " +
                 "LEFT JOIN kb_document d ON d.id = c.doc_id " +
                 "WHERE c.id IN (" + placeholders + ") AND c.tenant_id = ?";
         List<Object> params = new ArrayList<>(topIds);
@@ -131,6 +133,7 @@ public class HybridSearchService {
                     vectorRankScores.getOrDefault(id, 0.0),
                     fulltextScore
             );
+            chunk.setChunkIndex(rs.getInt("chunk_index"));
             chunk.setFileName(rs.getString("file_name"));
             return chunk;
         }, params.toArray());

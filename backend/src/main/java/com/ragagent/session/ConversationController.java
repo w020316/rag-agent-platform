@@ -132,4 +132,30 @@ public class ConversationController {
         );
         return ApiResponse.ok(null);
     }
+
+    @Data
+    public static class PinReq {
+        private Boolean pinned;
+    }
+
+    /** 置顶/取消置顶（M-9） */
+    @PatchMapping("/{id}/pin")
+    public ApiResponse<Conversation> pin(@PathVariable Long id, @RequestBody PinReq req) {
+        return ApiResponse.ok(conversationService.setPinned(
+                id,
+                TenantContext.getTenantId(),
+                TenantContext.getUserId(),
+                req.getPinned() != null && req.getPinned()
+        ));
+    }
+
+    /** 清空全部历史对话（M-9） */
+    @DeleteMapping
+    public ApiResponse<Void> deleteAll() {
+        conversationService.deleteAllConversations(
+                TenantContext.getTenantId(),
+                TenantContext.getUserId()
+        );
+        return ApiResponse.ok(null);
+    }
 }

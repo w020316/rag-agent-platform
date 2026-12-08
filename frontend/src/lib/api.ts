@@ -4,6 +4,9 @@ export interface KnowledgeBase {
   id: number;
   name: string;
   description: string;
+  chunkSize?: number;
+  chunkOverlap?: number;
+  documentCount?: number;
   createdAt: string;
 }
 
@@ -15,11 +18,14 @@ export interface KbDocument {
   status: "PENDING" | "PROCESSING" | "READY" | "FAILED";
   chunkCount: number;
   errorMessage?: string;
+  createdAt?: string;
 }
 
 export interface Citation {
   chunkId: number;
   docId: number;
+  /** 文档内分块序号（0 起），展示用（B-8） */
+  chunkIndex?: number;
   fileName?: string;
   content: string;
   score: number;
@@ -35,6 +41,7 @@ export interface Conversation {
   id: number;
   title: string;
   kbId: number | null;
+  pinned?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -52,6 +59,7 @@ export interface ConversationMessage {
 export interface SearchDebugChunk {
   chunkId: number;
   docId: number;
+  chunkIndex?: number;
   fileName?: string;
   content: string;
   vectorScore?: number;
@@ -90,13 +98,116 @@ export interface McpTool {
   description: string;
   endpointUrl: string;
   method?: string;
-  headers?: Record<string, string>;
+  headers?: Record<string, string> | null;
+  timeoutMs?: number;
   createdAt?: string;
 }
 
-function getToken(): string | null {
+export interface EvalAnnotation {
+  chunkId: number;
+  relevant: boolean;
+}
+
+export interface RagEval {
+  id: number;
+  kbId: number | null;
+  query: string;
+  topK: number;
+  annotations?: EvalAnnotation[] | null;
+  precisionK?: number | null;
+  mrr?: number | null;
+  createdAt: string;
+}
+
+export interface ApiKeyItem {
+  id: number;
+  name: string;
+  keyPrefix: string;
+  revoked: boolean;
+  lastUsedAt?: string | null;
+  createdAt?: string | null;
+}
+
+export interface UserProfile {
+  username: string;
+  email: string;
+  role: string;
+  tenantId: number;
+}
+
+/* ------------------------------------------------------------------ */
+/* 认证模式（C-14 httpOnly Cookie 优先，localStorage 仅作兼容回退）      */
+/* ------------------------------------------------------------------ */
+
+type AuthMode = "cookie" | "header";
+
+let authMode: AuthMode | null = null;
+
+function getLegacyToken(): string | null {
   if (typeof window === "undefined") return null;
   return localStorage.getItem("nexusrag_token");
+}
+
+function getAuthMode(): AuthMode {
+  if (authMode) return authMode;
+  if (typeof window === "undefined") return "cookie";
+  // 已有本地 token 的老会话继续走 header 通道，保证平滑迁移
+  authMode = getLegacyToken() ? "header" : "cookie";
+  return authMode;
+}
+
+/** 登录/注册后探测 Cookie 通道是否可用（Safari ITP 会拦截跨站 Cookie） */
+async function detectAuthMode(): Promise<AuthMode> {
+  try {
+    const res = await fetch(`${API_BASE}/api/auth/me`, { credentials: "include" });
+    if (res.ok) {
+      return "cookie";
+    }
+  } catch {
+    // 网络异常时退回 header 模式
+  }
+  return "header";
+}
+
+async function request<T>(path: string, options: RequestInit = {}, opts: { withAuth?: boolean } = {}): Promise<T> {
+  const withAuth = opts.withAuth !== false;
+  const headers: Record<string, string> = {
+    ...(options.headers as Record<string, string>),
+  };
+  if (withAuth && getAuthMode() === "header") {
+    const token = getLegacyToken();
+    if (token) {
+      headers["Authorization"] = `Bearer ${token}`;
+    }
+  }
+  if (!(options.body instanceof FormData) && !headers["Content-Type"]) {
+    headers["Content-Type"] = "application/json";
+  }
+
+  const res = await fetchWithRetry(`${API_BASE}${path}`, { ...options, headers, credentials: "include" }, 1);
+  if (res.status === 401 && typeof window !== "undefined" && withAuth) {
+    clearLocalCredentials();
+    window.dispatchEvent(new Event("nexusrag:unauthorized"));
+  }
+  const text = await res.text();
+  let json: { code?: number; message?: string; data?: T };
+  try {
+    json = JSON.parse(text);
+  } catch {
+    throw new Error(res.ok ? "响应格式异常" : `服务暂不可用 (${res.status})`);
+  }
+  if (json.code !== 200) {
+    throw new Error(json.message || "请求失败");
+  }
+  return json.data as T;
+}
+
+function clearLocalCredentials() {
+  if (typeof window === "undefined") return;
+  localStorage.removeItem("nexusrag_token");
+  localStorage.removeItem("nexusrag_user");
+  localStorage.removeItem("nexusrag_auth_mode");
+  authMode = null;
 }
 
 async function fetchWithRetry(
@@ -123,56 +234,92 @@ async function fetchWithRetry(
   }
 }
 
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const token = getToken();
-  const headers: Record<string, string> = {
-    ...(options.headers as Record<string, string>),
-  };
-  if (token) {
-    headers["Authorization"] = `Bearer ${token}`;
-  }
-  if (!(options.body instanceof FormData) && !headers["Content-Type"]) {
-    headers["Content-Type"] = "application/json";
-  }
-
-  const res = await fetchWithRetry(`${API_BASE}${path}`, { ...options, headers }, 1);
-  if (res.status === 401 && typeof window !== "undefined") {
-    localStorage.removeItem("nexusrag_token");
-    localStorage.removeItem("nexusrag_user");
-    window.dispatchEvent(new Event("nexusrag:unauthorized"));
-  }
-  const text = await res.text();
-  let json: { code?: number; message?: string; data?: T };
-  try {
-    json = JSON.parse(text);
-  } catch {
-    throw new Error(res.ok ? "响应格式异常" : `服务暂不可用 (${res.status})`);
-  }
-  if (json.code !== 200) {
-    throw new Error(json.message || "请求失败");
-  }
-  return json.data as T;
-}
-
 export const api = {
-  login: (username: string, password: string) =>
-    request<{ token: string; username: string }>("/api/auth/login", {
-      method: "POST",
-      body: JSON.stringify({ username, password }),
+  /** 登录并探测 Cookie 通道；Cookie 可用时不落地 token（C-14） */
+  login: async (username: string, password: string) => {
+    const res = await request<{ token: string; username: string; tenantId?: number }>(
+      "/api/auth/login",
+      { method: "POST", body: JSON.stringify({ username, password }) },
+      { withAuth: false }
+    );
+    authMode = await detectAuthMode();
+    if (typeof window !== "undefined") {
+      localStorage.setItem("nexusrag_user", res.username);
+      localStorage.setItem("nexusrag_auth_mode", authMode);
+      if (authMode === "header") {
+        localStorage.setItem("nexusrag_token", res.token);
+      }
+    }
+    return res;
+  },
+
+  register: async (username: string, password: string) => {
+    const res = await request<{ token: string; username: string; tenantId?: number }>(
+      "/api/auth/register",
+      { method: "POST", body: JSON.stringify({ username, password }) },
+      { withAuth: false }
+    );
+    authMode = await detectAuthMode();
+    if (typeof window !== "undefined") {
+      localStorage.setItem("nexusrag_user", res.username);
+      localStorage.setItem("nexusrag_auth_mode", authMode);
+      if (authMode === "header") {
+        localStorage.setItem("nexusrag_token", res.token);
+      }
+    }
+    return res;
+  },
+
+  logout: async () => {
+    try {
+      await request<void>("/api/auth/logout", { method: "POST" }, { withAuth: false });
+    } catch {
+      // 尽力清除 Cookie，失败不阻塞登出
+    }
+    clearLocalCredentials();
+  },
+
+  me: () => request<UserProfile>("/api/auth/me"),
+
+  changePassword: (oldPassword: string, newPassword: string) =>
+    request<void>("/api/auth/password", {
+      method: "PUT",
+      body: JSON.stringify({ oldPassword, newPassword }),
     }),
 
-  register: (username: string, password: string) =>
-    request<{ token: string; username: string }>("/api/auth/register", {
-      method: "POST",
-      body: JSON.stringify({ username, password }),
+  updateProfile: (email: string) =>
+    request<{ username: string; email: string }>("/api/auth/profile", {
+      method: "PUT",
+      body: JSON.stringify({ email }),
     }),
 
+  deleteAccount: () => request<void>("/api/auth/account", { method: "DELETE" }),
+
+  /* ---------------- 管理员控制台（M-1） ---------------- */
+  adminListUsers: () =>
+    request<Array<{ id: number; username: string; email: string; role: string; tenantId: number; createdAt: string }>>(
+      "/api/admin/users"
+    ),
+  adminStats: () =>
+    request<Record<string, number>>("/api/admin/stats"),
+  adminResetPassword: (userId: number) =>
+    request<{ username: string; tempPassword: string }>(`/api/admin/users/${userId}/reset-password`, {
+      method: "POST",
+    }),
+
+  /* ---------------- 知识库 ---------------- */
   listKbs: () => request<KnowledgeBase[]>("/api/kb"),
 
-  createKb: (name: string, description: string) =>
+  createKb: (name: string, description: string, chunkSize?: number, chunkOverlap?: number) =>
     request<KnowledgeBase>("/api/kb", {
       method: "POST",
-      body: JSON.stringify({ name, description }),
+      body: JSON.stringify({ name, description, chunkSize, chunkOverlap }),
+    }),
+
+  updateKb: (kbId: number, data: { name?: string; description?: string; chunkSize?: number; chunkOverlap?: number }) =>
+    request<KnowledgeBase>(`/api/kb/${kbId}`, {
+      method: "PATCH",
+      body: JSON.stringify(data),
     }),
 
   deleteKnowledgeBase: (kbId: number) =>
@@ -196,6 +343,18 @@ export const api = {
     });
   },
 
+  renameDocument: (kbId: number, docId: number, fileName: string) =>
+    request<KbDocument>(`/api/kb/${kbId}/documents/${docId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ fileName }),
+    }),
+
+  reindexDocument: (kbId: number, docId: number) =>
+    request<KbDocument>(`/api/kb/${kbId}/documents/${docId}/reindex`, {
+      method: "POST",
+    }),
+
+  /* ---------------- 对话 ---------------- */
   listConversations: () => request<Conversation[]>("/api/conversations"),
 
   createConversation: (title: string, kbId: number | null = null) =>
@@ -231,24 +390,46 @@ export const api = {
       body: JSON.stringify({ title }),
     }),
 
+  pinConversation: (id: number, pinned: boolean) =>
+    request<Conversation>(`/api/conversations/${id}/pin`, {
+      method: "PATCH",
+      body: JSON.stringify({ pinned }),
+    }),
+
   deleteConversation: (id: number) =>
     request<void>(`/api/conversations/${id}`, {
       method: "DELETE",
     }),
 
+  deleteAllConversations: () =>
+    request<void>("/api/conversations", {
+      method: "DELETE",
+    }),
+
+  /* ---------------- MCP 工具 ---------------- */
   listMcpTools: () => request<McpTool[]>("/api/mcp/tools"),
 
-  registerMcpTool: (data: Omit<McpTool, "createdAt">) =>
+  registerMcpTool: (
+    data: Pick<McpTool, "name" | "description" | "endpointUrl"> &
+      Partial<Pick<McpTool, "method" | "headers" | "timeoutMs">>
+  ) =>
     request<McpTool>("/api/mcp/tools", {
       method: "POST",
       body: JSON.stringify(data),
     }),
+
+  testMcpTool: (name: string, args: Record<string, unknown> = {}) =>
+    request<{ name: string; ok: boolean; result: string }>(
+      `/api/mcp/tools/${encodeURIComponent(name)}/test`,
+      { method: "POST", body: JSON.stringify({ arguments: args }) }
+    ),
 
   deleteMcpTool: (name: string) =>
     request<void>(`/api/mcp/tools/${encodeURIComponent(name)}`, {
       method: "DELETE",
     }),
 
+  /* ---------------- 检索调试与评估 ---------------- */
   searchDebug: (kbId: number, query: string, topK = 5) =>
     request<SearchDebugResponse>(`/api/kb/${kbId}/search-debug`, {
       method: "POST",
@@ -259,6 +440,30 @@ export const api = {
     request<DocumentChunk[]>(`/api/kb/${kbId}/documents/${docId}/chunks`),
 
   listTraces: () => request<RagTrace[]>("/api/traces"),
+
+  listEvaluations: () => request<RagEval[]>("/api/evaluations"),
+
+  saveEvaluation: (data: {
+    kbId: number | null;
+    query: string;
+    topK: number;
+    annotations: EvalAnnotation[];
+    precisionK: number | null;
+    mrr: number | null;
+  }) => request<RagEval>("/api/evaluations", { method: "POST", body: JSON.stringify(data) }),
+
+  deleteEvaluation: (id: number) => request<void>(`/api/evaluations/${id}`, { method: "DELETE" }),
+
+  /* ---------------- 开放 API Key（M-12） ---------------- */
+  listApiKeys: () => request<ApiKeyItem[]>("/api/keys"),
+
+  createApiKey: (name: string) =>
+    request<{ id: number; name: string; apiKey: string }>("/api/keys", {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    }),
+
+  revokeApiKey: (id: number) => request<void>(`/api/keys/${id}`, { method: "DELETE" }),
 };
 
 export async function streamChat(
@@ -273,27 +478,34 @@ export async function streamChat(
   },
   signal?: AbortSignal,
   conversationId?: number | null,
-  topK?: number
+  topK?: number,
+  carryHistory?: boolean
 ) {
-  const token = getToken();
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (getAuthMode() === "header") {
+    const token = getLegacyToken();
+    if (token) {
+      headers["Authorization"] = `Bearer ${token}`;
+    }
+  }
   const res = await fetch(`${API_BASE}/api/chat/stream`, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
+    headers,
+    credentials: "include",
     body: JSON.stringify({
       kbId,
       question,
       conversationId: conversationId ?? undefined,
       topK: topK ?? undefined,
+      carryHistory: carryHistory ?? undefined,
     }),
     signal,
   });
 
   if (res.status === 401 && typeof window !== "undefined") {
-    localStorage.removeItem("nexusrag_token");
-    localStorage.removeItem("nexusrag_user");
+    clearLocalCredentials();
     window.dispatchEvent(new Event("nexusrag:unauthorized"));
   }
 

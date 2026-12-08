@@ -1,0 +1,397 @@
+"use client";
+
+import React, { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import { KeyRound, Menu, Plus, ShieldAlert, Trash2, UserRound } from "lucide-react";
+import { api, ApiKeyItem, UserProfile } from "../../../lib/api";
+import { ConfirmDialog } from "../../../components/ConfirmDialog";
+import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
+
+type Tab = "profile" | "keys";
+
+export default function SettingsPage() {
+  const router = useRouter();
+  const { darkMode, username, setUsername, setSidebarOpen, showToast, logout } = useWorkspaceStore();
+
+  const [tab, setTab] = useState<Tab>("profile");
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [email, setEmail] = useState("");
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  const [oldPassword, setOldPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [changingPassword, setChangingPassword] = useState(false);
+
+  const [keys, setKeys] = useState<ApiKeyItem[]>([]);
+  const [keysLoading, setKeysLoading] = useState(true);
+  const [newKeyName, setNewKeyName] = useState("");
+  const [creatingKey, setCreatingKey] = useState(false);
+  const [plainKey, setPlainKey] = useState<string | null>(null);
+  const [revokeTarget, setRevokeTarget] = useState<ApiKeyItem | null>(null);
+
+  const [deleteAccountOpen, setDeleteAccountOpen] = useState(false);
+  const [confirmText, setConfirmText] = useState("");
+
+  useEffect(() => {
+    api
+      .me()
+      .then((p) => {
+        setProfile(p);
+        setEmail(p.email || "");
+      })
+      .catch(() => {});
+    loadKeys();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  async function loadKeys() {
+    setKeysLoading(true);
+    try {
+      const list = await api.listApiKeys();
+      setKeys(Array.isArray(list) ? list : []);
+    } catch {
+      setKeys([]);
+    } finally {
+      setKeysLoading(false);
+    }
+  }
+
+  async function handleSaveProfile() {
+    setSavingProfile(true);
+    try {
+      const res = await api.updateProfile(email.trim());
+      showToast("资料已更新", "success");
+      if (res?.email != null) {
+        setProfile((p) => (p ? { ...p, email: res.email } : p));
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "更新资料失败");
+    } finally {
+      setSavingProfile(false);
+    }
+  }
+
+  async function handleChangePassword() {
+    if (!oldPassword || !newPassword || !confirmPassword) {
+      showToast("请填写完整密码字段", "error");
+      return;
+    }
+    if (newPassword.length < 6 || !/[a-zA-Z]/.test(newPassword) || !/\d/.test(newPassword)) {
+      showToast("新密码需至少 6 位且同时包含字母和数字", "error");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      showToast("两次输入的新密码不一致", "error");
+      return;
+    }
+    setChangingPassword(true);
+    try {
+      await api.changePassword(oldPassword, newPassword);
+      showToast("密码修改成功", "success");
+      setOldPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "修改密码失败");
+    } finally {
+      setChangingPassword(false);
+    }
+  }
+
+  async function handleCreateKey() {
+    if (!newKeyName.trim()) {
+      showToast("请填写密钥名称", "error");
+      return;
+    }
+    setCreatingKey(true);
+    try {
+      const res = await api.createApiKey(newKeyName.trim());
+      setPlainKey(res.apiKey);
+      setNewKeyName("");
+      await loadKeys();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "创建 API Key 失败");
+    } finally {
+      setCreatingKey(false);
+    }
+  }
+
+  async function handleRevokeKey() {
+    if (!revokeTarget) return;
+    const id = revokeTarget.id;
+    setRevokeTarget(null);
+    try {
+      await api.revokeApiKey(id);
+      await loadKeys();
+      showToast("API Key 已吊销", "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "吊销失败");
+    }
+  }
+
+  async function handleDeleteAccount() {
+    try {
+      await api.deleteAccount();
+      setDeleteAccountOpen(false);
+      logout();
+      showToast("账号已注销，全部数据已删除", "success");
+      router.replace("/login");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "注销账号失败");
+    }
+  }
+
+  const headerBg = darkMode
+    ? "bg-[#0F172A]/90 border-slate-800"
+    : "bg-white/90 border-slate-200";
+  const cardBg = darkMode
+    ? "bg-[#1E293B] border-slate-800"
+    : "bg-white border-slate-200";
+  const subtleText = darkMode ? "text-slate-400" : "text-slate-500";
+  const inputCls =
+    "px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]";
+
+  return (
+    <div
+      className={`flex-1 flex flex-col min-h-0 ${
+        darkMode ? "bg-[#0F172A] text-slate-100" : "bg-[#F8FAFC] text-slate-900"
+      }`}
+    >
+      <header
+        className={`h-14 px-4 md:px-6 border-b backdrop-blur-sm flex items-center justify-between shrink-0 ${headerBg}`}
+      >
+        <div className="flex items-center gap-3">
+          <button
+            onClick={() => setSidebarOpen(true)}
+            className="lg:hidden min-w-[48px] min-h-[48px] -ml-2 flex items-center justify-center rounded-xl hover:bg-slate-500/10 transition-colors"
+            aria-label="打开侧边栏"
+          >
+            <Menu className="w-5 h-5" />
+          </button>
+          <div>
+            <h1 className="text-sm font-semibold">个人中心</h1>
+            <p className={`text-[11px] ${subtleText}`}>账号资料、密码与开放 API Key 管理</p>
+          </div>
+        </div>
+        <div className="grid grid-cols-2 p-1 rounded-xl border border-inherit">
+          {(
+            [
+              { key: "profile", label: "账号资料", icon: UserRound },
+              { key: "keys", label: "API Key", icon: KeyRound },
+            ] as const
+          ).map(({ key, label, icon: Icon }) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setTab(key)}
+              className={`px-3 py-1.5 text-xs font-medium rounded-lg inline-flex items-center gap-1.5 transition-colors ${
+                tab === key ? "bg-[#2563EB] text-white" : subtleText
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              {label}
+            </button>
+          ))}
+        </div>
+      </header>
+
+      <div className="flex-1 overflow-y-auto p-4 md:p-8 max-w-3xl w-full mx-auto space-y-6">
+        {tab === "profile" && (
+          <>
+            <section className={`p-5 rounded-2xl border space-y-4 ${cardBg}`}>
+              <h2 className="text-sm font-semibold">账号资料</h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="text-xs space-y-1 block">
+                  <span className={subtleText}>用户名（不可修改）</span>
+                  <input value={profile?.username ?? username ?? ""} disabled className={`w-full ${inputCls} opacity-60`} />
+                </label>
+                <label className="text-xs space-y-1 block">
+                  <span className={subtleText}>邮箱</span>
+                  <input
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="用于接收通知（可选）"
+                    className={`w-full ${inputCls}`}
+                  />
+                </label>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className={`text-[11px] ${subtleText}`}>
+                  租户 ID：{profile?.tenantId ?? "-"} · 角色：{profile?.role ?? "user"}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleSaveProfile}
+                  disabled={savingProfile}
+                  className="px-4 py-1.5 text-xs font-medium rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white disabled:opacity-50"
+                >
+                  {savingProfile ? "保存中..." : "保存资料"}
+                </button>
+              </div>
+            </section>
+
+            <section className={`p-5 rounded-2xl border space-y-4 ${cardBg}`}>
+              <h2 className="text-sm font-semibold">修改密码</h2>
+              <div className="grid grid-cols-1 gap-3">
+                <input
+                  type="password"
+                  value={oldPassword}
+                  onChange={(e) => setOldPassword(e.target.value)}
+                  placeholder="原密码"
+                  autoComplete="current-password"
+                  className={`w-full ${inputCls}`}
+                />
+                <input
+                  type="password"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="新密码（至少 6 位，含字母和数字）"
+                  autoComplete="new-password"
+                  className={`w-full ${inputCls}`}
+                />
+                <input
+                  type="password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="确认新密码"
+                  autoComplete="new-password"
+                  className={`w-full ${inputCls}`}
+                />
+              </div>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={handleChangePassword}
+                  disabled={changingPassword}
+                  className="px-4 py-1.5 text-xs font-medium rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white disabled:opacity-50"
+                >
+                  {changingPassword ? "提交中..." : "修改密码"}
+                </button>
+              </div>
+            </section>
+
+            <section className={`p-5 rounded-2xl border border-[#DC2626]/40 space-y-3 ${cardBg}`}>
+              <h2 className="text-sm font-semibold text-[#DC2626] flex items-center gap-1.5">
+                <ShieldAlert className="w-4 h-4" />
+                危险操作
+              </h2>
+              <p className={`text-xs ${subtleText}`}>
+                注销账号将永久删除你的全部数据：对话、知识库、文档、评估记录与 API Key，且不可恢复。
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmText("");
+                  setDeleteAccountOpen(true);
+                }}
+                className="px-4 py-1.5 text-xs font-medium rounded-lg bg-[#DC2626] hover:bg-red-500 text-white"
+              >
+                注销账号
+              </button>
+            </section>
+          </>
+        )}
+
+        {tab === "keys" && (
+          <>
+            <section className={`p-5 rounded-2xl border space-y-4 ${cardBg}`}>
+              <h2 className="text-sm font-semibold">创建 API Key</h2>
+              <p className={`text-xs ${subtleText}`}>
+                开放 API Key 允许第三方以请求头 <code className="font-mono">X-API-Key</code> 调用平台接口
+                （如 /api/kb、/api/conversations、/api/chat/stream）。明文密钥仅在创建时展示一次，请妥善保存。
+              </p>
+              <div className="flex gap-2">
+                <input
+                  value={newKeyName}
+                  onChange={(e) => setNewKeyName(e.target.value)}
+                  placeholder="密钥名称（如 数据同步机器人）"
+                  className={`flex-1 ${inputCls}`}
+                />
+                <button
+                  type="button"
+                  onClick={handleCreateKey}
+                  disabled={creatingKey}
+                  className="px-4 py-2 text-xs font-medium rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white disabled:opacity-50 inline-flex items-center gap-1.5 shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  {creatingKey ? "创建中..." : "创建"}
+                </button>
+              </div>
+              {plainKey && (
+                <div className="p-3 rounded-xl bg-[#059669]/10 border border-[#059669]/30 text-xs space-y-1">
+                  <div className="font-semibold text-[#059669]">密钥已创建，请立即复制保存（仅展示一次）：</div>
+                  <code className="block font-mono break-all select-all">{plainKey}</code>
+                </div>
+              )}
+            </section>
+
+            <section className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
+              <h2 className="text-sm font-semibold">已创建的 Key ({keys.length})</h2>
+              {keysLoading ? (
+                <p className={`text-xs py-3 text-center ${subtleText}`}>加载中...</p>
+              ) : keys.length === 0 ? (
+                <p className={`text-xs py-3 text-center ${subtleText}`}>暂无 API Key</p>
+              ) : (
+                <div className="space-y-2">
+                  {keys.map((k) => (
+                    <div
+                      key={k.id}
+                      className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-3 ${
+                        darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="font-medium">
+                          {k.name}{" "}
+                          <span className="font-mono opacity-60">({k.keyPrefix}…)</span>
+                        </div>
+                        <div className={`text-[11px] mt-0.5 tabular-nums ${subtleText}`}>
+                          状态：{k.revoked ? "已吊销" : "启用中"}
+                          {k.lastUsedAt ? ` · 最近使用 ${k.lastUsedAt.replace("T", " ").slice(0, 19)}` : " · 从未使用"}
+                        </div>
+                      </div>
+                      {!k.revoked && (
+                        <button
+                          type="button"
+                          onClick={() => setRevokeTarget(k)}
+                          className="p-1.5 rounded-lg hover:bg-[#DC2626]/15 text-slate-400 hover:text-[#DC2626] transition-colors shrink-0"
+                          aria-label={`吊销 ${k.name}`}
+                          title="吊销该 Key"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </>
+        )}
+      </div>
+
+      <ConfirmDialog
+        open={deleteAccountOpen}
+        title="注销账号"
+        description="将永久删除你的全部数据（对话、知识库、文档、评估记录、API Key），此操作不可恢复。"
+        confirmLabel="永久注销"
+        danger
+        requireText={username ?? ""}
+        onConfirm={handleDeleteAccount}
+        onCancel={() => setDeleteAccountOpen(false)}
+      />
+      <ConfirmDialog
+        open={revokeTarget != null}
+        title="吊销 API Key"
+        description={`确定要吊销「${revokeTarget?.name ?? ""}」吗？使用该 Key 的接入将立即失效。`}
+        confirmLabel="吊销"
+        danger
+        onConfirm={handleRevokeKey}
+        onCancel={() => setRevokeTarget(null)}
+      />
+      {/* confirmText 用于未来扩展（当前由 requireText 承担） */}
+      <span className="hidden">{confirmText}</span>
+    </div>
+  );
+}

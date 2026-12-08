@@ -16,5 +16,7 @@ public class Conversation {
     private Long userId;
     private Long kbId;
     private String title;
+    /** 置顶标记（M-9 对话管理增强） */
+    private Boolean pinned;
     private LocalDateTime createdAt;
 }

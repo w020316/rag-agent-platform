@@ -37,6 +37,7 @@ public class RerankService {
     public static class RerankResult {
         private Long chunkId;
         private Long docId;
+        private Integer chunkIndex;
         private String fileName;
         private String content;
         private double baseScore;
@@ -107,10 +108,12 @@ public class RerankService {
             double score = item.has("relevance_score") ? item.get("relevance_score").asDouble() : item.path("score").asDouble(0.0);
             if (idx >= 0 && idx < chunks.size()) {
                 HybridSearchService.RetrievedChunk c = chunks.get(idx);
-                reranked.add(new RerankResult(
+                RerankResult rr = new RerankResult(
                         c.getChunkId(), c.getDocId(), c.getFileName(), c.getContent(),
                         c.getScore(), score, c.getVectorScore(), c.getFulltextScore(), score
-                ));
+                );
+                rr.setChunkIndex(c.getChunkIndex());
+                reranked.add(rr);
             }
         }
         reranked.sort(Comparator.comparingDouble(RerankResult::getRerankScore).reversed());
@@ -132,10 +135,12 @@ public class RerankService {
             double lexicalOverlap = computeOverlap(queryTerms, c.getContent());
             double vectorSim = c.getVectorScore() != null ? Math.max(0.0, c.getVectorScore()) : 0.0;
             double combined = 0.5 * vectorSim + 0.5 * lexicalOverlap;
-            results.add(new RerankResult(
+            RerankResult rr = new RerankResult(
                     c.getChunkId(), c.getDocId(), c.getFileName(), c.getContent(),
                     c.getScore(), combined, c.getVectorScore(), c.getFulltextScore(), combined
-            ));
+            );
+            rr.setChunkIndex(c.getChunkIndex());
+            results.add(rr);
         }
 
         results.sort(Comparator.comparingDouble(RerankResult::getRerankScore).reversed());

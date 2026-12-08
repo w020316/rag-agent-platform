@@ -4,16 +4,16 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.ragagent.common.ApiResponse;
 import com.ragagent.common.BizException;
 import com.ragagent.security.JwtTokenProvider;
+import com.ragagent.security.TenantContext;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 
 import java.util.Map;
 
@@ -22,10 +22,13 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class AuthController {
 
+    public static final String TOKEN_COOKIE = "nexusrag_token";
+
     private final SysUserMapper userMapper;
     private final PasswordEncoder passwordEncoder;
     private final JwtTokenProvider jwtTokenProvider;
     private final LoginAttemptService loginAttemptService;
+    private final org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
 
     @Data
     public static class AuthRequest {
@@ -38,9 +41,25 @@ public class AuthController {
         private String email;
     }
 
+    @Data
+    public static class ChangePasswordReq {
+        @NotBlank(message = "原密码不能为空")
+        private String oldPassword;
+        @NotBlank(message = "新密码不能为空")
+        private String newPassword;
+    }
+
+    @Data
+    public static class UpdateProfileReq {
+        private String email;
+    }
+
     @PostMapping("/register")
-    public ApiResponse<Map<String, Object>> register(@Valid @RequestBody AuthRequest req) {
+    public ApiResponse<Map<String, Object>> register(@Valid @RequestBody AuthRequest req,
+                                                     HttpServletRequest request,
+                                                     HttpServletResponse response) {
         String username = req.getUsername().trim();
+        validatePasswordStrength(req.getPassword());
         Long count = userMapper.selectCount(new LambdaQueryWrapper<SysUser>()
                 .eq(SysUser::getUsername, username));
         if (count > 0) {
@@ -51,16 +70,20 @@ public class AuthController {
         user.setPasswordHash(passwordEncoder.encode(req.getPassword()));
         user.setEmail(req.getEmail());
         user.setTenantId(0L);
+        user.setRole("user");
         userMapper.insert(user);
         user.setTenantId(user.getId());
         userMapper.updateById(user);
 
-        String token = jwtTokenProvider.generateToken(user.getId(), user.getTenantId(), user.getUsername());
+        String token = jwtTokenProvider.generateToken(user.getId(), user.getTenantId(), user.getUsername(), user.getRole());
+        setAuthCookie(request, response, token);
         return ApiResponse.ok(Map.of("token", token, "username", user.getUsername(), "tenantId", user.getTenantId()));
     }
 
     @PostMapping("/login")
-    public ApiResponse<Map<String, Object>> login(@Valid @RequestBody AuthRequest req) {
+    public ApiResponse<Map<String, Object>> login(@Valid @RequestBody AuthRequest req,
+                                                  HttpServletRequest request,
+                                                  HttpServletResponse response) {
         String username = req.getUsername().trim();
         long now = System.currentTimeMillis();
         long lockMinutes = loginAttemptService.getRemainingLockMinutes(username, now);
@@ -78,7 +101,137 @@ public class AuthController {
             throw new BizException(401, "用户名或密码错误（还可尝试 " + remaining + " 次）");
         }
         loginAttemptService.recordSuccess(username);
-        String token = jwtTokenProvider.generateToken(user.getId(), user.getTenantId(), user.getUsername());
+        String token = jwtTokenProvider.generateToken(user.getId(), user.getTenantId(), user.getUsername(),
+                user.getRole() != null ? user.getRole() : "user");
+        setAuthCookie(request, response, token);
         return ApiResponse.ok(Map.of("token", token, "username", user.getUsername(), "tenantId", user.getTenantId()));
+    }
+
+    /** 当前登录用户信息（个人中心 + Cookie 登录态能力探测） */
+    @GetMapping("/me")
+    public ApiResponse<Map<String, Object>> me() {
+        TenantContext.UserPrincipal principal = TenantContext.get();
+        if (principal == null) {
+            throw new BizException(401, "未登录或登录已过期");
+        }
+        SysUser user = userMapper.selectById(principal.getUserId());
+        Map<String, Object> data = user != null
+                ? Map.of(
+                        "username", user.getUsername(),
+                        "email", user.getEmail() != null ? user.getEmail() : "",
+                        "role", user.getRole() != null ? user.getRole() : "user",
+                        "tenantId", user.getTenantId())
+                : Map.of("username", String.valueOf(principal.getUsername()),
+                        "email", "",
+                        "role", principal.getRole() != null ? principal.getRole() : "user",
+                        "tenantId", principal.getTenantId());
+        return ApiResponse.ok(data);
+    }
+
+    /** 登出：清除 httpOnly Cookie */
+    @PostMapping("/logout")
+    public ApiResponse<Void> logout(HttpServletRequest request, HttpServletResponse response) {
+        clearAuthCookie(request, response);
+        return ApiResponse.ok(null);
+    }
+
+    /** 个人中心：修改密码（M-2） */
+    @PutMapping("/password")
+    public ApiResponse<Void> changePassword(@Valid @RequestBody ChangePasswordReq req) {
+        Long userId = TenantContext.getUserId();
+        SysUser user = userMapper.selectById(userId);
+        if (user == null) {
+            throw new BizException(404, "用户不存在");
+        }
+        if (!passwordEncoder.matches(req.getOldPassword(), user.getPasswordHash())) {
+            throw new BizException(400, "原密码不正确");
+        }
+        validatePasswordStrength(req.getNewPassword());
+        SysUser update = new SysUser();
+        update.setId(userId);
+        update.setPasswordHash(passwordEncoder.encode(req.getNewPassword()));
+        userMapper.updateById(update);
+        return ApiResponse.ok(null);
+    }
+
+    /** 个人中心：修改资料（邮箱） */
+    @PutMapping("/profile")
+    public ApiResponse<Map<String, Object>> updateProfile(@RequestBody UpdateProfileReq req) {
+        Long userId = TenantContext.getUserId();
+        SysUser user = userMapper.selectById(userId);
+        if (user == null) {
+            throw new BizException(404, "用户不存在");
+        }
+        if (req.getEmail() != null && !req.getEmail().isBlank()) {
+            String email = req.getEmail().trim();
+            if (!email.matches("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")) {
+                throw new BizException(400, "邮箱格式不正确");
+            }
+            SysUser update = new SysUser();
+            update.setId(userId);
+            update.setEmail(email);
+            userMapper.updateById(update);
+        }
+        return ApiResponse.ok(Map.of("username", user.getUsername(), "email", req.getEmail() != null ? req.getEmail() : ""));
+    }
+
+    /** 个人中心：注销账号（删除本人全部数据后删除账号） */
+    @DeleteMapping("/account")
+    public ApiResponse<Void> deleteAccount(HttpServletRequest request, HttpServletResponse response) {
+        Long userId = TenantContext.getUserId();
+        Long tenantId = TenantContext.getTenantId();
+        if ("admin".equalsIgnoreCase(TenantContext.get().getRole())) {
+            throw new BizException(400, "管理员账号不允许自助注销");
+        }
+        // conversation 删除时 message 级联；knowledge_base 删除时 kb_document/kb_chunk 级联
+        jdbcTemplate.update("DELETE FROM message WHERE conversation_id IN (SELECT id FROM conversation WHERE tenant_id = ? AND user_id = ?)", tenantId, userId);
+        jdbcTemplate.update("DELETE FROM conversation WHERE tenant_id = ? AND user_id = ?", tenantId, userId);
+        jdbcTemplate.update("DELETE FROM kb_chunk WHERE tenant_id = ?", tenantId);
+        jdbcTemplate.update("DELETE FROM kb_document WHERE tenant_id = ?", tenantId);
+        jdbcTemplate.update("DELETE FROM knowledge_base WHERE tenant_id = ? AND owner_id = ?", tenantId, userId);
+        jdbcTemplate.update("DELETE FROM rag_trace WHERE tenant_id = ? AND user_id = ?", tenantId, userId);
+        jdbcTemplate.update("DELETE FROM rag_eval WHERE tenant_id = ? AND user_id = ?", tenantId, userId);
+        jdbcTemplate.update("DELETE FROM api_key WHERE tenant_id = ? AND user_id = ?", tenantId, userId);
+        jdbcTemplate.update("DELETE FROM mcp_tool WHERE tenant_id = ?", tenantId);
+        jdbcTemplate.update("DELETE FROM sys_user WHERE id = ? AND tenant_id = ?", userId, tenantId);
+        clearAuthCookie(request, response);
+        return ApiResponse.ok(null);
+    }
+
+    /** 注册/改密码强度校验（C-3）：至少 6 位且同时包含字母与数字 */
+    static void validatePasswordStrength(String password) {
+        if (password == null || password.length() < 6) {
+            throw new BizException(400, "密码强度不足：至少需要 6 个字符");
+        }
+        boolean hasLetter = password.chars().anyMatch(Character::isLetter);
+        boolean hasDigit = password.chars().anyMatch(Character::isDigit);
+        if (!hasLetter || !hasDigit) {
+            throw new BizException(400, "密码强度不足：需同时包含字母和数字");
+        }
+    }
+
+    /**
+     * C-14：httpOnly Cookie 登录态。
+     * 跨站场景（*.onrender.com 前后端不同子域）需 SameSite=None; Secure；
+     * 本地 HTTP 开发环境退化为 SameSite=Lax。
+     */
+    private void setAuthCookie(HttpServletRequest request, HttpServletResponse response, String token) {
+        String value = TOKEN_COOKIE + "=" + token + "; Path=/; HttpOnly; Max-Age=86400";
+        if (request.isSecure()) {
+            value += "; SameSite=None; Secure";
+        } else {
+            value += "; SameSite=Lax";
+        }
+        response.addHeader("Set-Cookie", value);
+    }
+
+    private void clearAuthCookie(HttpServletRequest request, HttpServletResponse response) {
+        String value = TOKEN_COOKIE + "=; Path=/; HttpOnly; Max-Age=0";
+        if (request.isSecure()) {
+            value += "; SameSite=None; Secure";
+        } else {
+            value += "; SameSite=Lax";
+        }
+        response.addHeader("Set-Cookie", value);
     }
 }

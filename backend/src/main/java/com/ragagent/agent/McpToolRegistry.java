@@ -13,6 +13,7 @@ import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -27,6 +28,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
+/**
+ * MCP 工具注册中心（C-13 租户隔离重构）：
+ * 1. 工具按 (tenantId, name) 隔离，租户只能查看/调用/注销自己注册的工具；
+ * 2. 支持自定义请求头（含鉴权）、超时时间（M-11）；
+ * 3. 调用失败信息本地化，不直接暴露英文异常原文（C-8）。
+ */
 @Slf4j
 @Component
 @RequiredArgsConstructor
@@ -34,7 +41,8 @@ public class McpToolRegistry {
 
     private final ObjectMapper objectMapper;
     private final JdbcTemplate jdbcTemplate;
-    private final RestTemplate restTemplate = new RestTemplate();
+
+    /** tenantId:name -> definition */
     private final Map<String, McpToolDefinition> registry = new ConcurrentHashMap<>();
 
     @Data
@@ -44,21 +52,30 @@ public class McpToolRegistry {
         private String description;
         private String endpointUrl;
         private String method;
+        private Map<String, String> headers;
+        private Integer timeoutMs;
+    }
+
+    private static String key(Long tenantId, String name) {
+        return tenantId + ":" + (name == null ? "" : name.trim().toLowerCase());
     }
 
     @PostConstruct
     public void loadPersistedTools() {
         try {
-            List<McpToolDefinition> persisted = jdbcTemplate.query(
-                    "SELECT name, description, endpoint_url, method FROM mcp_tool",
-                    (rs, rowNum) -> new McpToolDefinition(
-                            rs.getString("name"),
-                            rs.getString("description"),
-                            rs.getString("endpoint_url"),
-                            rs.getString("method")));
-            if (persisted != null) {
-                for (McpToolDefinition tool : persisted) {
-                    registry.put(tool.getName(), tool);
+            List<Map<String, Object>> rows = jdbcTemplate.queryForList(
+                    "SELECT tenant_id, name, description, endpoint_url, method, headers, timeout_ms FROM mcp_tool");
+            if (rows != null) {
+                for (Map<String, Object> row : rows) {
+                    Long tenantId = ((Number) row.get("tenant_id")).longValue();
+                    McpToolDefinition def = new McpToolDefinition(
+                            (String) row.get("name"),
+                            row.get("description") != null ? (String) row.get("description") : "",
+                            (String) row.get("endpoint_url"),
+                            (String) row.get("method"),
+                            parseHeadersJson((String) row.get("headers")),
+                            row.get("timeout_ms") != null ? ((Number) row.get("timeout_ms")).intValue() : 10000);
+                    registry.put(key(tenantId, def.getName()), def);
                 }
                 log.info("Loaded {} persisted MCP tools", registry.size());
             }
@@ -67,11 +84,8 @@ public class McpToolRegistry {
         }
     }
 
-    public void registerTool(String name, String description, String endpointUrl) {
-        registerTool(name, description, endpointUrl, "POST");
-    }
-
-    public void registerTool(String name, String description, String endpointUrl, String method) {
+    public void registerTool(Long tenantId, String name, String description, String endpointUrl,
+                             String method, Map<String, String> headers, Integer timeoutMs) {
         if (!StringUtils.hasText(name) || !StringUtils.hasText(endpointUrl)) {
             throw new IllegalArgumentException("MCP tool name and endpointUrl must not be blank");
         }
@@ -79,41 +93,52 @@ public class McpToolRegistry {
         String normalizedMethod = StringUtils.hasText(method) ? method.trim().toUpperCase() : "POST";
         String normalizedUrl = endpointUrl.trim();
         validateEndpointUrl(normalizedUrl);
+        int normalizedTimeout = timeoutMs != null && timeoutMs >= 1000 && timeoutMs <= 60_000 ? timeoutMs : 10_000;
+        if (!"GET".equals(normalizedMethod) && !"POST".equals(normalizedMethod)) {
+            throw new BizException(400, "MCP 工具仅支持 GET / POST 方法");
+        }
+        String headersJson = serializeHeaders(headers);
 
         try {
             jdbcTemplate.update(
-                    "INSERT INTO mcp_tool (tenant_id, name, description, endpoint_url, method) "
-                            + "VALUES (0, ?, ?, ?, ?) "
+                    "INSERT INTO mcp_tool (tenant_id, name, description, endpoint_url, method, headers, timeout_ms) "
+                            + "VALUES (?, ?, ?, ?, ?, ?, ?) "
                             + "ON CONFLICT (tenant_id, name) DO UPDATE SET "
                             + "description = EXCLUDED.description, "
                             + "endpoint_url = EXCLUDED.endpoint_url, "
-                            + "method = EXCLUDED.method",
-                    normalizedName,
+                            + "method = EXCLUDED.method, "
+                            + "headers = EXCLUDED.headers, "
+                            + "timeout_ms = EXCLUDED.timeout_ms",
+                    tenantId, normalizedName,
                     description != null ? description.trim() : "",
                     normalizedUrl,
-                    normalizedMethod);
+                    normalizedMethod,
+                    headersJson,
+                    normalizedTimeout);
         } catch (BizException e) {
             throw e;
         } catch (Exception e) {
             throw new BizException(500, "保存 MCP 工具失败: " + e.getMessage());
         }
 
-        registry.put(normalizedName, new McpToolDefinition(
+        registry.put(key(tenantId, normalizedName), new McpToolDefinition(
                 normalizedName,
                 description != null ? description.trim() : "",
                 normalizedUrl,
-                normalizedMethod
+                normalizedMethod,
+                headers,
+                normalizedTimeout
         ));
     }
 
-    public boolean unregisterTool(String name) {
+    public boolean unregisterTool(Long tenantId, String name) {
         if (!StringUtils.hasText(name)) {
             return false;
         }
-        String normalizedName = name.trim();
-        boolean removed = registry.remove(normalizedName) != null;
+        String normalized = name.trim();
+        boolean removed = registry.remove(key(tenantId, normalized)) != null;
         try {
-            jdbcTemplate.update("DELETE FROM mcp_tool WHERE tenant_id = 0 AND name = ?", normalizedName);
+            jdbcTemplate.update("DELETE FROM mcp_tool WHERE tenant_id = ? AND LOWER(name) = LOWER(?)", tenantId, normalized);
         } catch (Exception e) {
             log.warn("Failed to delete MCP tool from database: {}", e.getMessage());
         }
@@ -160,19 +185,36 @@ public class McpToolRegistry {
         }
     }
 
-    public List<McpToolDefinition> listTools() {
-        return new ArrayList<>(registry.values());
+    public List<McpToolDefinition> listTools(Long tenantId) {
+        String prefix = tenantId + ":";
+        List<McpToolDefinition> result = new ArrayList<>();
+        registry.forEach((k, v) -> {
+            if (k.startsWith(prefix)) {
+                result.add(v);
+            }
+        });
+        result.sort((a, b) -> a.getName().compareToIgnoreCase(b.getName()));
+        return result;
     }
 
-    public McpToolDefinition getTool(String name) {
+    public McpToolDefinition getTool(Long tenantId, String name) {
         if (!StringUtils.hasText(name)) {
             return null;
         }
-        return registry.get(name.trim());
+        return registry.get(key(tenantId, name));
     }
 
-    public String invokeTool(String toolName, String argumentsJson) {
-        McpToolDefinition def = getTool(toolName);
+    /** 试运行/健康检查（M-11）：传入示例参数调用一次并返回结果摘要 */
+    public String testTool(Long tenantId, String name, String argumentsJson) {
+        McpToolDefinition def = getTool(tenantId, name);
+        if (def == null) {
+            throw new BizException(404, "MCP 工具不存在或无权限");
+        }
+        return invokeTool(tenantId, name, argumentsJson);
+    }
+
+    public String invokeTool(Long tenantId, String toolName, String argumentsJson) {
+        McpToolDefinition def = getTool(tenantId, toolName);
         if (def == null) {
             return "未找到名为「" + toolName + "」的已注册 MCP 工具。";
         }
@@ -182,6 +224,12 @@ public class McpToolRegistry {
                     ? objectMapper.readValue(argumentsJson, new TypeReference<>() {})
                     : Map.of();
 
+            int timeout = def.getTimeoutMs() != null ? def.getTimeoutMs() : 10_000;
+            RestTemplate restTemplate = buildRestTemplate(timeout);
+            HttpHeaders headers = new HttpHeaders();
+            headers.setContentType(MediaType.APPLICATION_JSON);
+            applyCustomHeaders(headers, def.getHeaders());
+
             ResponseEntity<String> response;
             if ("GET".equalsIgnoreCase(def.getMethod())) {
                 UriComponentsBuilder builder = UriComponentsBuilder.fromUriString(def.getEndpointUrl());
@@ -190,7 +238,11 @@ public class McpToolRegistry {
                         builder.queryParam(entry.getKey(), String.valueOf(entry.getValue()));
                     }
                 }
-                response = restTemplate.getForEntity(builder.build().toUri(), String.class);
+                response = restTemplate.exchange(
+                        builder.build().toUri(),
+                        org.springframework.http.HttpMethod.GET,
+                        new HttpEntity<Void>(headers),
+                        String.class);
             } else {
                 Map<String, Object> payload = new LinkedHashMap<>();
                 payload.put("jsonrpc", "2.0");
@@ -200,10 +252,6 @@ public class McpToolRegistry {
                         "name", def.getName(),
                         "arguments", arguments
                 ));
-
-                HttpHeaders headers = new HttpHeaders();
-                headers.setContentType(MediaType.APPLICATION_JSON);
-
                 response = restTemplate.postForEntity(
                         def.getEndpointUrl(),
                         new HttpEntity<>(payload, headers),
@@ -225,7 +273,74 @@ public class McpToolRegistry {
             return response.getBody();
         } catch (Exception e) {
             log.warn("Failed to invoke MCP tool {}: {}", toolName, e.getMessage());
-            return "调用 MCP 工具「" + toolName + "」失败: " + e.getMessage();
+            return localizeInvokeError(toolName, e);
+        }
+    }
+
+    /** 调用失败信息本地化（C-8）：不把英文异常原文直接抛给用户面板 */
+    private String localizeInvokeError(String toolName, Exception e) {
+        String msg = e.getMessage() != null ? e.getMessage().toLowerCase() : "";
+        if (msg.contains("401") || msg.contains("unauthorized")) {
+            return "调用工具「" + toolName + "」失败：目标服务返回 401 未授权，请检查工具的自定义请求头中的鉴权配置（如 Authorization）。";
+        }
+        if (msg.contains("403") || msg.contains("forbidden")) {
+            return "调用工具「" + toolName + "」失败：目标服务返回 403 拒绝访问，请确认该端点允许当前来源访问或补充 API Key 等鉴权头。";
+        }
+        if (msg.contains("404") || msg.contains("not found")) {
+            return "调用工具「" + toolName + "」失败：目标端点返回 404，端点 URL 可能已失效，请检查后重新注册。";
+        }
+        if (msg.contains("429") || msg.contains("rate") || msg.contains("too many")) {
+            return "调用工具「" + toolName + "」失败：目标服务限流（429），公共 API 可能达到调用上限，请稍后重试。";
+        }
+        if (msg.contains("timeout") || msg.contains("timed out") || e instanceof java.net.SocketTimeoutException) {
+            return "调用工具「" + toolName + "」失败：请求超时，可在工具配置中调大超时时间后重试。";
+        }
+        if (msg.contains("connect") || msg.contains("unknownhost") || msg.contains("unreachable")) {
+            return "调用工具「" + toolName + "」失败：无法连接到目标服务，请检查端点 URL 与网络可达性。";
+        }
+        if (e instanceof com.fasterxml.jackson.core.JsonProcessingException || msg.contains("json")) {
+            return "调用工具「" + toolName + "」失败：参数不是合法的 JSON，请检查入参格式。";
+        }
+        return "调用工具「" + toolName + "」失败：目标服务响应异常，请稍后重试或检查工具配置。";
+    }
+
+    private RestTemplate buildRestTemplate(int timeoutMs) {
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(timeoutMs);
+        factory.setReadTimeout(timeoutMs);
+        return new RestTemplate(factory);
+    }
+
+    private void applyCustomHeaders(HttpHeaders target, Map<String, String> custom) {
+        if (custom == null) {
+            return;
+        }
+        for (Map.Entry<String, String> entry : custom.entrySet()) {
+            if (StringUtils.hasText(entry.getKey()) && entry.getValue() != null) {
+                target.set(entry.getKey().trim(), entry.getValue());
+            }
+        }
+    }
+
+    private String serializeHeaders(Map<String, String> headers) {
+        if (headers == null || headers.isEmpty()) {
+            return null;
+        }
+        try {
+            return objectMapper.writeValueAsString(headers);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private Map<String, String> parseHeadersJson(String json) {
+        if (!StringUtils.hasText(json)) {
+            return null;
+        }
+        try {
+            return objectMapper.readValue(json, new TypeReference<>() {});
+        } catch (Exception e) {
+            return null;
         }
     }
 }
