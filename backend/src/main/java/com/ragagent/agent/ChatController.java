@@ -35,6 +35,10 @@ public class ChatController {
 
     private static final int HISTORY_LIMIT = 10;
 
+    /** 相关性阈值：重排分数低于该值的分块不进入上下文与引用，避免「幻觉溯源」 */
+    @org.springframework.beans.factory.annotation.Value("${rag.retrieval.min-score:0.05}")
+    private double minRelevanceScore;
+
     private final StreamingChatLanguageModel streamingChatModel;
     private final HybridSearchService hybridSearchService;
     private final RerankService rerankService;
@@ -90,12 +94,21 @@ public class ChatController {
             rawChunks = req.getKbId() != null
                     ? hybridSearchService.search(req.getKbId(), tenantId, req.getQuestion(), topK * 2)
                     : List.of();
-            reranked = rawChunks.isEmpty()
+            List<RerankService.RerankResult> ranked = rawChunks.isEmpty()
                     ? List.of()
                     : rerankService.rerank(req.getQuestion(), rawChunks, topK);
+            // 相关性阈值过滤：未命中的问题不再塞入无关引用
+            reranked = ranked.stream()
+                    .filter(r -> r.getRerankScore() >= minRelevanceScore)
+                    .toList();
             chunks = reranked.stream()
-                    .map(r -> new HybridSearchService.RetrievedChunk(r.getChunkId(), r.getDocId(), r.getContent(),
-                            r.getRerankScore(), r.getVectorScore(), r.getFulltextScore()))
+                    .map(r -> {
+                        HybridSearchService.RetrievedChunk c = new HybridSearchService.RetrievedChunk(
+                                r.getChunkId(), r.getDocId(), r.getContent(),
+                                r.getRerankScore(), r.getVectorScore(), r.getFulltextScore());
+                        c.setFileName(r.getFileName());
+                        return c;
+                    })
                     .toList();
         } catch (Exception e) {
             log.warn("Retrieval failed before streaming: {}", e.getMessage());
@@ -109,13 +122,25 @@ public class ChatController {
             return emitter;
         }
 
-        String context = chunks.isEmpty()
-                ? "无知识库参考内容。"
-                : chunks.stream()
-                    .map(c -> "[文档#" + c.getDocId() + "] " + c.getContent())
-                    .collect(Collectors.joining("\n\n"));
+        String context;
+        if (chunks.isEmpty()) {
+            context = "无知识库参考内容。";
+        } else {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < chunks.size(); i++) {
+                HybridSearchService.RetrievedChunk c = chunks.get(i);
+                sb.append("[").append(i + 1).append("] ")
+                        .append(c.getFileName() != null ? "(" + c.getFileName() + ") " : "")
+                        .append(c.getContent())
+                        .append(i < chunks.size() - 1 ? "\n\n" : "");
+            }
+            context = sb.toString();
+        }
 
-        String prompt = "你是一个专业的企业级智能知识库助手。请严格基于以下参考资料回答用户问题；如果参考资料中没有相关信息，请如实说明。\n\n"
+        String prompt = "你是一个专业的企业级智能知识库助手。请严格基于以下参考资料回答用户问题；如果参考资料中没有相关信息，请如实说明，不要编造。\n\n"
+                + "引用要求：回答中每个依据资料的论断末尾标注来源编号，格式为 [1]、[2]，编号对应参考资料条目前的方括号数字。\n\n"
+                + "工具使用提示：你可以调用以下工具获取真实数据——getCurrentTime（当前时间）、getKnowledgeBaseStats（知识库统计）、"
+                + "listMcpTools（列出外部 MCP 工具）、callMcpTool（调用外部 MCP 工具）。当问题需要这些数据时必须先调用工具，不要凭记忆编造。\n\n"
                 + historySection
                 + "### 参考资料：\n" + context + "\n\n"
                 + "### 用户问题：\n" + req.getQuestion();

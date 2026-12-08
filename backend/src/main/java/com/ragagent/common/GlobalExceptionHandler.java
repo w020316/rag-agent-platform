@@ -5,6 +5,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -21,8 +22,12 @@ import org.springframework.web.servlet.resource.NoResourceFoundException;
 public class GlobalExceptionHandler {
 
     @ExceptionHandler(BizException.class)
-    public ApiResponse<Void> handleBizException(BizException e) {
-        return ApiResponse.error(e.getCode(), e.getMessage());
+    public ResponseEntity<ApiResponse<Void>> handleBizException(BizException e) {
+        // 业务错误映射到真实 HTTP 状态码，保证 WAF/APM 能看到 401/403/404/429 等
+        HttpStatus status = HttpStatus.resolve(e.getCode());
+        return ResponseEntity
+                .status(status != null && status.isError() ? status : HttpStatus.INTERNAL_SERVER_ERROR)
+                .body(ApiResponse.error(e.getCode(), e.getMessage()));
     }
 
     @ExceptionHandler({DuplicateKeyException.class, DataIntegrityViolationException.class})
@@ -47,6 +52,13 @@ public class GlobalExceptionHandler {
     public ApiResponse<Void> handleUnreadable(HttpMessageNotReadableException e) {
         log.warn("Malformed request body: {}", e.getMessage());
         return ApiResponse.error(400, "请求体不是合法的 JSON，请检查请求格式");
+    }
+
+    @ExceptionHandler(org.springframework.web.multipart.MaxUploadSizeExceededException.class)
+    @ResponseStatus(HttpStatus.PAYLOAD_TOO_LARGE)
+    public ApiResponse<Void> handleMaxUploadSize(org.springframework.web.multipart.MaxUploadSizeExceededException e) {
+        log.warn("Upload size exceeded: {}", e.getMessage());
+        return ApiResponse.error(413, "上传文件过大，单文件大小不能超过 10MB");
     }
 
     @ExceptionHandler({

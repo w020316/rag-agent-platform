@@ -76,6 +76,12 @@ public class KnowledgeBaseController {
             throw new BizException(400, "单文件大小不能超过 10MB");
         }
         String originalName = file.getOriginalFilename() != null ? file.getOriginalFilename() : "untitled.txt";
+        String ext = originalName.contains(".") ? originalName.substring(originalName.lastIndexOf(".") + 1).toLowerCase() : "txt";
+        // 前置格式白名单校验：不支持的格式直接 400，而不是先入库再异步 FAILED
+        switch (ext) {
+            case "pdf", "docx", "txt", "md", "csv", "json" -> { }
+            default -> throw new BizException(400, "不支持的文件格式: ." + ext + "（支持 pdf, docx, txt, md, csv, json）");
+        }
         byte[] fileBytes = file.getBytes();
 
         KbDocument doc = new KbDocument();

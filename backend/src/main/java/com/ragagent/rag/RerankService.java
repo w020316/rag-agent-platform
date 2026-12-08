@@ -2,7 +2,6 @@ package com.ragagent.rag;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -35,10 +34,10 @@ public class RerankService {
     private String rerankModel;
 
     @Data
-    @AllArgsConstructor
     public static class RerankResult {
         private Long chunkId;
         private Long docId;
+        private String fileName;
         private String content;
         private double baseScore;
         private double rerankScore;
@@ -47,7 +46,21 @@ public class RerankService {
         private double score;
 
         public RerankResult(Long chunkId, Long docId, String content, double baseScore, double rerankScore) {
-            this(chunkId, docId, content, baseScore, rerankScore, null, null, rerankScore);
+            this(chunkId, docId, null, content, baseScore, rerankScore, null, null, rerankScore);
+        }
+
+        public RerankResult(Long chunkId, Long docId, String fileName, String content,
+                            double baseScore, double rerankScore,
+                            Double vectorScore, Double fulltextScore, double score) {
+            this.chunkId = chunkId;
+            this.docId = docId;
+            this.fileName = fileName;
+            this.content = content;
+            this.baseScore = baseScore;
+            this.rerankScore = rerankScore;
+            this.vectorScore = vectorScore;
+            this.fulltextScore = fulltextScore;
+            this.score = score;
         }
     }
 
@@ -95,7 +108,7 @@ public class RerankService {
             if (idx >= 0 && idx < chunks.size()) {
                 HybridSearchService.RetrievedChunk c = chunks.get(idx);
                 reranked.add(new RerankResult(
-                        c.getChunkId(), c.getDocId(), c.getContent(),
+                        c.getChunkId(), c.getDocId(), c.getFileName(), c.getContent(),
                         c.getScore(), score, c.getVectorScore(), c.getFulltextScore(), score
                 ));
             }
@@ -112,7 +125,7 @@ public class RerankService {
             double lexicalOverlap = computeOverlap(queryTerms, c.getContent());
             double combined = 0.65 * c.getScore() + 0.35 * lexicalOverlap;
             results.add(new RerankResult(
-                    c.getChunkId(), c.getDocId(), c.getContent(),
+                    c.getChunkId(), c.getDocId(), c.getFileName(), c.getContent(),
                     c.getScore(), combined, c.getVectorScore(), c.getFulltextScore(), combined
             ));
         }

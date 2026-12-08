@@ -264,10 +264,10 @@ export default function DebugPage() {
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
-                    <ScoreBar label="Vector" value={c.vectorScore} subtleText={subtleText} />
-                    <ScoreBar label="Fulltext" value={c.fulltextScore} subtleText={subtleText} />
-                    <ScoreBar label="Rerank" value={c.rerankScore} subtleText={subtleText} />
-                    <ScoreBar label="Final" value={c.score} highlight subtleText={subtleText} />
+                    <ScoreBar label="向量相似度" value={c.vectorScore} subtleText={subtleText} />
+                    <ScoreBar label="全文匹配" value={c.fulltextScore} subtleText={subtleText} />
+                    <ScoreBar label="重排融合分" value={c.rerankScore} subtleText={subtleText} />
+                    <ScoreBar label="最终分" value={c.score} highlight subtleText={subtleText} />
                   </div>
 
                   <p className="leading-relaxed whitespace-pre-wrap">{c.content}</p>

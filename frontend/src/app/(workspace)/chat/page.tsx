@@ -27,6 +27,8 @@ interface ChatMessage {
   citations?: Citation[];
   toolCalls?: ToolCallEvent[];
   stopped?: boolean;
+  error?: string;
+  kbUsed?: boolean;
 }
 
 export default function ChatPage() {
@@ -53,10 +55,16 @@ export default function ChatPage() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  // 新建会话时跳过一次 history 拉取，避免空数组覆盖乐观插入的消息
+  const skipHistoryLoadRef = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
     async function loadHistory() {
+      if (skipHistoryLoadRef.current) {
+        skipHistoryLoadRef.current = false;
+        return;
+      }
       if (!activeConversationId) {
         setMessages([]);
         return;
@@ -104,6 +112,7 @@ export default function ChatPage() {
           selectedKbId
         );
         convId = created.id;
+        skipHistoryLoadRef.current = true;
         setActiveConversationId(created.id);
         loadConversations();
       } catch {
@@ -122,6 +131,7 @@ export default function ChatPage() {
       role: "assistant",
       content: "",
       citations: [],
+      kbUsed: selectedKbId != null,
     };
 
     setMessages((prev) => [...prev, userMsg, assistantMsg]);
@@ -176,9 +186,10 @@ export default function ChatPage() {
                 m.id === assistantId
                   ? {
                       ...m,
+                      error: err,
                       content: m.content
                         ? `${m.content}\n\n[请求中断：${err}]`
-                        : `请求出错：${err}`,
+                        : m.content,
                     }
                   : m
               )
@@ -218,6 +229,33 @@ export default function ChatPage() {
     if (citation) {
       setPreviewCitation(citation);
     }
+  }
+
+  /** 将回答正文中的 [n] 角标渲染为可点击引用标记 */
+  function renderInlineCitations(msg: ChatMessage) {
+    const parts = msg.content.split(/(\[\d+\])/g);
+    return parts.map((part, i) => {
+      const match = part.match(/^\[(\d+)\]$/);
+      if (match && msg.citations) {
+        const idx = Number(match[1]) - 1;
+        const citation = msg.citations[idx];
+        if (citation) {
+          return (
+            <button
+              key={i}
+              type="button"
+              onClick={() => handleCitationBadgeClick(msg.id, citation.chunkId, citation)}
+              className="inline-flex items-center justify-center align-super mx-0.5 px-1.5 py-0 rounded-full text-[10px] font-semibold leading-none bg-[#2563EB]/15 text-[#2563EB] hover:bg-[#2563EB] hover:text-white transition-colors"
+              aria-label={`查看引用来源 ${match[1]}`}
+              title={citation.fileName ? `${citation.fileName}（点击查看原文）` : "点击查看引用原文"}
+            >
+              {match[1]}
+            </button>
+          );
+        }
+      }
+      return <React.Fragment key={i}>{part}</React.Fragment>;
+    });
   }
 
   function handleExport(format: "md" | "json") {
@@ -327,7 +365,7 @@ export default function ChatPage() {
       {/* 768px centered reading column */}
       <div className="flex-1 overflow-y-auto px-4 py-6 md:py-8">
         <div className="max-w-3xl w-full mx-auto space-y-6">
-          {messages.length === 0 ? (
+          {messages.length === 0 && !streaming ? (
             <div className="flex flex-col items-center justify-center text-center py-14 space-y-4">
               <div className="w-12 h-12 rounded-2xl bg-[#2563EB]/12 text-[#2563EB] flex items-center justify-center">
                 <Sparkles className="w-6 h-6" />
@@ -373,26 +411,65 @@ export default function ChatPage() {
                     <div
                       className={`rounded-2xl rounded-tl-sm px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap border ${cardBg}`}
                     >
-                      {msg.content ||
-                        (streaming ? (
-                          <div className="space-y-2">
-                            <span className={subtleText}>
-                              {coldStartHint ? "正在唤醒后端服务与模型，请稍候..." : "思考中..."}
-                            </span>
-                            {coldStartHint && (
-                              <div className="w-48 h-1.5 rounded-full bg-slate-700/40 overflow-hidden">
-                                <div className="h-full w-2/3 rounded-full bg-[#2563EB] animate-pulse" />
-                              </div>
+                      {msg.content ? (
+                        <>
+                          {renderInlineCitations(msg)}
+                          {streaming &&
+                            msgIdx === messages.length - 1 &&
+                            msg.role === "assistant" && (
+                              <span className="inline-block w-2 h-4 ml-0.5 align-middle bg-[#2563EB] animate-pulse rounded-sm" aria-hidden="true" />
                             )}
-                          </div>
-                        ) : (
-                          ""
-                        ))}
+                        </>
+                      ) : streaming ? (
+                        <div className="space-y-2">
+                          <span className={subtleText}>
+                            {coldStartHint ? "正在唤醒后端服务与模型，请稍候..." : "思考中..."}
+                          </span>
+                          {coldStartHint && (
+                            <div className="w-48 h-1.5 rounded-full bg-slate-700/40 overflow-hidden">
+                              <div className="h-full w-2/3 rounded-full bg-[#2563EB] animate-pulse" />
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        ""
+                      )}
                       {msg.stopped && (
                         <div className="mt-2 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-400 text-[11px] font-medium">
                           <span>已停止生成</span>
                         </div>
                       )}
+                      {msg.error && (
+                        <div
+                          role="alert"
+                          className="mt-2 flex flex-wrap items-center gap-2 px-3 py-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs"
+                        >
+                          <span className="flex-1 min-w-0">回答失败：{msg.error}</span>
+                          <button
+                            type="button"
+                            onClick={() => handleRegenerate(msgIdx)}
+                            disabled={streaming}
+                            className="px-2.5 py-1 rounded-lg bg-rose-500 hover:bg-rose-400 disabled:opacity-40 text-white text-[11px] font-medium inline-flex items-center gap-1 transition-colors shrink-0"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            重试
+                          </button>
+                        </div>
+                      )}
+                      {!msg.content && !msg.error && !streaming && (
+                        <div role="alert" className="text-rose-400 text-xs">
+                          回答未生成，请重试
+                        </div>
+                      )}
+                      {msg.kbUsed &&
+                        !streaming &&
+                        !msg.error &&
+                        msg.content &&
+                        (!msg.citations || msg.citations.length === 0) && (
+                          <div className={`mt-2 text-[11px] ${subtleText}`}>
+                            本次回答未命中知识库内容，仅供参考
+                          </div>
+                        )}
                     </div>
 
                     {msg.content && !streaming && (
@@ -489,7 +566,7 @@ export default function ChatPage() {
                                     : "bg-blue-50 border-blue-200 text-[#2563EB] hover:border-blue-400"
                                 }`}
                               >
-                                [{idx + 1}] 文档 #{c.docId}
+                                [{idx + 1}] {c.fileName || `文档 #${c.docId}`}
                               </button>
                             );
                           })}
@@ -508,16 +585,23 @@ export default function ChatPage() {
                                   }`}
                                 >
                                   <div className="flex items-center justify-between mb-1 font-medium text-[#2563EB]">
-                                    <span>
-                                      [{idx + 1}] 文档 #{c.docId} · Chunk #{c.chunkId}
+                                    <span className="truncate mr-2" title={c.fileName || undefined}>
+                                      [{idx + 1}] {c.fileName || `文档 #${c.docId}`} · Chunk #{c.chunkId}
                                     </span>
-                                    <span className="tabular-nums">
-                                      RRF {c.score.toFixed(4)}
+                                    <span className="tabular-nums shrink-0">
+                                      Score {c.score.toFixed(4)}
                                     </span>
                                   </div>
                                   <p className={`${subtleText} line-clamp-3 leading-relaxed`}>
                                     {c.content}
                                   </p>
+                                  <button
+                                    type="button"
+                                    onClick={() => setPreviewCitation(c)}
+                                    className="mt-2 text-[11px] text-[#2563EB] hover:underline"
+                                  >
+                                    查看原文
+                                  </button>
                                 </div>
                               );
                             })}
@@ -544,12 +628,12 @@ export default function ChatPage() {
               : "bg-white/85 border-slate-200"
           }`}
         >
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 min-w-0 flex-wrap">
             <input
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder="输入你的问题，按 Enter 发送..."
-              className="flex-1 bg-transparent px-3 py-2 text-sm focus:outline-none"
+              className="flex-1 min-w-[140px] bg-transparent px-3 py-2 text-sm focus:outline-none"
             />
             {coldStartHint && streaming && (
               <span className="text-xs text-[#D97706] px-2 shrink-0">唤醒中…</span>
@@ -577,17 +661,17 @@ export default function ChatPage() {
             )}
           </div>
 
-          <div className="flex items-center justify-between px-2 pt-1 border-t border-inherit">
-            <div className="flex items-center gap-3">
-              <div className="flex items-center gap-1.5">
-                <Database className={`w-3.5 h-3.5 ${subtleText}`} />
+          <div className="flex flex-wrap items-center justify-between gap-2 px-2 pt-1 border-t border-inherit">
+            <div className="flex flex-wrap items-center gap-3 min-w-0">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Database className={`w-3.5 h-3.5 shrink-0 ${subtleText}`} />
                 <select
                   value={selectedKbId ?? ""}
                   onChange={(e) =>
                     setSelectedKbId(e.target.value ? Number(e.target.value) : null)
                   }
                   aria-label="选择知识库"
-                  className={`text-xs py-1 pr-2 rounded-md bg-transparent focus:outline-none ${subtleText}`}
+                  className={`text-xs py-1 pr-2 rounded-md bg-transparent focus:outline-none max-w-[160px] truncate ${subtleText}`}
                 >
                   <option value="">不使用知识库</option>
                   {knowledgeBases.map((kb) => (

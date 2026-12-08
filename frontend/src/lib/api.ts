@@ -20,6 +20,7 @@ export interface KbDocument {
 export interface Citation {
   chunkId: number;
   docId: number;
+  fileName?: string;
   content: string;
   score: number;
 }

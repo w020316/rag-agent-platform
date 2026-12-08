@@ -5,8 +5,18 @@ import { useRouter } from "next/navigation";
 import { Sidebar } from "../../components/Sidebar";
 import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
 
-const CHANGELOG_VERSION = "v1.2.0";
+const CHANGELOG_VERSION = "v1.3.0";
 const CHANGELOG_ITEMS = [
+  {
+    version: "v1.3.0",
+    date: "2026-12-08",
+    notes: [
+      "修复：新建会话后首次提问回答不渲染的问题",
+      "引用溯源升级：回答正文 [n] 角标可点击查看原文，参考来源显示文件名与相关性分数",
+      "回答失败时给出明确错误提示与一键重试；流式输出新增打字光标",
+      "检索新增相关性阈值：未命中知识库时不再返回无关引用",
+    ],
+  },
   {
     version: "v1.2.0",
     date: "2026-12-06",
@@ -14,7 +24,7 @@ const CHANGELOG_ITEMS = [
       "新增 RAG 检索评估面板（/debug 支持相关/不相关标注与 Precision@K、MRR 计算）",
       "新增文档分块侧滑预览与一键导出对话（Markdown / JSON）",
       "新增全局错误 Toast、SSE 已停止生成标签与冷启动进度条",
-      "新增默认管理员账号（admin / admin123）",
+      "新增默认管理员账号（由管理员单独发放，请勿在页面展示凭据）",
     ],
   },
   {
