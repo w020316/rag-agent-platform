@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/conversations")
@@ -57,6 +58,7 @@ public class ConversationController {
         private String role;
         private String content;
         private List<HybridSearchService.RetrievedChunk> citations;
+        private List<Map<String, Object>> toolCalls;
         private LocalDateTime createdAt;
     }
 
@@ -74,6 +76,7 @@ public class ConversationController {
                         m.getRole(),
                         m.getContent(),
                         parseCitations(m.getCitations()),
+                        parseToolCalls(m.getToolCalls()),
                         m.getCreatedAt()
                 ))
                 .toList();
@@ -81,6 +84,18 @@ public class ConversationController {
     }
 
     private List<HybridSearchService.RetrievedChunk> parseCitations(String json) {
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            return objectMapper.readValue(json, new TypeReference<>() {});
+        } catch (Exception e) {
+            return List.of();
+        }
+    }
+
+    /** M-1：历史消息恢复工具调用过程 */
+    private List<Map<String, Object>> parseToolCalls(String json) {
         if (json == null || json.isBlank()) {
             return List.of();
         }
