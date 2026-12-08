@@ -54,6 +54,7 @@ export default function ChatPage() {
   const [previewCitation, setPreviewCitation] = useState<Citation | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const composerInputRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   // 新建会话时跳过一次 history 拉取，避免空数组覆盖乐观插入的消息
   const skipHistoryLoadRef = useRef(false);
@@ -78,6 +79,7 @@ export default function ChatPage() {
               role: m.role,
               content: m.content,
               citations: m.citations,
+              toolCalls: m.toolCalls,
             }))
           );
         }
@@ -386,7 +388,11 @@ export default function ChatPage() {
                   <button
                     key={q}
                     type="button"
-                    onClick={() => setInput(q)}
+                    onClick={() => {
+                      setInput(q);
+                      // M-4：点击建议卡片后焦点移到输入框，避免按 Enter 重新触发卡片
+                      composerInputRef.current?.focus();
+                    }}
                     className={`p-4 rounded-2xl border text-xs leading-relaxed transition-all duration-150 hover:border-[#2563EB]/60 hover:-translate-y-0.5 hover:shadow-sm ${cardBg}`}
                   >
                     {q}
@@ -427,7 +433,7 @@ export default function ChatPage() {
                           </span>
                           {coldStartHint && (
                             <div className="w-48 h-1.5 rounded-full bg-slate-700/40 overflow-hidden">
-                              <div className="h-full w-2/3 rounded-full bg-[#2563EB] animate-pulse" />
+                              <div className="h-full w-1/3 rounded-full bg-[#2563EB] animate-indeterminate" />
                             </div>
                           )}
                         </div>
@@ -465,9 +471,10 @@ export default function ChatPage() {
                         !streaming &&
                         !msg.error &&
                         msg.content &&
+                        (!msg.toolCalls || msg.toolCalls.length === 0) &&
                         (!msg.citations || msg.citations.length === 0) && (
                           <div className={`mt-2 text-[11px] ${subtleText}`}>
-                            本次回答未命中知识库内容，仅供参考
+                            本次回答未引用知识库内容，仅供参考
                           </div>
                         )}
                     </div>
@@ -630,6 +637,7 @@ export default function ChatPage() {
         >
           <div className="flex items-center gap-2 min-w-0 flex-wrap">
             <input
+              ref={composerInputRef}
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder="输入你的问题，按 Enter 发送..."

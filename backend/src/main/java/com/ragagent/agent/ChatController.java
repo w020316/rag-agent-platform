@@ -35,8 +35,11 @@ public class ChatController {
 
     private static final int HISTORY_LIMIT = 10;
 
-    /** 相关性阈值：重排分数低于该值的分块不进入上下文与引用，避免「幻觉溯源」 */
-    @org.springframework.beans.factory.annotation.Value("${rag.retrieval.min-score:0.05}")
+    /**
+     * 相关性阈值：重排分数低于该值的分块不进入上下文与引用，避免「幻觉溯源」。
+     * 词法兜底重排已归一化（0.5*向量余弦 + 0.5*词法重叠，均 0~1），命中样本通常 ≥0.4，噪声样本 ≈0.15-0.25。
+     */
+    @org.springframework.beans.factory.annotation.Value("${rag.retrieval.min-score:0.2}")
     private double minRelevanceScore;
 
     private final StreamingChatLanguageModel streamingChatModel;
@@ -137,10 +140,21 @@ public class ChatController {
             context = sb.toString();
         }
 
+        String toolHint;
+        if (req.getKbId() == null) {
+            // 未选择知识库时明确告知模型不要调用知识库统计工具，避免发起 kbId=0 的无效调用（M-2）
+            toolHint = "工具使用提示：当前会话未选择知识库，请勿调用 getKnowledgeBaseStats；"
+                    + "其余可用工具为 getCurrentTime、listMcpTools、callMcpTool。"
+                    + "当问题需要这些数据时必须先调用工具，不要凭记忆编造。";
+        } else {
+            toolHint = "工具使用提示：你可以调用以下工具获取真实数据——getCurrentTime（当前时间）、getKnowledgeBaseStats（知识库统计）、"
+                    + "listMcpTools（列出外部 MCP 工具）、callMcpTool（调用外部 MCP 工具）。"
+                    + "当问题需要这些数据时必须先调用工具，不要凭记忆编造。";
+        }
+
         String prompt = "你是一个专业的企业级智能知识库助手。请严格基于以下参考资料回答用户问题；如果参考资料中没有相关信息，请如实说明，不要编造。\n\n"
                 + "引用要求：回答中每个依据资料的论断末尾标注来源编号，格式为 [1]、[2]，编号对应参考资料条目前的方括号数字。\n\n"
-                + "工具使用提示：你可以调用以下工具获取真实数据——getCurrentTime（当前时间）、getKnowledgeBaseStats（知识库统计）、"
-                + "listMcpTools（列出外部 MCP 工具）、callMcpTool（调用外部 MCP 工具）。当问题需要这些数据时必须先调用工具，不要凭记忆编造。\n\n"
+                + toolHint + "\n\n"
                 + historySection
                 + "### 参考资料：\n" + context + "\n\n"
                 + "### 用户问题：\n" + req.getQuestion();
@@ -155,12 +169,14 @@ public class ChatController {
         StringBuilder fullResponse = new StringBuilder();
         AtomicBoolean saved = new AtomicBoolean(false);
         java.util.concurrent.atomic.AtomicInteger tokenUsage = new java.util.concurrent.atomic.AtomicInteger(0);
+        // 工具调用过程随会话持久化（M-1）：重新进入历史会话可回溯推理过程
+        List<Map<String, Object>> toolCallRecords = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
         Runnable persistAssistant = () -> {
             if (saved.compareAndSet(false, true)) {
                 if (conversationId != null) {
                     String content = fullResponse.toString();
                     if (!content.isEmpty()) {
-                        conversationService.saveAssistantMessage(conversationId, content, chunks);
+                        conversationService.saveAssistantMessage(conversationId, content, chunks, toolCallRecords);
                     }
                 }
                 List<Long> chunkIds = chunks.stream().map(HybridSearchService.RetrievedChunk::getChunkId).toList();
@@ -215,11 +231,12 @@ public class ChatController {
                         if (result.length() > 500) {
                             result = result.substring(0, 500) + "...";
                         }
-                        emitter.send(SseEmitter.event().name("tool_call").data(Map.of(
-                                "name", toolName,
-                                "arguments", args != null ? args : "",
-                                "result", result
-                        )));
+                        Map<String, Object> record = new java.util.LinkedHashMap<>();
+                        record.put("name", toolName);
+                        record.put("arguments", args != null ? args : "");
+                        record.put("result", result);
+                        toolCallRecords.add(record);
+                        emitter.send(SseEmitter.event().name("tool_call").data(record));
                     } catch (IOException e) {
                         log.debug("Failed to send tool_call SSE event: {}", e.getMessage());
                     }
@@ -283,8 +300,12 @@ public class ChatController {
             return withTenant(delegate::getCurrentTime);
         }
 
-        @Tool("查询指定知识库的文档统计信息，包括名称和已就绪的文档数量")
+        @Tool("查询指定知识库的文档统计信息，包括名称和已就绪的文档数量。当前会话未选择知识库时不要调用本工具")
         public String getKnowledgeBaseStats(@P("知识库ID") Long kbId) {
+            if (kbId == null || kbId <= 0) {
+                // 未选择知识库时模型可能填 0 占位，直接给出友好提示而非报错（M-2）
+                return "当前会话未选择知识库，无法查询知识库统计。如需知识库数据，请让用户先在界面选择知识库。";
+            }
             return withTenant(() -> delegate.getKnowledgeBaseStats(kbId));
         }
 

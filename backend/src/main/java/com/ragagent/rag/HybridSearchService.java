@@ -18,6 +18,9 @@ public class HybridSearchService {
 
     private static final int RRF_K = 60;
 
+    /** 向量通道命中：分块 ID + 真实余弦相似度（包级可见以便测试构造） */
+    record VectorHit(long id, double similarity) {}
+
     @Data
     public static class RetrievedChunk {
         private Long chunkId;
@@ -48,11 +51,9 @@ public class HybridSearchService {
     public List<RetrievedChunk> search(Long kbId, Long tenantId, String query, int topK) {
         Embedding queryEmbedding = embeddingModel.embed(query).content();
         String vectorLiteral = toPgVectorLiteral(queryEmbedding.vector());
-        boolean hasCjk = query.chars()
-                .anyMatch(c -> Character.UnicodeScript.of(c) == Character.UnicodeScript.HAN);
+        List<String> ftsTerms = extractSearchTerms(query);
 
         // 1. 向量检索 Top 2*topK（同时取真实余弦相似度，而非排名分）
-        record VectorHit(long id, double similarity) {}
         List<VectorHit> vectorHits = jdbcTemplate.query(
                 "SELECT id, 1 - (embedding <=> ?::vector) AS similarity FROM kb_chunk " +
                         "WHERE kb_id = ? AND tenant_id = ? ORDER BY embedding <=> ?::vector LIMIT ?",
@@ -61,40 +62,44 @@ public class HybridSearchService {
         );
 
         // 2. 全文检索 Top 2*topK；中文（无分词器）退化为子串匹配兜底通道
+        //    兜底匹配按 CJK bigram / 英数词元拆分后多词 OR 匹配（整句子串几乎不可能命中，会导致全文分恒为 0）
         List<Long> ftsIds = new ArrayList<>(jdbcTemplate.query(
                 "SELECT id FROM kb_chunk WHERE kb_id = ? AND tenant_id = ? AND content_tsv @@ plainto_tsquery('simple', ?) " +
                         "ORDER BY ts_rank(content_tsv, plainto_tsquery('simple', ?)) DESC LIMIT ?",
                 (rs, rowNum) -> rs.getLong("id"),
                 kbId, tenantId, query, query, topK * 2
         ));
-        if (hasCjk) {
+        if (!ftsTerms.isEmpty()) {
             Set<Long> seen = new HashSet<>(ftsIds);
+            String likeClause = String.join(" OR ", Collections.nCopies(ftsTerms.size(), "content ILIKE ?"));
+            Object[] likeParams = new Object[3 + ftsTerms.size()];
+            likeParams[0] = kbId;
+            likeParams[1] = tenantId;
+            for (int i = 0; i < ftsTerms.size(); i++) {
+                likeParams[2 + i] = "%" + ftsTerms.get(i) + "%";
+            }
+            likeParams[2 + ftsTerms.size()] = topK * 2;
             jdbcTemplate.query(
-                    "SELECT id FROM kb_chunk WHERE kb_id = ? AND tenant_id = ? AND content ILIKE ? LIMIT ?",
+                    "SELECT id FROM kb_chunk WHERE kb_id = ? AND tenant_id = ? AND (" + likeClause + ") LIMIT ?",
                     rs -> {
                         long id = rs.getLong("id");
                         if (seen.add(id)) {
                             ftsIds.add(id);
                         }
                     },
-                    kbId, tenantId, "%" + query + "%", topK * 2
+                    likeParams
             );
         }
 
         // 3. RRF 融合排序
         Map<Long, Double> rrfScores = new HashMap<>();
         Map<Long, Double> vectorRankScores = new HashMap<>();
-        Map<Long, Double> ftsRankScores = new HashMap<>();
+        Set<Long> ftsHitIds = new HashSet<>(ftsIds);
         for (int i = 0; i < vectorHits.size(); i++) {
             VectorHit hit = vectorHits.get(i);
             long id = hit.id();
             rrfScores.merge(id, 1.0 / (RRF_K + i + 1), Double::sum);
             vectorRankScores.putIfAbsent(id, hit.similarity());
-        }
-        for (int i = 0; i < ftsIds.size(); i++) {
-            Long id = ftsIds.get(i);
-            rrfScores.merge(id, 1.0 / (RRF_K + i + 1), Double::sum);
-            ftsRankScores.putIfAbsent(id, 1.0 / (i + 1));
         }
 
         List<Long> topIds = rrfScores.entrySet().stream()
@@ -115,13 +120,16 @@ public class HybridSearchService {
         params.add(tenantId);
         List<RetrievedChunk> chunks = jdbcTemplate.query(sql, (rs, rowNum) -> {
             long id = rs.getLong("id");
+            String content = rs.getString("content");
+            // 全文通道得分：查询词元在原文中的覆盖率（0~1），仅对全文命中的分块计算
+            Double fulltextScore = ftsHitIds.contains(id) ? termCoverage(ftsTerms, content) : 0.0;
             RetrievedChunk chunk = new RetrievedChunk(
                     id,
                     rs.getLong("doc_id"),
-                    rs.getString("content"),
+                    content,
                     rrfScores.getOrDefault(id, 0.0),
                     vectorRankScores.getOrDefault(id, 0.0),
-                    ftsRankScores.getOrDefault(id, 0.0)
+                    fulltextScore
             );
             chunk.setFileName(rs.getString("file_name"));
             return chunk;
@@ -129,6 +137,70 @@ public class HybridSearchService {
 
         chunks.sort(Comparator.comparingDouble(RetrievedChunk::getScore).reversed());
         return chunks;
+    }
+
+    /** 拆分检索词元：英数按连续词元，中文按 CJK 双字 bigram（长度 ≤2 的中文段整段保留） */
+    static List<String> extractSearchTerms(String query) {
+        if (query == null || query.isBlank()) {
+            return List.of();
+        }
+        String lower = query.toLowerCase(Locale.ROOT);
+        LinkedHashSet<String> terms = new LinkedHashSet<>();
+        StringBuilder latinRun = new StringBuilder();
+        StringBuilder cjkRun = new StringBuilder();
+
+        Runnable flushLatin = () -> {
+            if (latinRun.length() > 0) {
+                terms.add(latinRun.toString());
+                latinRun.setLength(0);
+            }
+        };
+        Runnable flushCjk = () -> {
+            int n = cjkRun.length();
+            if (n > 0) {
+                if (n <= 2) {
+                    terms.add(cjkRun.toString());
+                } else {
+                    for (int i = 0; i + 2 <= n; i++) {
+                        terms.add(cjkRun.substring(i, i + 2));
+                    }
+                }
+                cjkRun.setLength(0);
+            }
+        };
+
+        for (int i = 0; i < lower.length(); i++) {
+            char ch = lower.charAt(i);
+            if (Character.UnicodeScript.of(ch) == Character.UnicodeScript.HAN) {
+                flushLatin.run();
+                cjkRun.append(ch);
+            } else if (Character.isLetterOrDigit(ch)) {
+                flushCjk.run();
+                latinRun.append(ch);
+            } else {
+                flushLatin.run();
+                flushCjk.run();
+            }
+        }
+        flushLatin.run();
+        flushCjk.run();
+        // 过滤无意义单字符（如“的”单独成段已被 ≤2 规则保留，这里只过滤 1 字符英文碎片）
+        terms.removeIf(t -> t.length() == 1 && !isCjkTerm(t));
+        return new ArrayList<>(terms);
+    }
+
+    private static boolean isCjkTerm(String term) {
+        return term.chars().anyMatch(c -> Character.UnicodeScript.of(c) == Character.UnicodeScript.HAN);
+    }
+
+    /** 计算词元在文本中的覆盖率（命中词元数 / 总词元数），用于全文通道得分 */
+    static double termCoverage(List<String> terms, String content) {
+        if (terms.isEmpty() || content == null || content.isBlank()) {
+            return 0.0;
+        }
+        String lower = content.toLowerCase(Locale.ROOT);
+        long matched = terms.stream().filter(lower::contains).count();
+        return (double) matched / terms.size();
     }
 
     private String toPgVectorLiteral(float[] vector) {

@@ -128,6 +128,9 @@ export default function LoginPage() {
             onClick={() => {
               setAuthMode("login");
               setAuthError("");
+              // L-7：切换模式时清空密码与校验状态，避免残留上一次输入造成歧义
+              setAuthForm((f) => ({ ...f, password: "" }));
+              setTouched({ username: false, password: false });
             }}
             className={`py-2 text-xs font-medium rounded-lg transition-colors ${
               authMode === "login"
@@ -142,6 +145,8 @@ export default function LoginPage() {
             onClick={() => {
               setAuthMode("register");
               setAuthError("");
+              setAuthForm((f) => ({ ...f, password: "" }));
+              setTouched({ username: false, password: false });
             }}
             className={`py-2 text-xs font-medium rounded-lg transition-colors ${
               authMode === "register"
@@ -155,16 +160,21 @@ export default function LoginPage() {
 
         <form onSubmit={handleAuth} className="space-y-3.5" noValidate>
           <div className="space-y-1">
-            <label className="text-xs font-medium text-slate-300">用户名</label>
+            <label htmlFor="auth-username" className="text-xs font-medium text-slate-300">
+              用户名
+            </label>
             <input
+              id="auth-username"
+              name="username"
               required
+              autoComplete="username"
               value={authForm.username}
               onBlur={() => setTouched((t) => ({ ...t, username: true }))}
               onChange={(e) => {
                 setAuthForm({ ...authForm, username: e.target.value });
                 if (authError) setAuthError("");
               }}
-              placeholder="输入用户名"
+              placeholder="输入用户名（至少 2 个字符）"
               className={`w-full h-12 px-4 text-sm rounded-xl bg-[#090D16]/80 border transition-colors focus:outline-none ${
                 usernameInvalid
                   ? "border-[#DC2626] focus:border-[#DC2626]"
@@ -177,17 +187,22 @@ export default function LoginPage() {
           </div>
 
           <div className="space-y-1">
-            <label className="text-xs font-medium text-slate-300">密码</label>
+            <label htmlFor="auth-password" className="text-xs font-medium text-slate-300">
+              密码
+            </label>
             <input
+              id="auth-password"
+              name="password"
               required
               type="password"
+              autoComplete={authMode === "login" ? "current-password" : "new-password"}
               value={authForm.password}
               onBlur={() => setTouched((t) => ({ ...t, password: true }))}
               onChange={(e) => {
                 setAuthForm({ ...authForm, password: e.target.value });
                 if (authError) setAuthError("");
               }}
-              placeholder="输入密码"
+              placeholder="输入密码（至少 4 位）"
               className={`w-full h-12 px-4 text-sm rounded-xl bg-[#090D16]/80 border transition-colors focus:outline-none ${
                 passwordInvalid
                   ? "border-[#DC2626] focus:border-[#DC2626]"
@@ -203,7 +218,7 @@ export default function LoginPage() {
             <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-300 space-y-1.5">
               <p>正在唤醒后端服务（首次冷启动约需 30–60 秒），请稍候...</p>
               <div className="w-full h-1 rounded-full bg-amber-500/20 overflow-hidden">
-                <div className="h-full w-2/3 rounded-full bg-amber-400 animate-pulse" />
+                <div className="h-full w-1/3 rounded-full bg-amber-400 animate-indeterminate" />
               </div>
             </div>
           )}

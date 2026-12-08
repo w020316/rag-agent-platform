@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { BookOpen, FileText, Menu, Plus, Trash2, Upload, X } from "lucide-react";
 import { api, DocumentChunk, KbDocument } from "../../../lib/api";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
@@ -27,12 +27,20 @@ export default function KnowledgeBasePage() {
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
 
+  const docsLoadFailedRef = useRef(false);
+
   async function loadDocs(kbId: number) {
     try {
       const list = await api.listDocs(kbId);
+      docsLoadFailedRef.current = false;
       setDocs(list);
-    } catch {
+    } catch (err) {
       setDocs([]);
+      // L-9：加载失败（可能为后端冷启动）给出统一可见提示；轮询期间只提示一次，避免 toast 刷屏
+      if (!docsLoadFailedRef.current) {
+        docsLoadFailedRef.current = true;
+        showToast(err instanceof Error ? err.message : "加载文档列表失败，后端可能正在唤醒中");
+      }
     }
   }
 
@@ -63,7 +71,11 @@ export default function KnowledgeBasePage() {
 
   async function handleCreateKb(e: React.FormEvent) {
     e.preventDefault();
-    if (!newKbName.trim()) return;
+    if (!newKbName.trim()) {
+      // M-8：空名称提交时给出明确反馈，而非静默无响应
+      showToast("请输入知识库名称后再创建");
+      return;
+    }
     try {
       const kb = await api.createKb(newKbName.trim(), newKbDesc.trim());
       setKnowledgeBases([kb, ...knowledgeBases]);
@@ -123,13 +135,16 @@ export default function KnowledgeBasePage() {
     e.stopPropagation();
     if (!selectedKbId) return;
     if (!window.confirm(`确定要删除文档「${fileName}」吗？`)) return;
+    // L-3：乐观移除，删除后立即从列表消失，与知识库删除表现一致
+    const snapshot = docs;
+    setDocs((prev) => prev.filter((d) => d.id !== docId));
+    if (previewDoc?.id === docId) {
+      setPreviewDoc(null);
+    }
     try {
       await api.deleteDocument(selectedKbId, docId);
-      setDocs((prev) => prev.filter((d) => d.id !== docId));
-      if (previewDoc?.id === docId) {
-        setPreviewDoc(null);
-      }
     } catch (err) {
+      setDocs(snapshot);
       showToast(err instanceof Error ? err.message : "删除文档失败");
     }
   }
@@ -185,10 +200,10 @@ export default function KnowledgeBasePage() {
         </div>
         <button
           onClick={() => setShowNewKb((v) => !v)}
-          className="px-3.5 py-2 rounded-xl bg-[#2563EB] hover:bg-blue-500 text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
+          className="px-3 sm:px-3.5 py-2 rounded-xl bg-[#2563EB] hover:bg-blue-500 text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors shrink-0"
         >
-          <Plus className="w-4 h-4" />
-          <span>新建知识库</span>
+          <Plus className="w-4 h-4 shrink-0" />
+          <span className="whitespace-nowrap">新建知识库</span>
         </button>
       </header>
 

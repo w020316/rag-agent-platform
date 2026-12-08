@@ -92,6 +92,9 @@ CREATE TABLE IF NOT EXISTS message (
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 工具调用过程持久化（M-1）：历史会话可回溯 Agent 推理过程
+ALTER TABLE message ADD COLUMN IF NOT EXISTS tool_calls JSONB;
+
 -- Default admin user (password: admin123)
 INSERT INTO sys_user (username, password_hash, email, tenant_id)
 VALUES ('admin', '$2a$10$M1yDpSTiHHGr2MhKDFMFp.f3CNW2MQEF5ShyVzwnnNwkAS8TvyfoC', 'admin@nexusrag.local', 1)

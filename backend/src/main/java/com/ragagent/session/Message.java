@@ -18,5 +18,7 @@ public class Message {
     private String content;
     @TableField(typeHandler = JsonbStringTypeHandler.class)
     private String citations;
+    @TableField(typeHandler = JsonbStringTypeHandler.class)
+    private String toolCalls;
     private LocalDateTime createdAt;
 }

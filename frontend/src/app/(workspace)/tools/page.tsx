@@ -18,6 +18,7 @@ export default function McpToolsPage() {
   const [endpointUrl, setEndpointUrl] = useState("");
   const [method, setMethod] = useState("POST");
   const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   async function loadTools() {
     setLoading(true);
@@ -39,14 +40,29 @@ export default function McpToolsPage() {
 
   async function handleRegister(e: React.FormEvent) {
     e.preventDefault();
-    if (!name.trim() || !endpointUrl.trim()) return;
+    // 显式校验并给出表单内错误提示（M-3：原生 required/type=url 校验失败时可能静默拦截，无任何可见反馈）
+    const trimmedName = name.trim();
+    const trimmedUrl = endpointUrl.trim();
+    if (!trimmedName) {
+      setFormError("请填写工具名称");
+      return;
+    }
+    if (!trimmedUrl) {
+      setFormError("请填写工具端点 URL");
+      return;
+    }
+    if (!/^https?:\/\/.+/.test(trimmedUrl)) {
+      setFormError("端点 URL 必须以 http:// 或 https:// 开头");
+      return;
+    }
+    setFormError(null);
     setSubmitting(true);
     setError(null);
     try {
       const created = await api.registerMcpTool({
-        name: name.trim(),
+        name: trimmedName,
         description: description.trim(),
-        endpointUrl: endpointUrl.trim(),
+        endpointUrl: trimmedUrl,
         method,
       });
       setTools((prev) => [created, ...prev.filter((t) => t.name !== created.name)]);
@@ -56,7 +72,9 @@ export default function McpToolsPage() {
       setMethod("POST");
       setShowForm(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "注册 MCP 工具失败");
+      const message = err instanceof Error ? err.message : "注册 MCP 工具失败";
+      setError(message);
+      setFormError(message);
     } finally {
       setSubmitting(false);
     }
@@ -124,14 +142,25 @@ export default function McpToolsPage() {
         {showForm && (
           <form
             onSubmit={handleRegister}
+            noValidate
             className={`p-5 rounded-2xl border space-y-4 ${cardBg}`}
           >
             <div className="text-xs font-semibold">注册新 MCP 工具</div>
+            {formError && (
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-[#DC2626]/10 border border-[#DC2626]/30 text-xs text-[#DC2626]"
+              >
+                {formError}
+              </div>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <input
-                required
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  if (formError) setFormError(null);
+                }}
                 placeholder="工具名称（如 weather_query）"
                 className="px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
               />
@@ -149,11 +178,12 @@ export default function McpToolsPage() {
               </select>
             </div>
             <input
-              required
-              type="url"
               value={endpointUrl}
-              onChange={(e) => setEndpointUrl(e.target.value)}
-              placeholder="端点 URL（如 http://localhost:9000/mcp/weather）"
+              onChange={(e) => {
+                setEndpointUrl(e.target.value);
+                if (formError) setFormError(null);
+              }}
+              placeholder="端点 URL（如 https://example.com/mcp/weather）"
               className="w-full px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
             />
             <input

@@ -117,13 +117,21 @@ public class RerankService {
         return reranked.subList(0, Math.min(limit, reranked.size()));
     }
 
+    /**
+     * 词法兜底重排。旧实现存在两个致命缺陷导致 RAG 主链路全军覆没：
+     * 1. 中文查询按空白/标点分词后整句成为一个 token，与原文几乎不可能整体匹配，overlap 恒为 0；
+     * 2. 融合分使用 RRF 排名分（上限约 0.033），乘以权重后整体低于相关性阈值，所有分块被过滤。
+     * 新实现：中文按 CJK 双字 bigram 分词、英文数字按词元分词；
+     * 融合分 = 0.5 * 向量余弦相似度 + 0.5 * 词法重叠度（两者均为 0~1 归一化分数量纲）。
+     */
     private List<RerankResult> lexicalFallbackRerank(String query, List<HybridSearchService.RetrievedChunk> chunks, int limit) {
         Set<String> queryTerms = tokenize(query);
         List<RerankResult> results = new ArrayList<>(chunks.size());
 
         for (HybridSearchService.RetrievedChunk c : chunks) {
             double lexicalOverlap = computeOverlap(queryTerms, c.getContent());
-            double combined = 0.65 * c.getScore() + 0.35 * lexicalOverlap;
+            double vectorSim = c.getVectorScore() != null ? Math.max(0.0, c.getVectorScore()) : 0.0;
+            double combined = 0.5 * vectorSim + 0.5 * lexicalOverlap;
             results.add(new RerankResult(
                     c.getChunkId(), c.getDocId(), c.getFileName(), c.getContent(),
                     c.getScore(), combined, c.getVectorScore(), c.getFulltextScore(), combined
@@ -138,14 +146,7 @@ public class RerankService {
         if (!StringUtils.hasText(text)) {
             return Set.of();
         }
-        String[] parts = text.toLowerCase(Locale.ROOT).split("[\\s\\p{Punct}]+");
-        Set<String> tokens = new HashSet<>();
-        for (String p : parts) {
-            if (!p.isBlank()) {
-                tokens.add(p);
-            }
-        }
-        return tokens;
+        return new HashSet<>(HybridSearchService.extractSearchTerms(text));
     }
 
     private double computeOverlap(Set<String> queryTerms, String content) {

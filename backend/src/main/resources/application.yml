@@ -45,6 +45,15 @@ mybatis-plus:
   configuration:
     map-underscore-to-camel-case: true
 
+rag:
+  # 相关性阈值：词法兜底重排分数（0.5*向量余弦 + 0.5*词法重叠）低于该值的分块不进入上下文与引用
+  retrieval:
+    min-score: ${RAG_RETRIEVAL_MIN_SCORE:0.2}
+  rerank:
+    url: ${RAG_RERANK_URL:}
+    api-key: ${RAG_RERANK_API_KEY:}
+    model: ${RAG_RERANK_MODEL:BAAI/bge-reranker-v2-m3}
+
 management:
   endpoints:
     web:

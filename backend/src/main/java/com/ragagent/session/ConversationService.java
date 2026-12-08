@@ -78,6 +78,10 @@ public class ConversationService {
     }
 
     public Message saveAssistantMessage(Long conversationId, String content, Object citations) {
+        return saveAssistantMessage(conversationId, content, citations, null);
+    }
+
+    public Message saveAssistantMessage(Long conversationId, String content, Object citations, Object toolCalls) {
         Message message = new Message();
         message.setConversationId(conversationId);
         message.setRole("assistant");
@@ -87,6 +91,18 @@ public class ConversationService {
                 message.setCitations(objectMapper.writeValueAsString(citations));
             } catch (JsonProcessingException e) {
                 log.warn("Failed to serialize citations for conversationId={}", conversationId, e);
+            }
+        }
+        if (toolCalls != null) {
+            try {
+                // 空列表不落库，避免历史消息出现空 tool_calls
+                if (toolCalls instanceof List<?> list && list.isEmpty()) {
+                    // skip
+                } else {
+                    message.setToolCalls(objectMapper.writeValueAsString(toolCalls));
+                }
+            } catch (JsonProcessingException e) {
+                log.warn("Failed to serialize toolCalls for conversationId={}", conversationId, e);
             }
         }
         messageMapper.insert(message);

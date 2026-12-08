@@ -84,6 +84,15 @@ public class KnowledgeBaseController {
         }
         byte[] fileBytes = file.getBytes();
 
+        // 同名文档校验（M-5）：重复分片会污染检索结果
+        Long sameNameCount = docMapper.selectCount(new LambdaQueryWrapper<KbDocument>()
+                .eq(KbDocument::getKbId, kbId)
+                .eq(KbDocument::getTenantId, tenantId)
+                .eq(KbDocument::getFileName, originalName));
+        if (sameNameCount != null && sameNameCount > 0) {
+            throw new BizException(409, "知识库中已存在同名文档「" + originalName + "」，请先删除旧文档或重命名后再上传");
+        }
+
         KbDocument doc = new KbDocument();
         doc.setKbId(kbId);
         doc.setTenantId(tenantId);
@@ -91,6 +100,7 @@ public class KnowledgeBaseController {
         doc.setFileType(originalName.contains(".") ? originalName.substring(originalName.lastIndexOf(".") + 1) : "txt");
         doc.setStatus("PENDING");
         doc.setChunkCount(0);
+        doc.setCreatedAt(java.time.LocalDateTime.now());
         docMapper.insert(doc);
 
         ingestService.ingestAsync(doc.getId(), kbId, tenantId, fileBytes, originalName);

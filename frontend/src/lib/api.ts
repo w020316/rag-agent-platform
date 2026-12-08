@@ -45,6 +45,7 @@ export interface ConversationMessage {
   role: "user" | "assistant";
   content: string;
   citations?: Citation[];
+  toolCalls?: ToolCallEvent[];
   createdAt: string;
 }
 
@@ -205,18 +206,22 @@ export const api = {
 
   getMessages: async (conversationId: number) => {
     const list = await request<ConversationMessage[]>(`/api/conversations/${conversationId}/messages`);
+    const parseJsonField = <T,>(value: unknown): T[] | undefined => {
+      if (Array.isArray(value)) return value as T[];
+      if (typeof value === "string" && value.trim()) {
+        try {
+          const parsed = JSON.parse(value);
+          return Array.isArray(parsed) ? parsed : undefined;
+        } catch {
+          return undefined;
+        }
+      }
+      return undefined;
+    };
     return list.map((m) => ({
       ...m,
-      citations:
-        typeof m.citations === "string"
-          ? (() => {
-              try {
-                return JSON.parse(m.citations as unknown as string) as Citation[];
-              } catch {
-                return [];
-              }
-            })()
-          : m.citations,
+      citations: parseJsonField<Citation>(m.citations),
+      toolCalls: parseJsonField<ToolCallEvent>(m.toolCalls),
     }));
   },
 

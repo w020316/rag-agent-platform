@@ -40,13 +40,7 @@ public class DocumentIngestService {
             processText(docId, kbId, tenantId, text);
         } catch (Exception e) {
             log.error("Document ingest failed for docId={}", docId, e);
-            String msg = e.getMessage() != null && !e.getMessage().isBlank()
-                    ? e.getMessage()
-                    : e.getClass().getSimpleName();
-            if (msg.length() > 500) {
-                msg = msg.substring(0, 500);
-            }
-            updateStatus(docId, "FAILED", null, msg);
+            updateStatus(docId, "FAILED", null, friendlyIngestError(e));
         }
     }
 
@@ -56,14 +50,30 @@ public class DocumentIngestService {
             processText(docId, kbId, tenantId, text);
         } catch (Exception e) {
             log.error("Document ingest failed for docId={}", docId, e);
-            String msg = e.getMessage() != null && !e.getMessage().isBlank()
-                    ? e.getMessage()
-                    : e.getClass().getSimpleName();
-            if (msg.length() > 500) {
-                msg = msg.substring(0, 500);
-            }
-            updateStatus(docId, "FAILED", null, msg);
+            updateStatus(docId, "FAILED", null, friendlyIngestError(e));
         }
+    }
+
+    /**
+     * 将入库异常转换为面向用户的友好文案（P0-2）：
+     * 原始 JDBC/SQL 异常（含表名、占位符等内部信息）不得直接展示在文档列表中。
+     */
+    private String friendlyIngestError(Exception e) {
+        String raw = e.getMessage() != null && !e.getMessage().isBlank() ? e.getMessage() : "";
+        String lower = raw.toLowerCase(Locale.ROOT);
+        if (lower.contains("invalid byte sequence") || lower.contains("0x00")) {
+            return "文档包含无法存储的特殊字符（如 NUL 空字节），系统已自动清洗但仍写入失败，请检查文件内容后重试";
+        }
+        if (lower.contains("embedding") || lower.contains("dimension") || lower.contains("vector")) {
+            return "文本向量化失败（模型服务异常或维度不匹配），请稍后重试";
+        }
+        if (e instanceof IllegalArgumentException) {
+            return raw.length() > 200 ? raw.substring(0, 200) : raw;
+        }
+        if (e instanceof com.ragagent.common.BizException biz) {
+            return biz.getMessage();
+        }
+        return "文档处理失败，请稍后重试或删除后重新上传（详细原因见服务端日志）";
     }
 
     private void processText(Long docId, Long kbId, Long tenantId, String text) throws InterruptedException {
@@ -131,6 +141,12 @@ public class DocumentIngestService {
         throw lastError;
     }
 
+    /**
+     * 段落感知分块（M-6）：
+     * 1. 以空行分隔的段落为基本组装单元，段落内部（Markdown 表格、代码块、列表）不再被切断；
+     * 2. 段落之间不设置重叠，避免相邻分块出现大段重复内容；
+     * 3. 仅当单个段落超过 chunkSize 时，退化为按行切分 / 硬切分，并在硬切分处保留 overlap。
+     */
     public List<String> splitText(String text, int chunkSize, int overlap) {
         if (chunkSize <= 0) {
             throw new IllegalArgumentException("chunkSize must be positive");
@@ -142,15 +158,93 @@ public class DocumentIngestService {
         if (text == null || text.isBlank()) {
             return result;
         }
-        String normalized = text.replace("\r\n", "\n").trim();
-        int start = 0;
-        while (start < normalized.length()) {
-            int end = Math.min(start + chunkSize, normalized.length());
-            result.add(normalized.substring(start, end));
-            if (end == normalized.length()) {
-                break;
+        String normalized = DocumentParserService.sanitize(text).replace("\r\n", "\n").trim();
+        if (normalized.isEmpty()) {
+            return result;
+        }
+
+        // 1. 按空行拆分为段落块（表格/代码块等连续行保持完整）
+        List<String> blocks = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        for (String line : normalized.split("\n", -1)) {
+            if (line.isBlank()) {
+                if (current.length() > 0) {
+                    blocks.add(current.toString());
+                    current.setLength(0);
+                }
+            } else {
+                if (current.length() > 0) {
+                    current.append('\n');
+                }
+                current.append(line);
             }
-            start = Math.max(0, end - overlap);
+        }
+        if (current.length() > 0) {
+            blocks.add(current.toString());
+        }
+
+        // 2. 组装段落块为 chunk
+        StringBuilder chunk = new StringBuilder();
+        for (String block : blocks) {
+            if (block.length() > chunkSize) {
+                // 先落盘已组装内容
+                if (chunk.length() > 0) {
+                    result.add(chunk.toString());
+                    chunk.setLength(0);
+                }
+                result.addAll(splitOversizedBlock(block, chunkSize, overlap));
+                continue;
+            }
+            int projected = chunk.length() == 0 ? block.length() : chunk.length() + 1 + block.length();
+            if (projected > chunkSize && chunk.length() > 0) {
+                result.add(chunk.toString());
+                chunk.setLength(0);
+            }
+            if (chunk.length() > 0) {
+                chunk.append('\n');
+            }
+            chunk.append(block);
+        }
+        if (chunk.length() > 0) {
+            result.add(chunk.toString());
+        }
+        return result;
+    }
+
+    /** 超长段落切分：优先按行边界，单行仍超限时硬切分并保留 overlap */
+    private List<String> splitOversizedBlock(String block, int chunkSize, int overlap) {
+        List<String> pieces = new ArrayList<>();
+        for (String line : block.split("\n", -1)) {
+            if (line.length() <= chunkSize) {
+                pieces.add(line);
+            } else {
+                int start = 0;
+                while (start < line.length()) {
+                    int end = Math.min(start + chunkSize, line.length());
+                    pieces.add(line.substring(start, end));
+                    if (end == line.length()) {
+                        break;
+                    }
+                    start = Math.max(0, end - overlap);
+                }
+            }
+        }
+        // 将行片段再组装为不超过 chunkSize 的分块
+        List<String> result = new ArrayList<>();
+        StringBuilder chunk = new StringBuilder();
+        for (String piece : pieces) {
+            int projected = chunk.length() == 0 ? piece.length() : chunk.length() + 1 + piece.length();
+            if (projected > chunkSize && chunk.length() > 0) {
+                result.add(chunk.toString());
+                chunk.setLength(0);
+            }
+            if (chunk.length() > 0) {
+                chunk.append('\n');
+            }
+            chunk.append(piece);
+        }
+        if (chunk.length() > 0) {
+            result.add(chunk.toString());
         }
         return result;
     }

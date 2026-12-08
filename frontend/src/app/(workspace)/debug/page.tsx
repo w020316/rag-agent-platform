@@ -40,6 +40,21 @@ function ScoreBar({
   );
 }
 
+/** L-2：Traces 时间列本地化格式化，展示原始 ISO/UTC 字符串难以阅读 */
+function formatTraceTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleString("zh-CN", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+}
+
 export default function DebugPage() {
   const {
     darkMode,
@@ -148,50 +163,68 @@ export default function DebugPage() {
             )}
           </div>
 
-          <form onSubmit={handleSearch} className="grid grid-cols-1 md:grid-cols-12 gap-3">
-            <select
-              value={selectedKbId ?? ""}
-              onChange={(e) =>
-                setSelectedKbId(e.target.value ? Number(e.target.value) : null)
-              }
-              aria-label="选择知识库"
-              className={`md:col-span-3 px-3 py-2 text-sm rounded-xl border focus:outline-none focus:border-[#2563EB] ${
-                darkMode
-                  ? "bg-[#0F172A] border-slate-700 text-slate-200"
-                  : "bg-white border-slate-300 text-slate-800"
-              }`}
-            >
-              <option value="">选择知识库</option>
-              {knowledgeBases.map((kb) => (
-                <option key={kb.id} value={kb.id}>
-                  {kb.name}
-                </option>
-              ))}
-            </select>
+          <form onSubmit={handleSearch} className="grid grid-cols-1 md:grid-cols-12 gap-3 md:items-end">
+            <div className="md:col-span-3">
+              <label htmlFor="debug-kb" className={`block text-[11px] mb-1 ${subtleText}`}>
+                知识库
+              </label>
+              <select
+                id="debug-kb"
+                value={selectedKbId ?? ""}
+                onChange={(e) =>
+                  setSelectedKbId(e.target.value ? Number(e.target.value) : null)
+                }
+                aria-label="选择知识库"
+                className={`w-full px-3 py-2 text-sm rounded-xl border focus:outline-none focus:border-[#2563EB] ${
+                  darkMode
+                    ? "bg-[#0F172A] border-slate-700 text-slate-200"
+                    : "bg-white border-slate-300 text-slate-800"
+                }`}
+              >
+                <option value="">选择知识库</option>
+                {knowledgeBases.map((kb) => (
+                  <option key={kb.id} value={kb.id}>
+                    {kb.name}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="输入检索 Query..."
-              className="md:col-span-6 px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
-            />
+            <div className="md:col-span-6">
+              <label htmlFor="debug-query" className={`block text-[11px] mb-1 ${subtleText}`}>
+                检索 Query
+              </label>
+              <input
+                id="debug-query"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="输入检索 Query..."
+                className="w-full px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+              />
+            </div>
 
-            <input
-              type="number"
-              min={1}
-              max={20}
-              value={topK}
-              onChange={(e) =>
-                setTopK(Math.max(1, Math.min(20, Number(e.target.value) || 5)))
-              }
-              aria-label="TopK"
-              className="md:col-span-1 px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB] text-center tabular-nums"
-            />
+            <div className="md:col-span-1">
+              <label htmlFor="debug-topk" className={`block text-[11px] mb-1 ${subtleText}`}>
+                TopK
+              </label>
+              <input
+                type="number"
+                id="debug-topk"
+                min={1}
+                max={20}
+                value={topK}
+                onChange={(e) =>
+                  setTopK(Math.max(1, Math.min(20, Number(e.target.value) || 5)))
+                }
+                aria-label="TopK：返回最相关的分块数量"
+                className="w-full px-2 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB] text-center tabular-nums"
+              />
+            </div>
 
             <button
               type="submit"
               disabled={!selectedKbId || !query.trim() || searching}
-              className="md:col-span-2 px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-blue-500 disabled:opacity-40 text-white text-sm font-medium transition-colors"
+              className="md:col-span-2 px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-blue-500 disabled:opacity-40 text-white text-sm font-medium transition-colors h-[38px]"
             >
               {searching ? "检索中..." : "执行检索"}
             </button>
@@ -337,7 +370,7 @@ export default function DebugPage() {
                             : "-"}
                         </td>
                         <td className={`py-2.5 whitespace-nowrap tabular-nums ${subtleText}`}>
-                          {t.createdAt}
+                          {formatTraceTime(t.createdAt)}
                         </td>
                       </tr>
                     );

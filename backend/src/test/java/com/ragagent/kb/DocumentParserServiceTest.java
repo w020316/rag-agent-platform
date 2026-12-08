@@ -37,4 +37,15 @@ class DocumentParserServiceTest {
         assertThrows(BizException.class, () ->
                 parser.parseStream(new ByteArrayInputStream(new byte[]{1, 2}), "exe"));
     }
+
+    /** P0-2 回归：PDF 提取文本中的 NUL 字节必须被清洗，否则 Postgres 拒绝写入（invalid byte sequence 0x00） */
+    @Test
+    void parseStream_shouldStripNulAndControlCharacters() throws Exception {
+        String dirty = "清音P3\u0000颗粒物CADR\u0001数据\u0002\n第二行\u001F文本";
+        String parsed = parser.parseStream(new ByteArrayInputStream(dirty.getBytes(StandardCharsets.UTF_8)), "txt");
+        assertFalse(parsed.contains("\u0000"));
+        assertFalse(parsed.chars().anyMatch(c -> c < 0x20 && c != '\n' && c != '\r' && c != '\t'));
+        assertTrue(parsed.contains("清音P3颗粒物CADR数据"));
+        assertTrue(parsed.contains("第二行文本"));
+    }
 }
