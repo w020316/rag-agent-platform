@@ -57,21 +57,16 @@ public class EvaluationController {
         try {
             com.fasterxml.jackson.databind.ObjectMapper om = new com.fasterxml.jackson.databind.ObjectMapper();
             String annotationsJson = req.getAnnotations() != null ? om.writeValueAsString(req.getAnnotations()) : null;
-            org.springframework.jdbc.core.simple.SimpleJdbcInsert insert = new org.springframework.jdbc.core.simple.SimpleJdbcInsert(jdbcTemplate)
-                    .withTableName("rag_eval")
-                    .usingGeneratedKeyColumns("id");
-            Map<String, Object> params = new java.util.HashMap<>();
-            params.put("tenant_id", tenantId);
-            params.put("user_id", userId);
-            params.put("kb_id", req.getKbId());
-            params.put("query", req.getQuery());
-            params.put("top_k", req.getTopK() != null ? req.getTopK() : 5);
-            params.put("annotations", annotationsJson);
-            params.put("precision_k", req.getPrecisionK());
-            params.put("mrr", req.getMrr());
-            params.put("created_at", new Timestamp(System.currentTimeMillis()));
-            Number id = insert.executeAndReturnKey(params);
-            return ApiResponse.ok(new EvalItem(id.longValue(), req.getKbId(), req.getQuery(),
+            // annotations 为 JSONB 列，需显式 ::jsonb 转型（varchar 直插 PG 会报 42804）
+            Long id = jdbcTemplate.queryForObject(
+                    "INSERT INTO rag_eval (tenant_id, user_id, kb_id, query, top_k, annotations, precision_k, mrr, created_at) "
+                            + "VALUES (?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?) RETURNING id",
+                    Long.class,
+                    tenantId, userId, req.getKbId(), req.getQuery(),
+                    req.getTopK() != null ? req.getTopK() : 5,
+                    annotationsJson, req.getPrecisionK(), req.getMrr(),
+                    new Timestamp(System.currentTimeMillis()));
+            return ApiResponse.ok(new EvalItem(id, req.getKbId(), req.getQuery(),
                     req.getTopK(), req.getAnnotations(), req.getPrecisionK(), req.getMrr(),
                     new Timestamp(System.currentTimeMillis()).toString()));
         } catch (com.ragagent.common.BizException e) {

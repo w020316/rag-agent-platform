@@ -1,0 +1,1888 @@
+{
+  "schemaVersion": 3.2,
+  "generatedAt": "2026-12-07T12:23:21.087Z",
+  "source": "desktop-rich",
+  "usageSource": "transcript-ratio",
+  "availability": {
+    "credits": "measured",
+    "roundTrips": "measured",
+    "contextRatio": "measured",
+    "tokens": "derived",
+    "outputTokens": "unavailable",
+    "cachedTokens": "unavailable",
+    "categoryShare": "derived",
+    "toolShare": "derived",
+    "fileShare": "derived",
+    "systemPrompt": "derived",
+    "contextWindow": "fallback",
+    "compactions": "measured",
+    "compactionCost": "measured",
+    "model": "measured",
+    "title": "measured",
+    "toolCalls": "measured",
+    "fileReads": "measured",
+    "userTurns": "measured",
+    "userContextLimit": "fallback"
+  },
+  "session": {
+    "id": "852684c9-a7a3-4615-aa2e-d7ee75d47578",
+    "title": "图五是在qoder国际版当中给Claude安装了",
+    "titleSource": "first-user",
+    "model": "gfmodel",
+    "modelSource": "runtime-config",
+    "cwd": "D:\\xm\\wz\\rag-agent-platform",
+    "turns": 10,
+    "roundTrips": 76,
+    "compactions": 1,
+    "startedAt": "2026-12-07T11:42:26.863Z",
+    "endedAt": "2026-12-07T12:23:20.872Z"
+  },
+  "context": {
+    "contextWindow": 200000,
+    "contextWindowSource": "fallback",
+    "systemPromptTokens": 31659,
+    "netContextTokens": 58271,
+    "peakContextTokens": 58271,
+    "peakContextRatio": 0.291355,
+    "peakSessionTokens": 165974,
+    "peakSessionRatio": 0.82987,
+    "peakSessionNotable": true,
+    "peakAdvice": {
+      "level": "low",
+      "tone": "info",
+      "text": "低于盈亏线（39%）。此时压缩在 token 上是亏的：省下的还不够付摘要输出加压缩后重读，别压"
+    },
+    "userContextLimit": 200000,
+    "userContextLimitSource": "default",
+    "peakUserRatio": 0.291355,
+    "peakUserAdvice": {
+      "level": "low",
+      "tone": "info",
+      "text": "低于盈亏线（39%）。此时压缩在 token 上是亏的：省下的还不够付摘要输出加压缩后重读，别压"
+    },
+    "currentContextTokens": 58271,
+    "netUserRatio": 0.291355,
+    "netUserAdvice": {
+      "level": "low",
+      "tone": "info",
+      "text": "低于盈亏线（39%）。此时压缩在 token 上是亏的：省下的还不够付摘要输出加压缩后重读，别压"
+    },
+    "netWindowRatio": 0.291355,
+    "observedAutoCompactions": 1,
+    "observedAutoTriggerTokens": 167450,
+    "autoTriggerRatio": 0.83725,
+    "thresholdNotEnforced": false
+  },
+  "totals": {
+    "billedInputTokens": 7780114,
+    "netContextTokens": 58271,
+    "peakContextTokens": 58271,
+    "amplification": 133.52,
+    "attributedTokens": 7780114,
+    "coverage": 1,
+    "credits": 52.213,
+    "originalCredits": 52.213,
+    "outputTokens": 0,
+    "cachedTokens": 0,
+    "cachedTrips": 0,
+    "cachedShare": 0,
+    "toolCalls": 93,
+    "fileReads": 34
+  },
+  "creditsCoverage": {
+    "trips": 76,
+    "roundTrips": 76,
+    "tokens": 7780114,
+    "tokenShare": 1,
+    "full": true
+  },
+  "compactionCost": {
+    "count": 1,
+    "items": [
+      {
+        "index": 1,
+        "at": "2026-12-07T12:19:13.232Z",
+        "trigger": "auto",
+        "preTokens": 167450,
+        "postTokens": 5306,
+        "messagesSummarized": 299,
+        "nextRequestIndex": 66,
+        "nextInputTokens": 41874,
+        "savedTokens": 125576,
+        "proxy": null,
+        "effectiveInputTokens": 167450,
+        "effectiveOutputTokens": 5306
+      }
+    ],
+    "totals": {
+      "preTokens": 167450,
+      "postTokens": 5306,
+      "savedTokens": 125576,
+      "measured": 0
+    }
+  },
+  "proxy": {
+    "matched": 0,
+    "requests": 76,
+    "breakdown": {
+      "proxy": 0,
+      "transcriptTokens": 0,
+      "transcriptRatio": 76
+    },
+    "logPath": "C:\\Users\\86181\\.qoder-credits-proxy\\usage.jsonl",
+    "logExists": false,
+    "logRecords": 0,
+    "configured": false,
+    "enabled": true,
+    "port": 49787,
+    "lastRecordAt": null,
+    "dormant": false,
+    "status": null,
+    "statusSuperseded": false
+  },
+  "byCategory": [
+    {
+      "key": "tool_result",
+      "label": "工具返回",
+      "tokens": 2072384,
+      "share": 0.26636934982789295
+    },
+    {
+      "key": "system",
+      "label": "系统提示词",
+      "tokens": 2406084,
+      "share": 0.30926076404535974
+    },
+    {
+      "key": "compact_summary",
+      "label": "压缩摘要",
+      "tokens": 21558,
+      "share": 0.0027709414995502
+    },
+    {
+      "key": "assistant_thinking",
+      "label": "模型思考",
+      "tokens": 1397453,
+      "share": 0.17961859746392853
+    },
+    {
+      "key": "assistant_tool_use",
+      "label": "工具调用",
+      "tokens": 280291,
+      "share": 0.03602660623055428
+    },
+    {
+      "key": "assistant_text",
+      "label": "模型回复",
+      "tokens": 156005,
+      "share": 0.020051785580878348
+    },
+    {
+      "key": "user_input",
+      "label": "用户输入",
+      "tokens": 191461,
+      "share": 0.024609049041953796
+    },
+    {
+      "key": "attachment",
+      "label": "附件/技能",
+      "tokens": 1254877,
+      "share": 0.16129290630988125
+    }
+  ],
+  "byCategoryDetail": [
+    {
+      "key": "tool_result",
+      "label": "工具返回",
+      "tokens": 2072384,
+      "share": 0.26636934982789295,
+      "children": [
+        {
+          "tool": "Bash",
+          "label": "（无路径）",
+          "kind": "shell",
+          "tokens": 1238398,
+          "share": 0.15917482542445732,
+          "catShare": 0.5975718509930051,
+          "trips": 1409
+        },
+        {
+          "tool": "Read",
+          "label": "backend/src/main/java/com/ragagent/agent/ChatController.java",
+          "kind": "read",
+          "tokens": 183237,
+          "share": 0.02355199309068369,
+          "catShare": 0.08841855531014041,
+          "trips": 58
+        },
+        {
+          "tool": "Read",
+          "label": "C:/Users/86181/AppData/Local/Programs/Qoder CN/resources/qoder-helper/skills/references/knowledge/logs.md",
+          "kind": "read",
+          "tokens": 126082,
+          "share": 0.016205646519676063,
+          "catShare": 0.06083900617750085,
+          "trips": 28
+        },
+        {
+          "tool": "Read",
+          "label": "backend/src/main/java/com/ragagent/session/ConversationService.java",
+          "kind": "read",
+          "tokens": 71900,
+          "share": 0.009241501575795084,
+          "catShare": 0.03469431292213695,
+          "trips": 56
+        },
+        {
+          "tool": "Read",
+          "label": "backend/src/main/java/com/ragagent/agent/McpToolRegistry.java",
+          "kind": "read",
+          "tokens": 71375,
+          "share": 0.009173977106661516,
+          "catShare": 0.034440813526740305,
+          "trips": 58
+        },
+        {
+          "tool": "Read",
+          "label": "backend/src/main/java/com/ragagent/agent/AgentTools.java",
+          "kind": "read",
+          "tokens": 45705,
+          "share": 0.005874625444281205,
+          "catShare": 0.022054434746628805,
+          "trips": 57
+        },
+        {
+          "tool": "Read",
+          "label": "backend/src/main/java/com/ragagent/auth/LoginAttemptService.java",
+          "kind": "read",
+          "tokens": 41544,
+          "share": 0.005339726033356907,
+          "catShare": 0.020046323035315516,
+          "trips": 62
+        },
+        {
+          "tool": "Read",
+          "label": "frontend/src/lib/api.ts",
+          "kind": "read",
+          "tokens": 28797,
+          "share": 0.0037013933414072257,
+          "catShare": 0.013895717896217328,
+          "trips": 53
+        },
+        {
+          "tool": "Read",
+          "label": "backend/src/main/java/com/ragagent/agent/McpToolController.java",
+          "kind": "read",
+          "tokens": 24454,
+          "share": 0.00314311278572435,
+          "catShare": 0.011799829025956568,
+          "trips": 55
+        },
+        {
+          "tool": "Read",
+          "label": "backend/src/main/java/com/ragagent/session/JsonbStringTypeHandler.java",
+          "kind": "read",
+          "tokens": 24347,
+          "share": 0.003129364663465843,
+          "catShare": 0.011748216022180458,
+          "trips": 62
+        },
+        {
+          "tool": "Read",
+          "label": "backend/src/test/java/com/ragagent/agent/McpToolRegistryTest.java",
+          "kind": "read",
+          "tokens": 22819,
+          "share": 0.0029329935498760614,
+          "catShare": 0.011011002398628568,
+          "trips": 61
+        },
+        {
+          "tool": "Grep",
+          "label": "backend/src/main/resources/sql/schema.sql",
+          "kind": "search",
+          "tokens": 22735,
+          "share": 0.0029221570403214978,
+          "catShare": 0.010970320129585357,
+          "trips": 56
+        },
+        {
+          "tool": "Read",
+          "label": "frontend/src/app/(workspace)/chat/page.tsx",
+          "kind": "read",
+          "tokens": 22087,
+          "share": 0.0028388821196247177,
+          "catShare": 0.010657690614400573,
+          "trips": 49
+        },
+        {
+          "tool": "Grep",
+          "label": "backend/src/main/java",
+          "kind": "search",
+          "tokens": 20749,
+          "share": 0.0026668660726009825,
+          "catShare": 0.010011910433103894,
+          "trips": 112
+        },
+        {
+          "tool": "Read",
+          "label": "backend/src/main/java/com/ragagent/config/DatabaseSchemaInitializer.java",
+          "kind": "read",
+          "tokens": 19601,
+          "share": 0.0025193366151446545,
+          "catShare": 0.00945805745583136,
+          "trips": 62
+        },
+        {
+          "tool": null,
+          "label": "其他 17 项",
+          "kind": null,
+          "tokens": 108556,
+          "share": 0.013952948444816139,
+          "catShare": 0.05238195931262904,
+          "trips": 1004
+        }
+      ]
+    },
+    {
+      "key": "system",
+      "label": "系统提示词",
+      "tokens": 2406084,
+      "share": 0.30926076404535974,
+      "children": []
+    },
+    {
+      "key": "compact_summary",
+      "label": "压缩摘要",
+      "tokens": 21558,
+      "share": 0.0027709414995502,
+      "children": []
+    },
+    {
+      "key": "assistant_thinking",
+      "label": "模型思考",
+      "tokens": 1397453,
+      "share": 0.17961859746392853,
+      "children": []
+    },
+    {
+      "key": "assistant_tool_use",
+      "label": "工具调用",
+      "tokens": 280291,
+      "share": 0.03602660623055428,
+      "children": [
+        {
+          "tool": "Edit",
+          "label": "backend/src/main/java/com/ragagent/agent/McpToolRegistry.java",
+          "kind": "write",
+          "tokens": 102444,
+          "share": 0.01316740313664641,
+          "catShare": 0.36549107768799755,
+          "trips": 48
+        },
+        {
+          "tool": "Bash",
+          "label": "（无路径）",
+          "kind": "shell",
+          "tokens": 87910,
+          "share": 0.011299292256288323,
+          "catShare": 0.31363743184628246,
+          "trips": 1409
+        },
+        {
+          "tool": "Edit",
+          "label": "frontend/src/lib/api.ts",
+          "kind": "write",
+          "tokens": 19739,
+          "share": 0.0025371631536701576,
+          "catShare": 0.0704247060473429,
+          "trips": 93
+        },
+        {
+          "tool": "Edit",
+          "label": "backend/src/main/java/com/ragagent/agent/ChatController.java",
+          "kind": "write",
+          "tokens": 12589,
+          "share": 0.0016181318211095452,
+          "catShare": 0.04491491123960498,
+          "trips": 89
+        },
+        {
+          "tool": "Grep",
+          "label": "frontend/src/app/(workspace)/chat/page.tsx",
+          "kind": "search",
+          "tokens": 5099,
+          "share": 0.0006553741605723494,
+          "catShare": 0.018191393226945823,
+          "trips": 155
+        },
+        {
+          "tool": "Grep",
+          "label": "backend/src/main/java",
+          "kind": "search",
+          "tokens": 4459,
+          "share": 0.0005731513339504661,
+          "catShare": 0.0159091125675994,
+          "trips": 112
+        },
+        {
+          "tool": "Edit",
+          "label": "backend/pom.xml",
+          "kind": "write",
+          "tokens": 4001,
+          "share": 0.000514272140177632,
+          "catShare": 0.014274787274896741,
+          "trips": 40
+        },
+        {
+          "tool": "Skill",
+          "label": "（无路径）",
+          "kind": "other",
+          "tokens": 3765,
+          "share": 0.00048398680326147377,
+          "catShare": 0.013434149199737915,
+          "trips": 29
+        },
+        {
+          "tool": "Grep",
+          "label": "backend/src/main/java/com/ragagent/observability/TraceService.java",
+          "kind": "search",
+          "tokens": 2478,
+          "share": 0.0003185587282828732,
+          "catShare": 0.00884231854214185,
+          "trips": 55
+        },
+        {
+          "tool": "Grep",
+          "label": "backend/src/main/resources/sql/schema.sql",
+          "kind": "search",
+          "tokens": 2464,
+          "share": 0.00031668696988705906,
+          "catShare": 0.008790363651252717,
+          "trips": 56
+        },
+        {
+          "tool": "Grep",
+          "label": "backend/src/main/java/com/ragagent/common/GlobalExceptionHandler.java",
+          "kind": "search",
+          "tokens": 2106,
+          "share": 0.00027074714359846976,
+          "catShare": 0.007515199790560573,
+          "trips": 51
+        },
+        {
+          "tool": "Grep",
+          "label": "backend/src/main/java/com/ragagent/common/BizException.java",
+          "kind": "search",
+          "tokens": 2049,
+          "share": 0.00026337050559666666,
+          "catShare": 0.007310444506241093,
+          "trips": 57
+        },
+        {
+          "tool": "Read",
+          "label": "backend/src/main/java/com/ragagent/config/DatabaseSchemaInitializer.java",
+          "kind": "read",
+          "tokens": 1972,
+          "share": 0.0002535181499516633,
+          "catShare": 0.007036970075095603,
+          "trips": 62
+        },
+        {
+          "tool": "Read",
+          "label": "backend/src/main/java/com/ragagent/session/JsonbStringTypeHandler.java",
+          "kind": "read",
+          "tokens": 1911,
+          "share": 0.00024559570776567374,
+          "catShare": 0.006817064760248863,
+          "trips": 62
+        },
+        {
+          "tool": "Read",
+          "label": "backend/src/test/java/com/ragagent/auth/LoginAttemptServiceTest.java",
+          "kind": "read",
+          "tokens": 1881,
+          "share": 0.00024181595756956887,
+          "catShare": 0.006712149238317207,
+          "trips": 61
+        },
+        {
+          "tool": null,
+          "label": "其他 17 项",
+          "kind": null,
+          "tokens": 25422,
+          "share": 0.0032675382622260082,
+          "catShare": 0.09069792034573598,
+          "trips": 863
+        }
+      ]
+    },
+    {
+      "key": "assistant_text",
+      "label": "模型回复",
+      "tokens": 156005,
+      "share": 0.020051785580878348,
+      "children": []
+    },
+    {
+      "key": "user_input",
+      "label": "用户输入",
+      "tokens": 191461,
+      "share": 0.024609049041953796,
+      "children": []
+    },
+    {
+      "key": "attachment",
+      "label": "附件/技能",
+      "tokens": 1254877,
+      "share": 0.16129290630988125,
+      "children": []
+    }
+  ],
+  "byTool": [
+    {
+      "tool": "Bash",
+      "tokens": 1326308,
+      "calls": 57,
+      "perCall": 23269,
+      "share": 0.1704741176807454
+    },
+    {
+      "tool": "Read",
+      "tokens": 748684,
+      "calls": 15,
+      "perCall": 49912,
+      "share": 0.09623047786159017
+    },
+    {
+      "tool": "Edit",
+      "tokens": 149055,
+      "calls": 6,
+      "perCall": 24843,
+      "share": 0.019158513128149063
+    },
+    {
+      "tool": "Grep",
+      "tokens": 113666,
+      "calls": 13,
+      "perCall": 8744,
+      "share": 0.01460985679588831
+    },
+    {
+      "tool": "mcp_call",
+      "tokens": 10920,
+      "calls": 1,
+      "perCall": 10920,
+      "share": 0.0014035901202816405
+    },
+    {
+      "tool": "Skill",
+      "tokens": 4041,
+      "calls": 1,
+      "perCall": 4041,
+      "share": 0.0005194004717928011
+    }
+  ],
+  "byFile": [
+    {
+      "attr": "file:D:\\xm\\wz\\rag-agent-platform\\backend\\src\\main\\java\\com\\ragagent\\agent\\ChatController.java",
+      "label": "backend/src/main/java/com/ragagent/agent/ChatController.java",
+      "kind": "read",
+      "tool": "Read",
+      "selfTokens": 3577,
+      "reads": 3,
+      "trips": 294,
+      "billed": 202133,
+      "perRead": 67378,
+      "share": 0.025980723972961296
+    },
+    {
+      "attr": "file:D:\\xm\\wz\\rag-agent-platform\\backend\\src\\main\\java\\com\\ragagent\\agent\\McpToolRegistry.java",
+      "label": "backend/src/main/java/com/ragagent/agent/McpToolRegistry.java",
+      "kind": "read",
+      "tool": "Read",
+      "selfTokens": 3422,
+      "reads": 2,
+      "trips": 212,
+      "billed": 177974,
+      "perRead": 88987,
+      "share": 0.022875542344574593
+    },
+    {
+      "attr": "file:C:\\Users\\86181\\AppData\\Local\\Programs\\Qoder CN\\resources\\qoder-helper\\skills\\references\\knowledge\\logs.md",
+      "label": "C:/Users/86181/AppData/Local/Programs/Qoder CN/resources/qoder-helper/skills/references/knowledge/logs.md",
+      "kind": "read",
+      "tool": "Read",
+      "selfTokens": 4292,
+      "reads": 1,
+      "trips": 56,
+      "billed": 127059,
+      "perRead": 127059,
+      "share": 0.016331212693695623
+    },
+    {
+      "attr": "file:D:\\xm\\wz\\rag-agent-platform\\backend\\src\\main\\java\\com\\ragagent\\session\\ConversationService.java",
+      "label": "backend/src/main/java/com/ragagent/session/ConversationService.java",
+      "kind": "read",
+      "tool": "Read",
+      "selfTokens": 1315,
+      "reads": 1,
+      "trips": 112,
+      "billed": 73636,
+      "perRead": 73636,
+      "share": 0.009464621940942781
+    },
+    {
+      "attr": "file:D:\\xm\\wz\\rag-agent-platform\\frontend\\src\\lib\\api.ts",
+      "label": "frontend/src/lib/api.ts",
+      "kind": "read",
+      "tool": "Read",
+      "selfTokens": 1031,
+      "reads": 3,
+      "trips": 292,
+      "billed": 52134,
+      "perRead": 17378,
+      "share": 0.0067009350143751485
+    },
+    {
+      "attr": "file:D:\\xm\\wz\\rag-agent-platform\\backend\\src\\main\\java\\com\\ragagent\\agent\\AgentTools.java",
+      "label": "backend/src/main/java/com/ragagent/agent/AgentTools.java",
+      "kind": "read",
+      "tool": "Read",
+      "selfTokens": 831,
+      "reads": 1,
+      "trips": 114,
+      "billed": 47299,
+      "perRead": 47299,
+      "share": 0.00607946917085639
+    },
+    {
+      "attr": "file:D:\\xm\\wz\\rag-agent-platform\\backend\\src\\main\\java\\com\\ragagent\\auth\\LoginAttemptService.java",
+      "label": "backend/src/main/java/com/ragagent/auth/LoginAttemptService.java",
+      "kind": "read",
+      "tool": "Read",
+      "selfTokens": 704,
+      "reads": 1,
+      "trips": 124,
+      "billed": 43393,
+      "perRead": 43393,
+      "share": 0.005577399298936593
+    },
+    {
+      "attr": "file:D:\\xm\\wz\\rag-agent-platform\\backend\\src\\main\\java\\com\\ragagent\\session\\JsonbStringTypeHandler.java",
+      "label": "backend/src/main/java/com/ragagent/session/JsonbStringTypeHandler.java",
+      "kind": "read",
+      "tool": "Read",
+      "selfTokens": 426,
+      "reads": 1,
+      "trips": 124,
+      "billed": 26258,
+      "perRead": 26258,
+      "share": 0.0033749603712315175
+    },
+    {
+      "attr": "file:D:\\xm\\wz\\rag-agent-platform\\backend\\src\\main\\java\\com\\ragagent\\agent\\McpToolController.java",
+      "label": "backend/src/main/java/com/ragagent/agent/McpToolController.java",
+      "kind": "read",
+      "tool": "Read",
+      "selfTokens": 474,
+      "reads": 1,
+      "trips": 110,
+      "billed": 26106,
+      "perRead": 26106,
+      "share": 0.0033554852712462664
+    },
+    {
+      "attr": "file:backend/src/main/java",
+      "label": "backend/src/main/java",
+      "kind": "search",
+      "tool": "Grep",
+      "selfTokens": 435,
+      "reads": 2,
+      "trips": 224,
+      "billed": 25208,
+      "perRead": 12604,
+      "share": 0.0032400174065514496
+    },
+    {
+      "attr": "file:backend/src/main/resources/sql/schema.sql",
+      "label": "backend/src/main/resources/sql/schema.sql",
+      "kind": "search",
+      "tool": "Grep",
+      "selfTokens": 450,
+      "reads": 1,
+      "trips": 112,
+      "billed": 25199,
+      "perRead": 25199,
+      "share": 0.003238844010208557
+    },
+    {
+      "attr": "file:D:\\xm\\wz\\rag-agent-platform\\backend\\src\\test\\java\\com\\ragagent\\agent\\McpToolRegistryTest.java",
+      "label": "backend/src/test/java/com/ragagent/agent/McpToolRegistryTest.java",
+      "kind": "read",
+      "tool": "Read",
+      "selfTokens": 406,
+      "reads": 1,
+      "trips": 122,
+      "billed": 24640,
+      "perRead": 24640,
+      "share": 0.0031670089926853218
+    },
+    {
+      "attr": "file:D:\\xm\\wz\\rag-agent-platform\\frontend\\src\\app\\(workspace)\\chat\\page.tsx",
+      "label": "frontend/src/app/(workspace)/chat/page.tsx",
+      "kind": "read",
+      "tool": "Read",
+      "selfTokens": 476,
+      "reads": 1,
+      "trips": 98,
+      "billed": 23572,
+      "perRead": 23572,
+      "share": 0.00302983831601203
+    },
+    {
+      "attr": "file:D:\\xm\\wz\\rag-agent-platform\\backend\\src\\main\\java\\com\\ragagent\\config\\DatabaseSchemaInitializer.java",
+      "label": "backend/src/main/java/com/ragagent/config/DatabaseSchemaInitializer.java",
+      "kind": "read",
+      "tool": "Read",
+      "selfTokens": 350,
+      "reads": 1,
+      "trips": 124,
+      "billed": 21573,
+      "perRead": 21573,
+      "share": 0.002772854765096318
+    },
+    {
+      "attr": "file:D:\\xm\\wz\\rag-agent-platform\\backend\\src\\test\\java\\com\\ragagent\\auth\\LoginAttemptServiceTest.java",
+      "label": "backend/src/test/java/com/ragagent/auth/LoginAttemptServiceTest.java",
+      "kind": "read",
+      "tool": "Read",
+      "selfTokens": 325,
+      "reads": 1,
+      "trips": 122,
+      "billed": 19724,
+      "perRead": 19724,
+      "share": 0.0025351672971003197
+    },
+    {
+      "attr": "file:frontend/src/app/(workspace)/chat/page.tsx",
+      "label": "frontend/src/app/(workspace)/chat/page.tsx",
+      "kind": "search",
+      "tool": "Grep",
+      "selfTokens": 370,
+      "reads": 3,
+      "trips": 310,
+      "billed": 19250,
+      "perRead": 6417,
+      "share": 0.002474311031771354
+    },
+    {
+      "attr": "file:D:\\xm\\wz\\rag-agent-platform\\backend\\src\\main\\java\\com\\ragagent\\security\\TenantContext.java",
+      "label": "backend/src/main/java/com/ragagent/security/TenantContext.java",
+      "kind": "read",
+      "tool": "Read",
+      "selfTokens": 276,
+      "reads": 1,
+      "trips": 114,
+      "billed": 15709,
+      "perRead": 15709,
+      "share": 0.0020191738762411113
+    },
+    {
+      "attr": "file:backend/src/main/java/com/ragagent/common/GlobalExceptionHandler.java",
+      "label": "backend/src/main/java/com/ragagent/common/GlobalExceptionHandler.java",
+      "kind": "search",
+      "tool": "Grep",
+      "selfTokens": 275,
+      "reads": 1,
+      "trips": 102,
+      "billed": 14129,
+      "perRead": 14129,
+      "share": 0.0018159869387702238
+    },
+    {
+      "attr": "file:D:\\xm\\wz\\rag-agent-platform\\backend\\src\\main\\java\\com\\ragagent\\observability\\RagTrace.java",
+      "label": "backend/src/main/java/com/ragagent/observability/RagTrace.java",
+      "kind": "read",
+      "tool": "Read",
+      "selfTokens": 211,
+      "reads": 1,
+      "trips": 110,
+      "billed": 11621,
+      "perRead": 11621,
+      "share": 0.0014936864815041397
+    },
+    {
+      "attr": "file:backend/src/main/resources/application.yml",
+      "label": "backend/src/main/resources/application.yml",
+      "kind": "search",
+      "tool": "Grep",
+      "selfTokens": 117,
+      "reads": 1,
+      "trips": 100,
+      "billed": 5903,
+      "perRead": 5903,
+      "share": 0.0007586849280093977
+    },
+    {
+      "attr": "file:frontend/src/components/Sidebar.tsx",
+      "label": "frontend/src/components/Sidebar.tsx",
+      "kind": "search",
+      "tool": "Grep",
+      "selfTokens": 106,
+      "reads": 1,
+      "trips": 108,
+      "billed": 5740,
+      "perRead": 5740,
+      "share": 0.0007378097297496836
+    },
+    {
+      "attr": "file:frontend/src/stores/useWorkspaceStore.ts",
+      "label": "frontend/src/stores/useWorkspaceStore.ts",
+      "kind": "search",
+      "tool": "Grep",
+      "selfTokens": 101,
+      "reads": 1,
+      "trips": 108,
+      "billed": 5469,
+      "perRead": 5469,
+      "share": 0.000703007384006774
+    },
+    {
+      "attr": "file:backend/src/main/java/com/ragagent/common/BizException.java",
+      "label": "backend/src/main/java/com/ragagent/common/BizException.java",
+      "kind": "search",
+      "tool": "Grep",
+      "selfTokens": 89,
+      "reads": 1,
+      "trips": 114,
+      "billed": 5066,
+      "perRead": 5066,
+      "share": 0.0006511104166139819
+    },
+    {
+      "attr": "file:D:\\xm\\wz\\rag-agent-platform\\backend\\pom.xml",
+      "label": "backend/pom.xml",
+      "kind": "write",
+      "tool": "Edit",
+      "selfTokens": 119,
+      "reads": 1,
+      "trips": 80,
+      "billed": 4909,
+      "perRead": 4909,
+      "share": 0.0006309111822797753
+    },
+    {
+      "attr": "file:backend/src/main/java/com/ragagent/observability/TraceService.java",
+      "label": "backend/src/main/java/com/ragagent/observability/TraceService.java",
+      "kind": "search",
+      "tool": "Grep",
+      "selfTokens": 73,
+      "reads": 1,
+      "trips": 110,
+      "billed": 4021,
+      "perRead": 4021,
+      "share": 0.000516773048103328
+    },
+    {
+      "attr": "file:frontend/src/lib/api.ts",
+      "label": "frontend/src/lib/api.ts",
+      "kind": "search",
+      "tool": "Grep",
+      "selfTokens": 68,
+      "reads": 1,
+      "trips": 108,
+      "billed": 3682,
+      "perRead": 3682,
+      "share": 0.00047331190210357074
+    }
+  ],
+  "byAttr": [
+    {
+      "attr": "system",
+      "tokens": 2406084,
+      "share": 0.30926076404535974
+    },
+    {
+      "attr": "assistant_thinking",
+      "tokens": 1397453,
+      "share": 0.17961859746392853
+    },
+    {
+      "attr": "attachment",
+      "tokens": 1254877,
+      "share": 0.16129290630988125
+    },
+    {
+      "attr": "tool_result|Bash",
+      "tokens": 1238398,
+      "share": 0.15917482542445732
+    },
+    {
+      "attr": "tool_result|Read",
+      "tokens": 723872,
+      "share": 0.09304131156634933
+    },
+    {
+      "attr": "user_input",
+      "tokens": 191461,
+      "share": 0.024609049041953796
+    },
+    {
+      "attr": "assistant_text",
+      "tokens": 156005,
+      "share": 0.020051785580878348
+    },
+    {
+      "attr": "tool_use|Edit",
+      "tokens": 138774,
+      "share": 0.01783697025160374
+    },
+    {
+      "attr": "tool_result|Grep",
+      "tokens": 88681,
+      "share": 0.011398427585435559
+    },
+    {
+      "attr": "tool_use|Bash",
+      "tokens": 87910,
+      "share": 0.011299292256288323
+    },
+    {
+      "attr": "tool_use|Grep",
+      "tokens": 24985,
+      "share": 0.003211429210452765
+    },
+    {
+      "attr": "tool_use|Read",
+      "tokens": 24812,
+      "share": 0.003189166295240861
+    },
+    {
+      "attr": "compact_summary",
+      "tokens": 21558,
+      "share": 0.0027709414995502
+    },
+    {
+      "attr": "tool_result|mcp_call",
+      "tokens": 10875,
+      "share": 0.0013978287065744641
+    },
+    {
+      "attr": "tool_result|Edit",
+      "tokens": 10282,
+      "share": 0.0013215428765453278
+    },
+    {
+      "attr": "tool_use|Skill",
+      "tokens": 3765,
+      "share": 0.00048398680326147377
+    },
+    {
+      "attr": "tool_result|Skill",
+      "tokens": 276,
+      "share": 0.00003541366853132735
+    },
+    {
+      "attr": "tool_use|mcp_call",
+      "tokens": 45,
+      "share": 0.000005761413707176397
+    }
+  ],
+  "byRequest": [
+    {
+      "index": 1,
+      "time": "19:42",
+      "ratio": 0.209435,
+      "inputTokens": 41887,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.94,
+      "originalCredits": 0.94,
+      "afterCompact": false
+    },
+    {
+      "index": 2,
+      "time": "19:43",
+      "ratio": 0.24136,
+      "inputTokens": 48272,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.397,
+      "originalCredits": 0.397,
+      "afterCompact": false
+    },
+    {
+      "index": 3,
+      "time": "19:43",
+      "ratio": 0.291995,
+      "inputTokens": 58399,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.502,
+      "originalCredits": 0.502,
+      "afterCompact": false
+    },
+    {
+      "index": 4,
+      "time": "19:43",
+      "ratio": 0.301535,
+      "inputTokens": 60307,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.39,
+      "originalCredits": 0.39,
+      "afterCompact": false
+    },
+    {
+      "index": 5,
+      "time": "19:43",
+      "ratio": 0.307435,
+      "inputTokens": 61487,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.399,
+      "originalCredits": 0.399,
+      "afterCompact": false
+    },
+    {
+      "index": 6,
+      "time": "19:43",
+      "ratio": 0.30973,
+      "inputTokens": 61946,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.392,
+      "originalCredits": 0.392,
+      "afterCompact": false
+    },
+    {
+      "index": 7,
+      "time": "19:44",
+      "ratio": 0.317305,
+      "inputTokens": 63461,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.533,
+      "originalCredits": 0.533,
+      "afterCompact": false
+    },
+    {
+      "index": 8,
+      "time": "19:45",
+      "ratio": 0.34473,
+      "inputTokens": 68946,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.632,
+      "originalCredits": 0.632,
+      "afterCompact": false
+    },
+    {
+      "index": 9,
+      "time": "19:45",
+      "ratio": 0.36097,
+      "inputTokens": 72194,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.482,
+      "originalCredits": 0.482,
+      "afterCompact": false
+    },
+    {
+      "index": 10,
+      "time": "19:45",
+      "ratio": 0.37089,
+      "inputTokens": 74178,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.572,
+      "originalCredits": 0.572,
+      "afterCompact": false
+    },
+    {
+      "index": 11,
+      "time": "19:45",
+      "ratio": 0.38227,
+      "inputTokens": 76454,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.484,
+      "originalCredits": 0.484,
+      "afterCompact": false
+    },
+    {
+      "index": 12,
+      "time": "19:45",
+      "ratio": 0.38403,
+      "inputTokens": 76806,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.453,
+      "originalCredits": 0.453,
+      "afterCompact": false
+    },
+    {
+      "index": 13,
+      "time": "19:46",
+      "ratio": 0.38749,
+      "inputTokens": 77498,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.494,
+      "originalCredits": 0.494,
+      "afterCompact": false
+    },
+    {
+      "index": 14,
+      "time": "19:47",
+      "ratio": 0.3913,
+      "inputTokens": 78260,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.767,
+      "originalCredits": 0.767,
+      "afterCompact": false
+    },
+    {
+      "index": 15,
+      "time": "19:48",
+      "ratio": 0.415115,
+      "inputTokens": 83023,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.665,
+      "originalCredits": 0.665,
+      "afterCompact": false
+    },
+    {
+      "index": 16,
+      "time": "19:48",
+      "ratio": 0.42437,
+      "inputTokens": 84874,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.678,
+      "originalCredits": 0.678,
+      "afterCompact": false
+    },
+    {
+      "index": 17,
+      "time": "19:49",
+      "ratio": 0.43826,
+      "inputTokens": 87652,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.663,
+      "originalCredits": 0.663,
+      "afterCompact": false
+    },
+    {
+      "index": 18,
+      "time": "19:49",
+      "ratio": 0.44715,
+      "inputTokens": 89430,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.563,
+      "originalCredits": 0.563,
+      "afterCompact": false
+    },
+    {
+      "index": 19,
+      "time": "19:49",
+      "ratio": 0.44901,
+      "inputTokens": 89802,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.532,
+      "originalCredits": 0.532,
+      "afterCompact": false
+    },
+    {
+      "index": 20,
+      "time": "19:49",
+      "ratio": 0.44995,
+      "inputTokens": 89990,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.534,
+      "originalCredits": 0.534,
+      "afterCompact": false
+    },
+    {
+      "index": 21,
+      "time": "19:49",
+      "ratio": 0.451285,
+      "inputTokens": 90257,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.532,
+      "originalCredits": 0.532,
+      "afterCompact": false
+    },
+    {
+      "index": 22,
+      "time": "19:49",
+      "ratio": 0.452275,
+      "inputTokens": 90455,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.544,
+      "originalCredits": 0.544,
+      "afterCompact": false
+    },
+    {
+      "index": 23,
+      "time": "19:49",
+      "ratio": 0.45405,
+      "inputTokens": 90810,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.546,
+      "originalCredits": 0.546,
+      "afterCompact": false
+    },
+    {
+      "index": 24,
+      "time": "19:49",
+      "ratio": 0.45805,
+      "inputTokens": 91610,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.551,
+      "originalCredits": 0.551,
+      "afterCompact": false
+    },
+    {
+      "index": 25,
+      "time": "19:50",
+      "ratio": 0.45929,
+      "inputTokens": 91858,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.552,
+      "originalCredits": 0.552,
+      "afterCompact": false
+    },
+    {
+      "index": 26,
+      "time": "19:50",
+      "ratio": 0.460915,
+      "inputTokens": 92183,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.547,
+      "originalCredits": 0.547,
+      "afterCompact": false
+    },
+    {
+      "index": 27,
+      "time": "19:50",
+      "ratio": 0.46432,
+      "inputTokens": 92864,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.558,
+      "originalCredits": 0.558,
+      "afterCompact": false
+    },
+    {
+      "index": 28,
+      "time": "19:50",
+      "ratio": 0.466665,
+      "inputTokens": 93333,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.569,
+      "originalCredits": 0.569,
+      "afterCompact": false
+    },
+    {
+      "index": 29,
+      "time": "19:51",
+      "ratio": 0.471095,
+      "inputTokens": 94219,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.667,
+      "originalCredits": 0.667,
+      "afterCompact": false
+    },
+    {
+      "index": 30,
+      "time": "19:51",
+      "ratio": 0.493135,
+      "inputTokens": 98627,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.707,
+      "originalCredits": 0.707,
+      "afterCompact": false
+    },
+    {
+      "index": 31,
+      "time": "20:08",
+      "ratio": 0.51924,
+      "inputTokens": 103848,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.748,
+      "originalCredits": 0.748,
+      "afterCompact": false
+    },
+    {
+      "index": 32,
+      "time": "20:08",
+      "ratio": 0.528395,
+      "inputTokens": 105679,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.72,
+      "originalCredits": 0.72,
+      "afterCompact": false
+    },
+    {
+      "index": 33,
+      "time": "20:08",
+      "ratio": 0.542115,
+      "inputTokens": 108423,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.696,
+      "originalCredits": 0.696,
+      "afterCompact": false
+    },
+    {
+      "index": 34,
+      "time": "20:08",
+      "ratio": 0.54485,
+      "inputTokens": 108970,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.647,
+      "originalCredits": 0.647,
+      "afterCompact": false
+    },
+    {
+      "index": 35,
+      "time": "20:09",
+      "ratio": 0.54693,
+      "inputTokens": 109386,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.666,
+      "originalCredits": 0.666,
+      "afterCompact": false
+    },
+    {
+      "index": 36,
+      "time": "20:09",
+      "ratio": 0.56312,
+      "inputTokens": 112624,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.744,
+      "originalCredits": 0.744,
+      "afterCompact": false
+    },
+    {
+      "index": 37,
+      "time": "20:09",
+      "ratio": 0.590625,
+      "inputTokens": 118125,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.834,
+      "originalCredits": 0.834,
+      "afterCompact": false
+    },
+    {
+      "index": 38,
+      "time": "20:10",
+      "ratio": 0.61124,
+      "inputTokens": 122248,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.797,
+      "originalCredits": 0.797,
+      "afterCompact": false
+    },
+    {
+      "index": 39,
+      "time": "20:10",
+      "ratio": 0.61656,
+      "inputTokens": 123312,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.747,
+      "originalCredits": 0.747,
+      "afterCompact": false
+    },
+    {
+      "index": 40,
+      "time": "20:10",
+      "ratio": 0.618325,
+      "inputTokens": 123665,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.722,
+      "originalCredits": 0.722,
+      "afterCompact": false
+    },
+    {
+      "index": 41,
+      "time": "20:10",
+      "ratio": 0.63379,
+      "inputTokens": 126758,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.816,
+      "originalCredits": 0.816,
+      "afterCompact": false
+    },
+    {
+      "index": 42,
+      "time": "20:10",
+      "ratio": 0.670225,
+      "inputTokens": 134045,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.943,
+      "originalCredits": 0.943,
+      "afterCompact": false
+    },
+    {
+      "index": 43,
+      "time": "20:11",
+      "ratio": 0.68849,
+      "inputTokens": 137698,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.875,
+      "originalCredits": 0.875,
+      "afterCompact": false
+    },
+    {
+      "index": 44,
+      "time": "20:11",
+      "ratio": 0.69129,
+      "inputTokens": 138258,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.862,
+      "originalCredits": 0.862,
+      "afterCompact": false
+    },
+    {
+      "index": 45,
+      "time": "20:11",
+      "ratio": 0.696905,
+      "inputTokens": 139381,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.884,
+      "originalCredits": 0.884,
+      "afterCompact": false
+    },
+    {
+      "index": 46,
+      "time": "20:11",
+      "ratio": 0.71072,
+      "inputTokens": 142144,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.877,
+      "originalCredits": 0.877,
+      "afterCompact": false
+    },
+    {
+      "index": 47,
+      "time": "20:12",
+      "ratio": 0.712455,
+      "inputTokens": 142491,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.837,
+      "originalCredits": 0.837,
+      "afterCompact": false
+    },
+    {
+      "index": 48,
+      "time": "20:12",
+      "ratio": 0.71354,
+      "inputTokens": 142708,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.837,
+      "originalCredits": 0.837,
+      "afterCompact": false
+    },
+    {
+      "index": 49,
+      "time": "20:12",
+      "ratio": 0.714835,
+      "inputTokens": 142967,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.849,
+      "originalCredits": 0.849,
+      "afterCompact": false
+    },
+    {
+      "index": 50,
+      "time": "20:12",
+      "ratio": 0.71753,
+      "inputTokens": 143506,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.862,
+      "originalCredits": 0.862,
+      "afterCompact": false
+    },
+    {
+      "index": 51,
+      "time": "20:12",
+      "ratio": 0.724595,
+      "inputTokens": 144919,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.866,
+      "originalCredits": 0.866,
+      "afterCompact": false
+    },
+    {
+      "index": 52,
+      "time": "20:12",
+      "ratio": 0.7265,
+      "inputTokens": 145300,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.913,
+      "originalCredits": 0.913,
+      "afterCompact": false
+    },
+    {
+      "index": 53,
+      "time": "20:13",
+      "ratio": 0.73517,
+      "inputTokens": 147034,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.981,
+      "originalCredits": 0.981,
+      "afterCompact": false
+    },
+    {
+      "index": 54,
+      "time": "20:13",
+      "ratio": 0.745765,
+      "inputTokens": 149153,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.933,
+      "originalCredits": 0.933,
+      "afterCompact": false
+    },
+    {
+      "index": 55,
+      "time": "20:13",
+      "ratio": 0.76171,
+      "inputTokens": 152342,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.935,
+      "originalCredits": 0.935,
+      "afterCompact": false
+    },
+    {
+      "index": 56,
+      "time": "20:14",
+      "ratio": 0.763355,
+      "inputTokens": 152671,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.914,
+      "originalCredits": 0.914,
+      "afterCompact": false
+    },
+    {
+      "index": 57,
+      "time": "20:14",
+      "ratio": 0.76835,
+      "inputTokens": 153670,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.923,
+      "originalCredits": 0.923,
+      "afterCompact": false
+    },
+    {
+      "index": 58,
+      "time": "20:14",
+      "ratio": 0.77424,
+      "inputTokens": 154848,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.943,
+      "originalCredits": 0.943,
+      "afterCompact": false
+    },
+    {
+      "index": 59,
+      "time": "20:14",
+      "ratio": 0.77976,
+      "inputTokens": 155952,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.945,
+      "originalCredits": 0.945,
+      "afterCompact": false
+    },
+    {
+      "index": 60,
+      "time": "20:15",
+      "ratio": 0.78329,
+      "inputTokens": 156658,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.973,
+      "originalCredits": 0.973,
+      "afterCompact": false
+    },
+    {
+      "index": 61,
+      "time": "20:15",
+      "ratio": 0.78776,
+      "inputTokens": 157552,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.931,
+      "originalCredits": 0.931,
+      "afterCompact": false
+    },
+    {
+      "index": 62,
+      "time": "20:15",
+      "ratio": 0.78911,
+      "inputTokens": 157822,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 1.07,
+      "originalCredits": 1.07,
+      "afterCompact": false
+    },
+    {
+      "index": 63,
+      "time": "20:16",
+      "ratio": 0.80258,
+      "inputTokens": 160516,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 1.027,
+      "originalCredits": 1.027,
+      "afterCompact": false
+    },
+    {
+      "index": 64,
+      "time": "20:16",
+      "ratio": 0.82505,
+      "inputTokens": 165010,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 1.078,
+      "originalCredits": 1.078,
+      "afterCompact": false
+    },
+    {
+      "index": 65,
+      "time": "20:17",
+      "ratio": 0.82987,
+      "inputTokens": 165974,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 1.07,
+      "originalCredits": 1.07,
+      "afterCompact": false
+    },
+    {
+      "index": 66,
+      "time": "20:20",
+      "ratio": 0.20937,
+      "inputTokens": 41874,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 1.154,
+      "originalCredits": 1.154,
+      "afterCompact": true
+    },
+    {
+      "index": 67,
+      "time": "20:20",
+      "ratio": 0.23443,
+      "inputTokens": 46886,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.36,
+      "originalCredits": 0.36,
+      "afterCompact": false
+    },
+    {
+      "index": 68,
+      "time": "20:20",
+      "ratio": 0.23735,
+      "inputTokens": 47470,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.293,
+      "originalCredits": 0.293,
+      "afterCompact": false
+    },
+    {
+      "index": 69,
+      "time": "20:21",
+      "ratio": 0.242475,
+      "inputTokens": 48495,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.316,
+      "originalCredits": 0.316,
+      "afterCompact": false
+    },
+    {
+      "index": 70,
+      "time": "20:21",
+      "ratio": 0.247725,
+      "inputTokens": 49545,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.33,
+      "originalCredits": 0.33,
+      "afterCompact": false
+    },
+    {
+      "index": 71,
+      "time": "20:21",
+      "ratio": 0.25667,
+      "inputTokens": 51334,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.403,
+      "originalCredits": 0.403,
+      "afterCompact": false
+    },
+    {
+      "index": 72,
+      "time": "20:21",
+      "ratio": 0.267545,
+      "inputTokens": 53509,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.371,
+      "originalCredits": 0.371,
+      "afterCompact": false
+    },
+    {
+      "index": 73,
+      "time": "20:21",
+      "ratio": 0.271275,
+      "inputTokens": 54255,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.343,
+      "originalCredits": 0.343,
+      "afterCompact": false
+    },
+    {
+      "index": 74,
+      "time": "20:22",
+      "ratio": 0.274445,
+      "inputTokens": 54889,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.346,
+      "originalCredits": 0.346,
+      "afterCompact": false
+    },
+    {
+      "index": 75,
+      "time": "20:22",
+      "ratio": 0.284235,
+      "inputTokens": 56847,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.423,
+      "originalCredits": 0.423,
+      "afterCompact": false
+    },
+    {
+      "index": 76,
+      "time": "20:23",
+      "ratio": 0.291355,
+      "inputTokens": 58271,
+      "outputTokens": null,
+      "usageSource": "transcript-ratio",
+      "credits": 0.563,
+      "originalCredits": 0.563,
+      "afterCompact": false
+    }
+  ],
+  "identity": {
+    "sumAttributed": 7780114,
+    "billedInputTokens": 7780114,
+    "absDiff": 0,
+    "ok": true
+  },
+  "pluginVersion": "2.7.4",
+  "selfCmd": "\"C:\\Users\\86181\\.qoder-cn\\plugins\\cache\\qoder-marketplace\\qoder-credits-inspector\\2.7.4\\bin\\credits-inspector.cmd\" cli",
+  "linkHealth": {
+    "matched": 0,
+    "requests": 76,
+    "coverage": 0,
+    "usageSource": "transcript-ratio",
+    "breakdown": {
+      "proxy": 0,
+      "transcriptTokens": 0,
+      "transcriptRatio": 76
+    },
+    "logRecords": 0,
+    "lastRecordAt": null,
+    "recentRequests": 0,
+    "proxyErrors": null,
+    "clientAbort": null,
+    "clientAbortMaxMs": null,
+    "upstreamRejected": null,
+    "aborted": null,
+    "truncated": null,
+    "noUsage": null,
+    "slowestMs": null,
+    "supersededFailure": null
+  },
+  "subagents": {
+    "scanned": false,
+    "dir": null,
+    "probedPaths": [
+      "C:\\Users\\86181\\.qoder-cn\\projects\\D--xm-wz-rag-agent-platform\\852684c9-a7a3-4615-aa2e-d7ee75d47578\\subagents",
+      "C:\\Users\\86181\\.qoder-cn\\projects\\852684c9-a7a3-4615-aa2e-d7ee75d47578\\subagents"
+    ],
+    "reason": "no-dir",
+    "count": 0,
+    "items": [],
+    "totals": {
+      "roundTrips": 0,
+      "billedInputTokens": 0,
+      "credits": 0,
+      "originalCredits": 0
+    },
+    "combined": {
+      "roundTrips": 76,
+      "billedInputTokens": 7780114,
+      "credits": 52.213,
+      "originalCredits": 52.213
+    }
+  },
+  "manual": null,
+  "artifacts": {
+    "report": "report.json",
+    "canvas": "图五是在qoder国际版当中给Claude安装了__852684c9.canvas.tsx"
+  }
+}
