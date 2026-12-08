@@ -1,7 +1,7 @@
 services:
   # 国内直连线路：Next.js 静态导出（*.onrender.com 家族经实测国内直连可达）
   - type: web
-    name: rag-agent-frontend
+    name: nexusrag-app
     runtime: static
     rootDir: frontend
     buildCommand: npm ci && STATIC_EXPORT=true npm run build
@@ -28,7 +28,7 @@ services:
     autoDeploy: true
     envVars:
       - key: APP_CORS_ALLOWED_ORIGINS
-        value: "http://localhost:3000,http://127.0.0.1:3000,https://rag-agent-platform-ten.vercel.app,https://rag-agent-frontend-s1h4.onrender.com,https://*.edgeone.app"
+        value: "http://localhost:3000,http://127.0.0.1:3000,https://rag-agent-platform-ten.vercel.app,https://nexusrag-app.onrender.com,https://rag-agent-frontend-s1h4.onrender.com,https://*.edgeone.app"
       - key: DB_URL
         sync: false
       - key: DB_USERNAME
