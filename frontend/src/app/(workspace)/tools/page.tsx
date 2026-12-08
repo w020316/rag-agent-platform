@@ -46,6 +46,15 @@ export default function McpToolsPage() {
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [testingName, setTestingName] = useState<string | null>(null);
+  /** 试运行结果面板（中等 #11）：完整响应、耗时与状态可查看/复制，不再只靠转瞬即逝的 toast */
+  const [testResult, setTestResult] = useState<{
+    name: string;
+    ok: boolean;
+    result: string;
+    elapsedMs: number;
+    at: string;
+  } | null>(null);
+  const [copiedTest, setCopiedTest] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
 
   async function loadTools() {
@@ -120,19 +129,29 @@ export default function McpToolsPage() {
     }
   }
 
-  /** M-11：试运行 / 健康检查 */
+  /** M-11：试运行 / 健康检查（结果面板展示完整响应与耗时） */
   async function handleTest(tool: McpTool) {
     setTestingName(tool.name);
     setError(null);
+    const startedAt = Date.now();
     try {
       const res = await api.testMcpTool(tool.name, {});
-      if (res.ok) {
-        showToast(`工具「${tool.name}」试运行成功：${res.result.slice(0, 120)}`, "success");
-      } else {
-        showToast(`工具「${tool.name}」试运行失败：${res.result}`, "error");
-      }
+      setTestResult({
+        name: tool.name,
+        ok: res.ok,
+        result: res.result,
+        elapsedMs: Date.now() - startedAt,
+        at: new Date().toLocaleTimeString(),
+      });
+      showToast(`工具「${tool.name}」试运行${res.ok ? "成功" : "失败"}，结果已展示在面板中`, res.ok ? "success" : "error");
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "试运行请求失败");
+      setTestResult({
+        name: tool.name,
+        ok: false,
+        result: err instanceof Error ? err.message : "试运行请求失败",
+        elapsedMs: Date.now() - startedAt,
+        at: new Date().toLocaleTimeString(),
+      });
     } finally {
       setTestingName(null);
     }
@@ -217,6 +236,8 @@ export default function McpToolsPage() {
             )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <input
+                id="mcp-name"
+                name="mcpName"
                 value={name}
                 onChange={(e) => {
                   setName(e.target.value);
@@ -239,6 +260,8 @@ export default function McpToolsPage() {
               </select>
             </div>
             <input
+              id="mcp-endpoint-url"
+              name="mcpEndpointUrl"
               value={endpointUrl}
               onChange={(e) => {
                 setEndpointUrl(e.target.value);
@@ -248,6 +271,8 @@ export default function McpToolsPage() {
               className="w-full px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
             />
             <input
+              id="mcp-description"
+              name="mcpDescription"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="工具描述（帮助 Agent 理解何时调用）"
@@ -400,6 +425,67 @@ export default function McpToolsPage() {
         onConfirm={handleConfirmDelete}
         onCancel={() => setDeleteTarget(null)}
       />
+
+      {/* M-11：试运行结果面板（中等 #11：状态/耗时/完整响应体可查看） */}
+      {testResult && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]">
+          <div className={`w-full max-w-lg rounded-2xl border shadow-2xl p-5 space-y-3 ${cardBg}`}>
+            <div className="flex items-center justify-between border-b border-inherit pb-3">
+              <h3 className="text-sm font-semibold">
+                试运行结果：{testResult.name}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setTestResult(null)}
+                className="text-xs opacity-70 hover:opacity-100"
+                aria-label="关闭试运行结果"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="flex items-center gap-2 flex-wrap text-xs">
+              <span
+                className={`px-2 py-0.5 rounded-md text-[10px] font-semibold ${
+                  testResult.ok
+                    ? "bg-[#059669]/15 text-[#059669]"
+                    : "bg-[#DC2626]/15 text-[#DC2626]"
+                }`}
+              >
+                {testResult.ok ? "成功 SUCCESS" : "失败 FAILED"}
+              </span>
+              <span className={`tabular-nums ${subtleText}`}>耗时 {testResult.elapsedMs} ms</span>
+              <span className={`tabular-nums ${subtleText}`}>· {testResult.at}</span>
+            </div>
+            <pre className="text-[11px] font-mono whitespace-pre-wrap break-all max-h-72 overflow-y-auto p-3 rounded-xl border border-inherit bg-slate-500/5">
+              {testResult.result}
+            </pre>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(testResult.result);
+                    setCopiedTest(true);
+                    setTimeout(() => setCopiedTest(false), 1500);
+                  } catch {
+                    showToast("复制失败，请手动选择文本复制", "error");
+                  }
+                }}
+                className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-500/10"
+              >
+                {copiedTest ? "已复制" : "复制完整响应"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setTestResult(null)}
+                className="px-3 py-1.5 text-xs font-medium rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white"
+              >
+                关闭
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

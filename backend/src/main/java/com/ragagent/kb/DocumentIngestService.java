@@ -28,6 +28,18 @@ public class DocumentIngestService {
     private static final int CHUNK_OVERLAP = 80;
     private static final int EMBED_BATCH_SIZE = 16;
 
+    /** 用户主动取消的文档 ID（严重 #9 配套：长任务可取消） */
+    private static final java.util.Set<Long> CANCELLED_DOCS = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** 标记取消：向量化循环在每个批次开始时检查，命中后停止并将文档标记为「已取消」 */
+    public void cancelIngest(Long docId) {
+        CANCELLED_DOCS.add(docId);
+    }
+
+    private static boolean isCancelled(Long docId) {
+        return CANCELLED_DOCS.remove(docId);
+    }
+
     @Async
     public void ingestAsync(Long docId, Long kbId, Long tenantId, byte[] fileBytes, String fileName) {
         ingestAsync(docId, kbId, tenantId, fileBytes, fileName, CHUNK_SIZE, CHUNK_OVERLAP);
@@ -91,6 +103,14 @@ public class DocumentIngestService {
     private String friendlyIngestError(Exception e) {
         String raw = e.getMessage() != null && !e.getMessage().isBlank() ? e.getMessage() : "";
         String lower = raw.toLowerCase(Locale.ROOT);
+        if (e instanceof com.ragagent.common.BizException biz) {
+            return biz.getMessage();
+        }
+        // 上游模型限流/超时/鉴权错误优先走统一友好化映射（与聊天口径一致）
+        if (lower.contains("rpm") || lower.contains("rate limit") || lower.contains("timeout")
+                || lower.contains("timed out") || lower.contains("openai") || lower.contains("http")) {
+            return "向量化失败：" + com.ragagent.common.ModelErrorMessages.friendly(raw);
+        }
         if (lower.contains("invalid byte sequence") || lower.contains("0x00")) {
             return "文档包含无法存储的特殊字符（如 NUL 空字节），系统已自动清洗但仍写入失败，请检查文件内容后重试";
         }
@@ -100,9 +120,6 @@ public class DocumentIngestService {
         if (e instanceof IllegalArgumentException) {
             return raw.length() > 200 ? raw.substring(0, 200) : raw;
         }
-        if (e instanceof com.ragagent.common.BizException biz) {
-            return biz.getMessage();
-        }
         return "文档处理失败，请稍后重试或删除后重新上传（详细原因见服务端日志）";
     }
 
@@ -111,12 +128,19 @@ public class DocumentIngestService {
     }
 
     private void processText(Long docId, Long kbId, Long tenantId, String text, int chunkSize, int chunkOverlap) throws InterruptedException {
+        if (isCancelled(docId)) {
+            throw new com.ragagent.common.BizException(409, "处理已取消");
+        }
         updateStatus(docId, "CHUNKING", null, null);
         List<String> chunks = splitText(text, chunkSize, chunkOverlap);
 
         updateStatus(docId, "EMBEDDING", null, null);
         int chunkIndex = 0;
         for (int start = 0; start < chunks.size(); start += EMBED_BATCH_SIZE) {
+            if (isCancelled(docId)) {
+                // 已写入的分块保留（可检索），状态标记为已取消以便用户重试或删除
+                throw new com.ragagent.common.BizException(409, "处理已取消（已完成 " + chunkIndex + "/" + chunks.size() + " 个分片）");
+            }
             List<String> batch = chunks.subList(start, Math.min(start + EMBED_BATCH_SIZE, chunks.size()));
             List<TextSegment> segments = batch.stream().map(TextSegment::from).toList();
             List<Embedding> embeddings = embedWithRetry(segments);
@@ -128,6 +152,8 @@ public class DocumentIngestService {
                         docId, kbId, tenantId, chunkIndex++, batch.get(i), vectorLiteral
                 );
             }
+            // 增量回写已完成的分片数（严重 #9：大文档「0 个分片」误导用户以为卡死）
+            updateStatus(docId, "EMBEDDING", chunkIndex, null);
             if (start + EMBED_BATCH_SIZE < chunks.size()) {
                 Thread.sleep(500);
             }

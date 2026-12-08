@@ -14,7 +14,9 @@ export default function LoginPage() {
 
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
   const [authForm, setAuthForm] = useState({ username: "", password: "", confirmPassword: "" });
-  const [authError, setAuthError] = useState("");
+  const [authError, setAuthErrorState] = useState("");
+  /** 校验类错误点「重试」无意义，仅服务端错误显示重试按钮（中等 #8） */
+  const [authErrorIsServer, setAuthErrorIsServer] = useState(false);
   const [touched, setTouched] = useState({ username: false, password: false, confirmPassword: false });
   const [submitting, setSubmitting] = useState(false);
   const [coldStartHint, setColdStartHint] = useState(false);
@@ -57,23 +59,28 @@ export default function LoginPage() {
   async function handleAuth(e: React.FormEvent) {
     e.preventDefault();
     setTouched({ username: true, password: true, confirmPassword: true });
-    if (authForm.username.trim().length < 2 || authForm.password.length < 4) {
-      setAuthError("请输入至少 2 位用户名和 4 位密码");
+    // 注册模式直接走 6 位强度校验，避免先弹出「至少 4 位」的矛盾提示（中等 #8）
+    if (authMode === "login" && (authForm.username.trim().length < 2 || authForm.password.length < 4)) {
+      setAuthError("请输入至少 2 位用户名和 4 位密码", false);
+      return;
+    }
+    if (authMode === "register" && authForm.username.trim().length < 2) {
+      setAuthError("请输入至少 2 位用户名", false);
       return;
     }
     if (authMode === "register") {
       const strengthErr = passwordStrengthError(authForm.password);
       if (strengthErr) {
-        setAuthError(strengthErr);
+        setAuthError(strengthErr, false);
         return;
       }
       if (authForm.confirmPassword !== authForm.password) {
-        setAuthError("两次输入的密码不一致");
+        setAuthError("两次输入的密码不一致", false);
         return;
       }
     }
 
-    setAuthError("");
+    setAuthError("", false);
     setSubmitting(true);
     setColdStartHint(false);
     const coldTimer = setTimeout(() => setColdStartHint(true), 3000);
@@ -86,7 +93,7 @@ export default function LoginPage() {
       setUsername(res.username);
       router.replace("/chat");
     } catch (err: unknown) {
-      setAuthError(err instanceof Error ? err.message : "认证失败，请稍后重试");
+      setAuthError(err instanceof Error ? err.message : "认证失败，请稍后重试", true);
     } finally {
       clearTimeout(coldTimer);
       setColdStartHint(false);
@@ -94,10 +101,17 @@ export default function LoginPage() {
     }
   }
 
+  /** 统一设置错误文案；isServerError 决定是否显示「重试」按钮 */
+  function setAuthError(message: string, isServerError: boolean) {
+    setAuthErrorState(message);
+    setAuthErrorIsServer(isServerError);
+  }
+
   /** B-7：切换登录/注册时统一清空全部字段，行为一致可预期 */
   function switchMode(mode: "login" | "register") {
     setAuthMode(mode);
-    setAuthError("");
+    setAuthErrorState("");
+    setAuthErrorIsServer(false);
     setAuthForm({ username: "", password: "", confirmPassword: "" });
     setTouched({ username: false, password: false, confirmPassword: false });
   }
@@ -203,7 +217,7 @@ export default function LoginPage() {
               onBlur={() => setTouched((t) => ({ ...t, username: true }))}
               onChange={(e) => {
                 setAuthForm({ ...authForm, username: e.target.value });
-                if (authError) setAuthError("");
+                if (authError) setAuthError("", false);
               }}
               placeholder="输入用户名（至少 2 个字符）"
               className={`w-full h-12 px-4 text-sm rounded-xl bg-[#090D16]/80 border transition-colors focus:outline-none ${
@@ -231,7 +245,7 @@ export default function LoginPage() {
               onBlur={() => setTouched((t) => ({ ...t, password: true }))}
               onChange={(e) => {
                 setAuthForm({ ...authForm, password: e.target.value });
-                if (authError) setAuthError("");
+                if (authError) setAuthError("", false);
               }}
               placeholder={authMode === "login" ? "输入密码" : "输入密码（至少 6 位，含字母和数字）"}
               className={`w-full h-12 px-4 text-sm rounded-xl bg-[#090D16]/80 border transition-colors focus:outline-none ${
@@ -276,7 +290,7 @@ export default function LoginPage() {
                 onBlur={() => setTouched((t) => ({ ...t, confirmPassword: true }))}
                 onChange={(e) => {
                   setAuthForm({ ...authForm, confirmPassword: e.target.value });
-                  if (authError) setAuthError("");
+                  if (authError) setAuthError("", false);
                 }}
                 placeholder="再次输入密码"
                 className={`w-full h-12 px-4 text-sm rounded-xl bg-[#090D16]/80 border transition-colors focus:outline-none ${
@@ -306,13 +320,15 @@ export default function LoginPage() {
                 <AlertCircle className="w-4 h-4 shrink-0" />
                 <span>{authError}</span>
               </div>
-              <button
-                type="submit"
-                disabled={submitting}
-                className="px-2.5 py-1 rounded-lg bg-red-500/20 hover:bg-red-500/30 text-red-300 font-medium shrink-0 transition-colors"
-              >
-                重试
-              </button>
+              {authErrorIsServer && (
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="px-2.5 py-1 rounded-lg bg-red-500/20 hover:bg-red-500/30 text-red-300 font-medium shrink-0 transition-colors"
+                >
+                  重试
+                </button>
+              )}
             </div>
           )}
 

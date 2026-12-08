@@ -457,6 +457,10 @@ export default function DebugPage() {
           {traces.length === 0 && !tracesLoading ? (
             <p className={`text-xs py-4 text-center ${subtleText}`}>暂无 RAG Trace 记录</p>
           ) : (
+            <>
+            <p className={`text-[11px] lg:hidden ${subtleText}`}>
+              提示：表格可左右滑动查看「耗时 / Token / 命中分块 / 时间」等更多列（中等 #12）
+            </p>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead>
@@ -498,6 +502,7 @@ export default function DebugPage() {
                 </tbody>
               </table>
             </div>
+            </>
           )}
         </section>
         {/* M-10：评估历史记录 */}

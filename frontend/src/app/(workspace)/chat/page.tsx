@@ -17,7 +17,7 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import { api, Citation, streamChat, ToolCallEvent } from "../../../lib/api";
+import { api, Citation, friendlyModelMessage, streamChat, ToolCallEvent } from "../../../lib/api";
 import { MarkdownView } from "../../../components/MarkdownView";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
 
@@ -30,6 +30,8 @@ interface ChatMessage {
   stopped?: boolean;
   error?: string;
   kbUsed?: boolean;
+  /** ISO 时间戳：JSON 导出审计用（缺失内容 #17） */
+  createdAt?: string;
 }
 
 /** 工具调用卡片（B-9）：默认折叠，点击标题展开入参/返回详情 */
@@ -100,7 +102,7 @@ export default function ChatPage() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [kbDocCount, setKbDocCount] = useState<number | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const composerInputRef = useRef<HTMLInputElement>(null);
+  const composerInputRef = useRef<HTMLTextAreaElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   // 新建会话时跳过一次 history 拉取，避免空数组覆盖乐观插入的消息
   const skipHistoryLoadRef = useRef(false);
@@ -129,6 +131,7 @@ export default function ChatPage() {
               content: m.content,
               citations: m.citations,
               toolCalls: m.toolCalls,
+              createdAt: m.createdAt,
             }))
           );
         }
@@ -175,8 +178,8 @@ export default function ChatPage() {
     await submitQuestion(input.trim());
   }
 
-  /** A-5：显式处理 Enter 键发送，不依赖浏览器隐式表单提交 */
-  function handleComposerKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+  /** A-5：显式处理 Enter 键发送；textarea 支持真正的 Shift+Enter 换行（中等 #6） */
+  function handleComposerKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       if (input.trim() && !streaming) {
@@ -185,7 +188,17 @@ export default function ChatPage() {
     }
   }
 
-  async function submitQuestion(questionText: string, opts?: { truncateFrom?: number }) {
+  /** textarea 自动增高：随内容行数伸缩，上限约 6 行 */
+  function autoResizeComposer(el: HTMLTextAreaElement | null) {
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = Math.min(el.scrollHeight, 144) + "px";
+  }
+
+  async function submitQuestion(
+    questionText: string,
+    opts?: { truncateFrom?: number; isRetry?: boolean }
+  ) {
     if (!questionText || streaming) return;
     let convId = activeConversationId;
 
@@ -205,6 +218,7 @@ export default function ChatPage() {
       id: Date.now().toString(),
       role: "user",
       content: questionText,
+      createdAt: new Date().toISOString(),
     };
     const assistantId = (Date.now() + 1).toString();
     const assistantMsg: ChatMessage = {
@@ -213,6 +227,7 @@ export default function ChatPage() {
       content: "",
       citations: [],
       kbUsed: selectedKbId != null,
+      createdAt: new Date().toISOString(),
     };
 
     // B-10：重新生成时截断旧回答（truncateFrom），替换而非追加
@@ -266,14 +281,15 @@ export default function ChatPage() {
           onError: (err) => {
             clearTimeout(coldTimer);
             setColdStartHint(false);
+            const friendlyErr = friendlyModelMessage(err);
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantId
                   ? {
                       ...m,
-                      error: err,
+                      error: friendlyErr,
                       content: m.content
-                        ? `${m.content}\n\n[请求中断：${err}]`
+                        ? `${m.content}\n\n[请求中断：${friendlyErr}]`
                         : m.content,
                     }
                   : m
@@ -285,7 +301,9 @@ export default function ChatPage() {
         controller.signal,
         convId,
         topK,
-        carryHistory
+        carryHistory,
+        // 重试/重新生成时不再重复落库用户消息（严重 #4）
+        opts?.isRetry ? false : undefined
       );
     } catch {
       clearTimeout(coldTimer);
@@ -323,7 +341,20 @@ export default function ChatPage() {
     let content = "";
     let mime = "text/plain;charset=utf-8";
     if (format === "json") {
-      content = JSON.stringify({ conversationId: activeConversationId, kbName: currentKbName, messages }, null, 2);
+      // 带时间戳与角色元信息，便于审计（缺失内容：导出 JSON 缺 timestamp）
+      const exportMessages = messages.map((m) => ({
+        id: m.id,
+        role: m.role,
+        content: m.content,
+        timestamp: m.createdAt ?? null,
+        citations: m.citations ?? [],
+        toolCalls: m.toolCalls ?? [],
+      }));
+      content = JSON.stringify(
+        { conversationId: activeConversationId, kbName: currentKbName, exportedAt: new Date().toISOString(), messages: exportMessages },
+        null,
+        2
+      );
       mime = "application/json;charset=utf-8";
     } else {
       content = `# ${currentKbName}\n\n` + messages.map((m) => {
@@ -356,12 +387,12 @@ export default function ChatPage() {
     }
   }
 
-  /** B-10：重新生成 = 截断该条回答后重新提交，替换而非追加 */
+  /** B-10：重新生成 = 截断该条回答后重新提交，替换而非追加；isRetry 防止重复落库 */
   function handleRegenerate(assistantIdx: number) {
     if (streaming) return;
     for (let i = assistantIdx - 1; i >= 0; i--) {
       if (messages[i].role === "user") {
-        void submitQuestion(messages[i].content, { truncateFrom: assistantIdx });
+        void submitQuestion(messages[i].content, { truncateFrom: assistantIdx, isRetry: true });
         break;
       }
     }
@@ -559,8 +590,13 @@ export default function ChatPage() {
                         msg.content &&
                         (!msg.toolCalls || msg.toolCalls.length === 0) &&
                         (!msg.citations || msg.citations.length === 0) && (
-                          <div className={`mt-2 text-[11px] ${subtleText}`}>
-                            本次回答未引用知识库内容，仅供参考
+                          <div className={`mt-2 text-[11px] ${subtleText} space-y-1`}>
+                            <div>本次回答未引用知识库内容，仅供参考。可能的原因与建议：</div>
+                            <ul className="list-disc list-inside opacity-90">
+                              <li>文档仍在索引中（「知识库管理」页确认状态为「已就绪」）</li>
+                              <li>问题与文档内容相关性不足——尝试换用文档中的关键词提问</li>
+                              <li>可在「检索调试」页用相同问题验证命中情况与相关性得分</li>
+                            </ul>
                           </div>
                         )}
                     </div>
@@ -713,13 +749,17 @@ export default function ChatPage() {
           }`}
         >
           <div className="flex items-center gap-2 min-w-0 flex-wrap">
-            <input
+            <textarea
               ref={composerInputRef}
               value={input}
-              onChange={(e) => setInput(e.target.value)}
+              rows={1}
+              onChange={(e) => {
+                setInput(e.target.value);
+                autoResizeComposer(e.target);
+              }}
               onKeyDown={handleComposerKeyDown}
-              placeholder="输入你的问题，按 Enter 发送..."
-              className="flex-1 min-w-[140px] bg-transparent px-3 py-2 text-sm focus:outline-none"
+              placeholder="输入你的问题，按 Enter 发送，Shift+Enter 换行..."
+              className="flex-1 min-w-[140px] bg-transparent px-3 py-2 text-sm focus:outline-none resize-none max-h-36 leading-relaxed"
             />
             {coldStartHint && streaming && (
               <span className="text-xs text-[#D97706] px-2 shrink-0">唤醒中…</span>

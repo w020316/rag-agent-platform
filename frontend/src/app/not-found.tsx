@@ -12,12 +12,26 @@ export default function NotFound() {
         <p className="text-sm text-zinc-400">
           您访问的页面不存在或已被移除。
         </p>
-        <Link
-          href="/chat"
-          className="inline-flex items-center justify-center px-4 py-2 rounded-lg bg-zinc-100 text-zinc-950 text-sm font-medium hover:bg-zinc-200 transition-colors"
-        >
-          返回工作台
-        </Link>
+        <div className="flex items-center justify-center gap-3 flex-wrap">
+          <Link
+            href="/chat"
+            className="inline-flex items-center justify-center px-4 py-2 rounded-lg bg-zinc-100 text-zinc-950 text-sm font-medium hover:bg-zinc-200 transition-colors"
+          >
+            返回工作台
+          </Link>
+          <Link
+            href="/login"
+            className="inline-flex items-center justify-center px-4 py-2 rounded-lg border border-zinc-700 text-zinc-300 text-sm font-medium hover:border-zinc-500 hover:text-zinc-100 transition-colors"
+          >
+            去登录
+          </Link>
+          <Link
+            href="/help"
+            className="inline-flex items-center justify-center px-4 py-2 rounded-lg border border-zinc-700 text-zinc-300 text-sm font-medium hover:border-zinc-500 hover:text-zinc-100 transition-colors"
+          >
+            帮助文档
+          </Link>
+        </div>
       </div>
     </div>
   );

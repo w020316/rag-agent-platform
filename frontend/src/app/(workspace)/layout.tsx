@@ -10,8 +10,22 @@ import {
 } from "../../stores/useWorkspaceStore";
 import { api } from "../../lib/api";
 
-const CHANGELOG_VERSION = "v1.4.0";
+const CHANGELOG_VERSION = "v1.5.0";
 const CHANGELOG_ITEMS = [
+  {
+    version: "v1.5.0",
+    date: "2026-12-08",
+    notes: [
+      "修复：上游模型限流（RPM limit exceeded）不再以原始异常直出，统一转为友好提示并自动重试",
+      "修复：点击「重试/重新生成」不再向会话追加重复的用户消息",
+      "检索与聊天支持取消与进度：大文档向量化实时显示已完成分片数，可随时取消",
+      "输入框升级为多行文本框，Shift+Enter 真正支持换行",
+      "新增后端唤醒横幅：免费实例冷启动时全局提示，不再疑似「点击无响应」",
+      "帮助文档页开放免登录访问；登录页/404 页链接闭环修复",
+      "上传前前置校验文件类型（拖拽同样生效）；MCP 试运行结果支持完整查看",
+      "助手身份品牌化为 NexusRAG 助手，不再暴露上游模型信息",
+    ],
+  },
   {
     version: "v1.4.0",
     date: "2026-12-08",
@@ -66,6 +80,19 @@ export default function WorkspaceLayout({
   } = useWorkspaceStore();
   const [changelogOpen, setChangelogOpen] = useState(false);
   const [restoringSession, setRestoringSession] = useState(false);
+  // 全局「后端唤醒中」横幅（严重 #5）：请求超过 8 秒未返回时显示（api.ts 派发慢请求事件）
+  const [slowNetwork, setSlowNetwork] = useState(false);
+
+  useEffect(() => {
+    const onSlow = () => setSlowNetwork(true);
+    const onSlowDone = () => setSlowNetwork(false);
+    window.addEventListener("nexusrag:slow-network", onSlow);
+    window.addEventListener("nexusrag:slow-network-done", onSlowDone);
+    return () => {
+      window.removeEventListener("nexusrag:slow-network", onSlow);
+      window.removeEventListener("nexusrag:slow-network-done", onSlowDone);
+    };
+  }, []);
 
   // 主题初始化（B-6 / M-13）：localStorage 持久化 + system 跟随系统并监听变化
   useEffect(() => {
@@ -171,6 +198,15 @@ export default function WorkspaceLayout({
     <div className={`min-h-screen flex transition-colors duration-200 ${themeBg}`}>
       <Sidebar />
       <main className="flex-1 flex flex-col min-w-0">{children}</main>
+      {slowNetwork && (
+        <div
+          role="status"
+          className="fixed top-3 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 px-4 py-2 rounded-xl bg-amber-500/95 text-amber-950 text-xs font-medium shadow-lg"
+        >
+          <span className="inline-block w-3 h-3 rounded-full border-2 border-amber-950/40 border-t-amber-950 animate-spin" aria-hidden="true" />
+          <span>后端正在唤醒或响应缓慢（免费实例冷启动约 1 分钟），请稍候…</span>
+        </div>
+      )}
       {toast && (
         <div
           role="alert"

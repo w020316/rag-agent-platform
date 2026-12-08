@@ -1,14 +1,17 @@
 package com.ragagent.rag;
 
+import com.ragagent.common.BizException;
 import dev.langchain4j.data.embedding.Embedding;
 import dev.langchain4j.model.embedding.EmbeddingModel;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class HybridSearchService {
@@ -51,7 +54,7 @@ public class HybridSearchService {
     }
 
     public List<RetrievedChunk> search(Long kbId, Long tenantId, String query, int topK) {
-        Embedding queryEmbedding = embeddingModel.embed(query).content();
+        Embedding queryEmbedding = embedQueryWithRetry(query);
         String vectorLiteral = toPgVectorLiteral(queryEmbedding.vector());
         List<String> ftsTerms = extractSearchTerms(query);
 
@@ -142,8 +145,33 @@ public class HybridSearchService {
         return chunks;
     }
 
-    /** 拆分检索词元：英数按连续词元，中文按 CJK 双字 bigram（长度 ≤2 的中文段整段保留） */
-    static List<String> extractSearchTerms(String query) {
+    /**
+     * 查询嵌入带重试与友好错误（严重 #1 修复）：
+     * 上游 Embedding API（SiliconFlow 免费档）存在 RPM 限流，瞬时 429 会直接抛 OpenAiHttpException，
+     * 旧实现无重试且异常落入兜底处理器变成裸 500。这里做 3 次退避重试，最终失败抛 BizException(503)。
+     */
+    private Embedding embedQueryWithRetry(String query) {
+        RuntimeException lastError = null;
+        for (int attempt = 1; attempt <= 3; attempt++) {
+            try {
+                return embeddingModel.embed(query).content();
+            } catch (RuntimeException e) {
+                lastError = e;
+                log.warn("Query embedding attempt {}/3 failed: {}", attempt, e.getMessage());
+                if (attempt < 3) {
+                    try {
+                        Thread.sleep(2000L * attempt);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+            }
+        }
+        throw new BizException(503, com.ragagent.common.ModelErrorMessages.friendly(lastError));
+    }
+
+    /** 拆分检索词元：英数按连续词元，中文按 CJK 双字 bigram（长度 ≤2 的中文段整段保留） */    static List<String> extractSearchTerms(String query) {
         if (query == null || query.isBlank()) {
             return List.of();
         }

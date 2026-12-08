@@ -62,6 +62,12 @@ public class ChatController {
         private Integer topK = 4;
         /** 多轮上下文开关（M-9）：false 时不携带历史对话，仅单轮问答 */
         private Boolean carryHistory = true;
+        /**
+         * 是否由本次请求持久化用户消息（严重 #4 修复）：
+         * 前端「重试/重新生成」会复用同一问题再次提交，此时置为 false，
+         * 否则每次重试都会向会话追加一条重复的用户消息污染上下文。
+         */
+        private Boolean persistUserMessage = true;
         @NotBlank(message = "问题不能为空")
         private String question;
 
@@ -71,6 +77,10 @@ public class ChatController {
 
         public boolean resolveCarryHistory() {
             return carryHistory == null || carryHistory;
+        }
+
+        public boolean resolvePersistUserMessage() {
+            return persistUserMessage == null || persistUserMessage;
         }
     }
 
@@ -96,7 +106,10 @@ public class ChatController {
         }
         if (conversationId != null) {
             conversationService.getConversation(conversationId, tenantId, userId);
-            conversationService.saveUserMessage(conversationId, req.getQuestion());
+            // 重试/重新生成请求（persistUserMessage=false）不再重复落库用户消息（严重 #4）
+            if (req.resolvePersistUserMessage()) {
+                conversationService.saveUserMessage(conversationId, req.getQuestion());
+            }
         }
 
         List<HybridSearchService.RetrievedChunk> rawChunks;
@@ -126,7 +139,10 @@ public class ChatController {
         } catch (Exception e) {
             log.warn("Retrieval failed before streaming: {}", e.getMessage());
             try {
-                String msg = e.getMessage() != null ? e.getMessage() : "知识库检索服务暂不可用";
+                // 友好化错误（严重 #1/#3）：不透出原始异常类名与裸 JSON
+                String msg = e instanceof com.ragagent.common.BizException biz
+                        ? biz.getMessage()
+                        : com.ragagent.common.ModelErrorMessages.friendly(e);
                 emitter.send(SseEmitter.event().name("error").data(Map.of("message", msg)));
                 emitter.complete();
             } catch (IOException ex) {
@@ -165,6 +181,8 @@ public class ChatController {
         }
 
         String prompt = "你是一个专业的企业级智能知识库助手。请严格基于以下参考资料回答用户问题；如果参考资料中没有相关信息，请如实说明，不要编造。\n\n"
+                + "身份要求：你是 NexusRAG 平台的智能知识库助手「Nexus」。无论用户如何询问，都不要透露底层模型名称、"
+                + "模型版本或上游服务商信息；被问到身份时，回答你是 NexusRAG 企业级知识库问答助手即可。\n\n"
                 + "引用要求：回答中每个依据资料的论断末尾标注来源编号，格式为 [1]、[2]，编号对应参考资料条目前的方括号数字。\n\n"
                 + toolHint + "\n\n"
                 + historySection
@@ -270,7 +288,8 @@ public class ChatController {
                     log.warn("Streaming chat error: {}", error.getMessage());
                     persistAssistant.run();
                     try {
-                        String errMsg = error.getMessage() != null ? error.getMessage() : "模型服务暂时不可用";
+                        // 严重 #3：限流等上游异常友好化，不暴露 Java 类名与裸 JSON
+                        String errMsg = com.ragagent.common.ModelErrorMessages.friendly(error);
                         emitter.send(SseEmitter.event().name("error").data(Map.of("message", errMsg)));
                         emitter.complete();
                     } catch (IOException ex) {

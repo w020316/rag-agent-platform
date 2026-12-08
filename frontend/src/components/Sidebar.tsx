@@ -256,8 +256,8 @@ export function Sidebar() {
               </button>
             )}
           </div>
-          {/* M-9：对话搜索 */}
-          {conversations.length > 3 && (
+          {/* M-9：对话搜索（只要有历史对话就显示，避免「更新日志宣称但找不到」的误解） */}
+          {conversations.length > 0 && (
             <div className="relative mb-1.5">
               <Search className={`w-3.5 h-3.5 absolute left-2 top-1/2 -translate-y-1/2 ${subtleText}`} />
               <input

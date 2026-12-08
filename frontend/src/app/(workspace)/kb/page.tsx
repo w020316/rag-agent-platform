@@ -117,11 +117,20 @@ export default function KnowledgeBasePage() {
     }
   }
 
+  /** 允许的文件扩展名白名单（与后端一致）；拖拽上传不受 accept 属性限制，需前置校验（中等 #10） */
+  const ALLOWED_EXTS = ["pdf", "docx", "txt", "md", "csv", "json"];
+
   async function uploadOneFile(file: File): Promise<boolean> {
     if (!selectedKbId) return false;
     // C-1：前端前置校验文件大小（后端同样限制 10MB）
     if (file.size > 10 * 1024 * 1024) {
       showToast(`「${file.name}」超过 10MB 上限，已跳过`, "error");
+      return false;
+    }
+    // C-1 补充：前置校验扩展名，未上传即拦截（.exe 等超限格式不再浪费上传时间与流量）
+    const ext = file.name.includes(".") ? file.name.split(".").pop()!.toLowerCase() : "";
+    if (!ALLOWED_EXTS.includes(ext)) {
+      showToast(`「${file.name}」是不支持的格式（.${ext || "未知"}），已跳过（支持 pdf/docx/txt/md/csv/json）`, "error");
       return false;
     }
     try {
@@ -262,6 +271,29 @@ export default function KnowledgeBasePage() {
     }
   }
 
+  /** 长任务取消（严重 #9 配套）：取消后端向量化任务 */
+  async function handleCancelDoc(doc: KbDocument) {
+    if (!selectedKbId) return;
+    try {
+      await api.cancelDocument(selectedKbId, doc.id);
+      setDocs(
+        docs.map((d) =>
+          d.id === doc.id ? { ...d, status: "FAILED", errorMessage: "处理已取消（用户手动取消）" } : d
+        )
+      );
+      showToast(`已取消「${doc.fileName}」的处理`, "info");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "取消失败");
+    }
+  }
+
+  const isProcessingStatus = (status: KbDocument["status"]) =>
+    status === "PENDING" ||
+    status === "PROCESSING" ||
+    (status as string) === "PARSING" ||
+    (status as string) === "CHUNKING" ||
+    (status as string) === "EMBEDDING";
+
   const headerBg = darkMode
     ? "bg-[#0F172A]/90 border-slate-800"
     : "bg-white/90 border-slate-200";
@@ -342,12 +374,16 @@ export default function KnowledgeBasePage() {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <input
                 required
+                id="kb-name"
+                name="kbName"
                 value={newKbName}
                 onChange={(e) => setNewKbName(e.target.value)}
                 placeholder="知识库名称"
                 className="px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
               />
               <input
+                id="kb-desc"
+                name="kbDesc"
                 value={newKbDesc}
                 onChange={(e) => setNewKbDesc(e.target.value)}
                 placeholder="描述（可选）"
@@ -591,7 +627,13 @@ export default function KnowledgeBasePage() {
                             <div className="truncate font-medium">{doc.fileName}</div>
                           )}
                           <div className={`text-[11px] tabular-nums ${subtleText}`}>
-                            {doc.fileType} · {doc.chunkCount} 个分片
+                            {doc.fileType} ·{" "}
+                            {isProcessingStatus(doc.status) && (doc.chunkCount ?? 0) > 0
+                              ? `已向量化 ${doc.chunkCount} 个分片`
+                              : `${doc.chunkCount ?? 0} 个分片`}
+                            {(status as string) === "EMBEDDING" && (
+                              <span className="ml-1 opacity-90">· 向量化中，大文件可能需要数分钟</span>
+                            )}
                             {doc.errorMessage ? ` · ${doc.errorMessage}` : ""}
                           </div>
                         </div>
@@ -633,6 +675,21 @@ export default function KnowledgeBasePage() {
                               title="分块预览"
                             >
                               <Eye className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {/* 长任务取消（严重 #9 配套） */}
+                          {isProcessingStatus(doc.status) && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleCancelDoc(doc);
+                              }}
+                              className="p-1.5 rounded-lg hover:bg-[#DC2626]/15 text-slate-400 hover:text-[#DC2626] transition-colors"
+                              aria-label={`取消处理 ${doc.fileName}`}
+                              title="取消处理"
+                            >
+                              <X className="w-3.5 h-3.5" />
                             </button>
                           )}
                           {/* M-6：失败重试 / 重建索引 */}
@@ -734,11 +791,16 @@ export default function KnowledgeBasePage() {
                 >
                   <div className="flex items-center justify-between font-medium text-[#2563EB] tabular-nums">
                     <span>第 {chunk.chunkIndex ?? idx + 1} 块</span>
-                    {chunk.tokenCount !== undefined && (
-                      <span className={subtleText}>{chunk.tokenCount} tokens</span>
-                    )}
+                    <span className={`text-[10px] font-normal ${subtleText}`}>
+                      {chunk.content.length} 字符
+                      {" · 约 "}
+                      {Math.ceil(chunk.content.length / 2)} tokens
+                    </span>
                   </div>
                   <p className="leading-relaxed whitespace-pre-wrap">{chunk.content}</p>
+                  {chunk.tokenCount !== undefined && (
+                    <div className={`text-[10px] ${subtleText}`}>服务端标记：{chunk.tokenCount} tokens</div>
+                  )}
                 </div>
               ))}
             </div>

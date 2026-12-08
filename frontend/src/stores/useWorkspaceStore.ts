@@ -126,6 +126,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
   },
   loadConversations: async () => {
+    // 登出后不再发起注定失败的请求（轻微 #19：登出残留 401/403 请求）
+    if (typeof window !== "undefined" && !get().username && !localStorage.getItem("nexusrag_user")) {
+      return;
+    }
     try {
       const list = await api.listConversations();
       set({ conversations: list });
@@ -137,6 +141,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   setKnowledgeBases: (knowledgeBases) => set({ knowledgeBases }),
   setSelectedKbId: (selectedKbId) => set({ selectedKbId }),
   loadKnowledgeBases: async () => {
+    // 登出后不再发起注定失败的请求（轻微 #19）
+    if (typeof window !== "undefined" && !get().username && !localStorage.getItem("nexusrag_user")) {
+      return;
+    }
     try {
       const list = await api.listKbs();
       const currentSelected = get().selectedKbId;

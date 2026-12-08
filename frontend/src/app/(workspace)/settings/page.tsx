@@ -209,6 +209,8 @@ export default function SettingsPage() {
                 <label className="text-xs space-y-1 block">
                   <span className={subtleText}>邮箱</span>
                   <input
+                    id="profile-email"
+                    name="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="用于接收通知（可选）"
@@ -235,6 +237,8 @@ export default function SettingsPage() {
               <h2 className="text-sm font-semibold">修改密码</h2>
               <div className="grid grid-cols-1 gap-3">
                 <input
+                  id="pwd-old"
+                  name="oldPassword"
                   type="password"
                   value={oldPassword}
                   onChange={(e) => setOldPassword(e.target.value)}
@@ -243,6 +247,8 @@ export default function SettingsPage() {
                   className={`w-full ${inputCls}`}
                 />
                 <input
+                  id="pwd-new"
+                  name="newPassword"
                   type="password"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
@@ -251,6 +257,8 @@ export default function SettingsPage() {
                   className={`w-full ${inputCls}`}
                 />
                 <input
+                  id="pwd-confirm"
+                  name="confirmPassword"
                   type="password"
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
@@ -303,6 +311,8 @@ export default function SettingsPage() {
               </p>
               <div className="flex gap-2">
                 <input
+                  id="apikey-name"
+                  name="apiKeyName"
                   value={newKeyName}
                   onChange={(e) => setNewKeyName(e.target.value)}
                   placeholder="密钥名称（如 数据同步机器人）"
@@ -327,7 +337,18 @@ export default function SettingsPage() {
             </section>
 
             <section className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
-              <h2 className="text-sm font-semibold">已创建的 Key ({keys.length})</h2>
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold">已创建的 Key ({keys.length})</h2>
+                <button
+                  type="button"
+                  onClick={loadKeys}
+                  disabled={keysLoading}
+                  className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] hover:bg-slate-500/10 transition-colors disabled:opacity-50"
+                  title="刷新使用状态（最近使用时间不会实时推送，需手动刷新）"
+                >
+                  {keysLoading ? "刷新中..." : "刷新状态"}
+                </button>
+              </div>
               {keysLoading ? (
                 <p className={`text-xs py-3 text-center ${subtleText}`}>加载中...</p>
               ) : keys.length === 0 ? (

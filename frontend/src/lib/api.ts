@@ -169,6 +169,41 @@ async function detectAuthMode(): Promise<AuthMode> {
   return "header";
 }
 
+/** 全局慢请求事件：请求超过 8s 未返回时通知 UI 显示「后端唤醒中」横幅（严重 #5） */
+let slowRequestCount = 0;
+function noteSlowStart() {
+  if (typeof window === "undefined") return null;
+  const timer = window.setTimeout(() => {
+    slowRequestCount++;
+    window.dispatchEvent(new CustomEvent("nexusrag:slow-network", { detail: slowRequestCount }));
+  }, 8000);
+  return () => {
+    window.clearTimeout(timer);
+    if (slowRequestCount > 0) {
+      slowRequestCount--;
+    }
+    window.dispatchEvent(new CustomEvent("nexusrag:slow-network-done", { detail: slowRequestCount }));
+  };
+}
+
+/** 将后端透出的模型错误兜底友好化（严重 #3：双保险，防旧格式类名/裸 JSON 直出） */
+export function friendlyModelMessage(msg: string): string {
+  if (!msg) return msg;
+  // 剥离 Java 类名前缀，如 "回答失败：dev.ai4j.openai4j.OpenAiHttpException: {...}"
+  let m = msg;
+  if (/[a-z]+\.[A-Za-z0-9.$]*(Exception|Error)/.test(m)) {
+    m = m.replace(/[a-z][a-z0-9_.]*\.[A-Za-z0-9.$]*(Exception|Error)\s*[:：]?\s*/g, "");
+  }
+  const lower = m.toLowerCase();
+  if (lower.includes("rpm limit") || lower.includes("rate limit") || lower.includes("too many requests") || lower.includes("429")) {
+    return "上游模型服务限流中（请求过于频繁），请稍等约 1 分钟后重试；大文档索引期间更容易触发";
+  }
+  if (lower.includes("timeout") || lower.includes("timed out")) {
+    return "模型服务响应超时，请稍后重试";
+  }
+  return m.trim();
+}
+
 async function request<T>(path: string, options: RequestInit = {}, opts: { withAuth?: boolean } = {}): Promise<T> {
   const withAuth = opts.withAuth !== false;
   const headers: Record<string, string> = {
@@ -184,22 +219,27 @@ async function request<T>(path: string, options: RequestInit = {}, opts: { withA
     headers["Content-Type"] = "application/json";
   }
 
-  const res = await fetchWithRetry(`${API_BASE}${path}`, { ...options, headers, credentials: "include" }, 1);
-  if (res.status === 401 && typeof window !== "undefined" && withAuth) {
-    clearLocalCredentials();
-    window.dispatchEvent(new Event("nexusrag:unauthorized"));
-  }
-  const text = await res.text();
-  let json: { code?: number; message?: string; data?: T };
+  const doneSlow = noteSlowStart();
   try {
-    json = JSON.parse(text);
-  } catch {
-    throw new Error(res.ok ? "响应格式异常" : `服务暂不可用 (${res.status})`);
+    const res = await fetchWithRetry(`${API_BASE}${path}`, { ...options, headers, credentials: "include" }, 1);
+    if (res.status === 401 && typeof window !== "undefined" && withAuth) {
+      clearLocalCredentials();
+      window.dispatchEvent(new Event("nexusrag:unauthorized"));
+    }
+    const text = await res.text();
+    let json: { code?: number; message?: string; data?: T };
+    try {
+      json = JSON.parse(text);
+    } catch {
+      throw new Error(res.ok ? "响应格式异常" : `服务暂不可用 (${res.status})`);
+    }
+    if (json.code !== 200) {
+      throw new Error(json.message || "请求失败");
+    }
+    return json.data as T;
+  } finally {
+    doneSlow?.();
   }
-  if (json.code !== 200) {
-    throw new Error(json.message || "请求失败");
-  }
-  return json.data as T;
 }
 
 function clearLocalCredentials() {
@@ -354,6 +394,12 @@ export const api = {
       method: "POST",
     }),
 
+  /** 取消处理中的文档（长任务可取消） */
+  cancelDocument: (kbId: number, docId: number) =>
+    request<KbDocument>(`/api/kb/${kbId}/documents/${docId}/cancel`, {
+      method: "POST",
+    }),
+
   /* ---------------- 对话 ---------------- */
   listConversations: () => request<Conversation[]>("/api/conversations"),
 
@@ -479,7 +525,9 @@ export async function streamChat(
   signal?: AbortSignal,
   conversationId?: number | null,
   topK?: number,
-  carryHistory?: boolean
+  carryHistory?: boolean,
+  /** 重试/重新生成时传 false：后端不再重复落库用户消息（严重 #4） */
+  persistUserMessage?: boolean
 ) {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -500,6 +548,7 @@ export async function streamChat(
       conversationId: conversationId ?? undefined,
       topK: topK ?? undefined,
       carryHistory: carryHistory ?? undefined,
+      persistUserMessage: persistUserMessage === false ? false : undefined,
     }),
     signal,
   });
@@ -543,7 +592,7 @@ export async function streamChat(
       callbacks.onToolCall?.(JSON.parse(dataStr));
     } else if (eventName === "error") {
       const parsed = JSON.parse(dataStr);
-      callbacks.onError(parsed.message || "服务暂时不可用，请稍后重试");
+      callbacks.onError(friendlyModelMessage(parsed.message || "服务暂时不可用，请稍后重试"));
       doneCalled = true;
     } else if (eventName === "token") {
       const parsed = JSON.parse(dataStr);

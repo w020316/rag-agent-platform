@@ -243,6 +243,30 @@ public class KnowledgeBaseController {
         return ApiResponse.ok(doc);
     }
 
+    /** 取消处理中的文档（长任务可取消，配套前端取消按钮） */
+    @PostMapping("/{kbId}/documents/{docId}/cancel")
+    public ApiResponse<KbDocument> cancelDocument(@PathVariable Long kbId,
+                                                  @PathVariable Long docId) {
+        Long tenantId = TenantContext.getTenantId();
+        KbDocument doc = docMapper.selectOne(new LambdaQueryWrapper<KbDocument>()
+                .eq(KbDocument::getId, docId)
+                .eq(KbDocument::getKbId, kbId)
+                .eq(KbDocument::getTenantId, tenantId));
+        if (doc == null) {
+            throw new BizException(404, "文档不存在或无权限");
+        }
+        ingestService.cancelIngest(docId);
+        // 立即置为已取消；向量化线程在下一批次检查到标记后停止并保持该状态
+        KbDocument update = new KbDocument();
+        update.setId(docId);
+        update.setStatus("FAILED");
+        update.setErrorMessage("处理已取消（用户手动取消）");
+        docMapper.updateById(update);
+        doc.setStatus("FAILED");
+        doc.setErrorMessage("处理已取消（用户手动取消）");
+        return ApiResponse.ok(doc);
+    }
+
     @Data
     public static class SearchDebugReq {
         @NotBlank(message = "查询内容不能为空")
