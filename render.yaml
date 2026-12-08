@@ -1,4 +1,22 @@
 services:
+  # 国内直连线路：Next.js 静态导出（*.onrender.com 家族经实测国内直连可达）
+  - type: web
+    name: rag-agent-frontend
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm ci && STATIC_EXPORT=true npm run build
+    staticPublishPath: ./out
+    pullRequestPreviewsEnabled: false
+    headers:
+      - path: /_next/static/*
+        name: Cache-Control
+        value: public, max-age=31536000, immutable
+    envVars:
+      - key: NEXT_PUBLIC_API_BASE
+        value: https://rag-agent-backend-4045.onrender.com
+      - key: NODE_VERSION
+        value: "20"
+
   - type: web
     name: rag-agent-backend
     runtime: docker
