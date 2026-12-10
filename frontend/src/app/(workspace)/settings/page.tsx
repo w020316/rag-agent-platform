@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { KeyRound, Menu, Plus, ShieldAlert, Trash2, UserRound } from "lucide-react";
+import { Check, Copy, Download, KeyRound, Menu, Plus, ShieldAlert, Trash2, UserRound } from "lucide-react";
 import { api, ApiKeyItem, UserProfile } from "../../../lib/api";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
@@ -28,6 +28,7 @@ export default function SettingsPage() {
   const [newKeyName, setNewKeyName] = useState("");
   const [creatingKey, setCreatingKey] = useState(false);
   const [plainKey, setPlainKey] = useState<string | null>(null);
+  const [copiedPlain, setCopiedPlain] = useState(false);
   const [revokeTarget, setRevokeTarget] = useState<ApiKeyItem | null>(null);
 
   const [deleteAccountOpen, setDeleteAccountOpen] = useState(false);
@@ -99,6 +100,38 @@ export default function SettingsPage() {
     }
   }
 
+  /** 一键复制明文 Key（P1-4：仅展示一次，避免手动选中失败导致密钥丢失） */
+  async function handleCopyPlainKey() {
+    if (!plainKey) return;
+    try {
+      await navigator.clipboard.writeText(plainKey);
+      setCopiedPlain(true);
+      setTimeout(() => setCopiedPlain(false), 1800);
+      showToast("密钥已复制到剪贴板", "success");
+    } catch {
+      showToast("复制失败，请手动选中密钥文本复制");
+    }
+  }
+
+  /** 下载密钥文本文件，便于接入方保存到本地密钥库 */
+  function handleDownloadPlainKey() {
+    if (!plainKey) return;
+    const blob = new Blob([`NexusRAG API Key\n${plainKey}\n\n请求头示例：X-API-Key: ${plainKey}\n`], {
+      type: "text/plain;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "nexusrag-api-key.txt";
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function formatKeyTime(value?: string | null): string {
+    if (!value) return "-";
+    return value.replace("T", " ").slice(0, 19);
+  }
+
   async function handleCreateKey() {
     if (!newKeyName.trim()) {
       showToast("请填写密钥名称", "error");
@@ -108,6 +141,7 @@ export default function SettingsPage() {
     try {
       const res = await api.createApiKey(newKeyName.trim());
       setPlainKey(res.apiKey);
+      setCopiedPlain(false);
       setNewKeyName("");
       await loadKeys();
     } catch (err) {
@@ -329,9 +363,28 @@ export default function SettingsPage() {
                 </button>
               </div>
               {plainKey && (
-                <div className="p-3 rounded-xl bg-[#059669]/10 border border-[#059669]/30 text-xs space-y-1">
+                <div className="p-3 rounded-xl bg-[#059669]/10 border border-[#059669]/30 text-xs space-y-2">
                   <div className="font-semibold text-[#059669]">密钥已创建，请立即复制保存（仅展示一次）：</div>
                   <code className="block font-mono break-all select-all">{plainKey}</code>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleCopyPlainKey}
+                      className="px-3 py-1.5 rounded-lg bg-[#059669] hover:bg-emerald-500 text-white text-[11px] font-medium inline-flex items-center gap-1.5 transition-colors"
+                    >
+                      {copiedPlain ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copiedPlain ? "已复制" : "复制密钥"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDownloadPlainKey}
+                      className="px-3 py-1.5 rounded-lg border border-[#059669]/40 text-[#059669] text-[11px] font-medium inline-flex items-center gap-1.5 hover:bg-[#059669]/10 transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      下载 txt
+                    </button>
+                    <span className={`text-[11px] ${subtleText}`}>关闭页面后无法再次查看明文</span>
+                  </div>
                 </div>
               )}
             </section>
@@ -367,9 +420,11 @@ export default function SettingsPage() {
                           {k.name}{" "}
                           <span className="font-mono opacity-60">({k.keyPrefix}…)</span>
                         </div>
+                        <div className={`text-[11px] mt-0.5 ${subtleText}`}>
+                          状态：{k.revoked ? "已吊销" : "启用中"} · 权限范围：全部开放接口（X-API-Key）
+                        </div>
                         <div className={`text-[11px] mt-0.5 tabular-nums ${subtleText}`}>
-                          状态：{k.revoked ? "已吊销" : "启用中"}
-                          {k.lastUsedAt ? ` · 最近使用 ${k.lastUsedAt.replace("T", " ").slice(0, 19)}` : " · 从未使用"}
+                          创建于 {formatKeyTime(k.createdAt)} · {k.lastUsedAt ? `最近使用 ${formatKeyTime(k.lastUsedAt)}` : "从未使用"}
                         </div>
                       </div>
                       {!k.revoked && (

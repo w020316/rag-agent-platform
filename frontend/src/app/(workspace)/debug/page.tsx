@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { Activity, Download, Menu, RefreshCw, Save, Search, Trash2 } from "lucide-react";
-import { api, EvalAnnotation, RagEval, RagTrace, SearchDebugChunk } from "../../../lib/api";
+import { api, EvalAnnotation, RagEval, RagTrace, SearchDebugChunk, SearchDebugResponse } from "../../../lib/api";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
 
 function ScoreBar({
@@ -67,6 +67,10 @@ export default function DebugPage() {
 
   const [query, setQuery] = useState("");
   const [topK, setTopK] = useState(5);
+  /** 检索参数（P1-3）：与聊天页同口径的阈值与混合权重，可现场调整 */
+  const [minScore, setMinScore] = useState(0.2);
+  const [vectorWeight, setVectorWeight] = useState(0.5);
+  const [appliedConfig, setAppliedConfig] = useState<SearchDebugResponse | null>(null);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [chunks, setChunks] = useState<SearchDebugChunk[]>([]);
@@ -207,13 +211,15 @@ export default function DebugPage() {
     setSearchError(null);
     const start = performance.now();
     try {
-      const res = await api.searchDebug(selectedKbId, query.trim(), topK);
+      const res = await api.searchDebug(selectedKbId, query.trim(), topK, { minScore, vectorWeight });
       setChunks(res.chunks || []);
+      setAppliedConfig(res);
       setRelevanceMap({});
       setLatencyMs(res.latencyMs ?? Math.round(performance.now() - start));
     } catch (err) {
       setSearchError(err instanceof Error ? err.message : "检索调试失败");
       setChunks([]);
+      setAppliedConfig(null);
       setLatencyMs(null);
     } finally {
       setSearching(false);
@@ -336,6 +342,40 @@ export default function DebugPage() {
             </button>
           </form>
 
+          {/* 高级检索参数（P1-3）：开放阈值与混合权重，调试结果与聊天页同口径 */}
+          <div className={`grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 rounded-xl border ${darkMode ? "border-slate-800 bg-[#0F172A]/40" : "border-slate-200 bg-[#F8FAFC]"}`}>
+            <label className="text-[11px] space-y-1 block">
+              <span className={subtleText}>相关性阈值（min-score）</span>
+              <input
+                type="number"
+                min={0}
+                max={1}
+                step={0.01}
+                value={minScore}
+                onChange={(e) => setMinScore(Math.max(0, Math.min(1, Number(e.target.value) || 0)))}
+                className="w-full px-2 py-1.5 text-xs rounded-lg bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB] tabular-nums"
+              />
+            </label>
+            <label className="text-[11px] space-y-1 block">
+              <span className={subtleText}>
+                向量权重 {vectorWeight.toFixed(2)} · 词法权重 {(1 - vectorWeight).toFixed(2)}
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={vectorWeight}
+                onChange={(e) => setVectorWeight(Number(e.target.value))}
+                className="w-full accent-[#2563EB]"
+                aria-label="向量权重，词法权重为 1 减去该值"
+              />
+            </label>
+            <p className={`text-[10px] leading-relaxed self-end ${subtleText}`}>
+              阈值越高越严格；低于阈值的分块在聊天页不会进入引用，此处会标灰并标注「未命中」。
+            </p>
+          </div>
+
           {searchError && (
             <div className="p-3 rounded-xl bg-[#DC2626]/10 border border-[#DC2626]/30 text-xs text-[#DC2626]">
               {searchError}
@@ -344,6 +384,25 @@ export default function DebugPage() {
 
           {chunks.length > 0 && (
             <div className="space-y-3 pt-2">
+              {appliedConfig && (
+                <div className={`px-3 py-2 rounded-xl border text-[11px] flex flex-wrap items-center gap-x-4 gap-y-1 ${darkMode ? "border-slate-800 bg-[#0F172A]/60" : "border-slate-200 bg-[#F8FAFC]"}`}>
+                  <span className={`font-medium ${subtleText}`}>生效参数</span>
+                  <span className="tabular-nums">阈值 {(appliedConfig.minScore ?? 0).toFixed(2)}</span>
+                  <span className="tabular-nums">
+                    权重 向量 {(appliedConfig.vectorWeight ?? 0).toFixed(2)} / 词法 {(appliedConfig.lexicalWeight ?? 0).toFixed(2)}
+                  </span>
+                  <span>
+                    嵌入 {appliedConfig.embeddingModel ?? "-"}
+                    {appliedConfig.embeddingDimension != null && appliedConfig.embeddingDimension > 0
+                      ? `（${appliedConfig.embeddingDimension} 维）`
+                      : ""}
+                  </span>
+                  <span>重排 {appliedConfig.rerankMode === "external" ? "外部重排" : "词法兜底"}</span>
+                  <span className="text-[#2563EB] font-semibold tabular-nums">
+                    命中 {appliedConfig.hitCount ?? 0}/{chunks.length}
+                  </span>
+                </div>
+              )}
               {(() => {
                 const annotated = chunks.filter((c) => relevanceMap[c.chunkId] !== undefined && relevanceMap[c.chunkId] !== null);
                 const relevantCount = annotated.filter((c) => relevanceMap[c.chunkId] === true).length;
@@ -373,17 +432,23 @@ export default function DebugPage() {
                   </div>
                 );
               })()}
-              {chunks.map((c, idx) => (
+              {chunks.map((c, idx) => {
+                const belowThreshold = c.belowThreshold === true;
+                return (
                 <div
                   key={`${c.chunkId}-${idx}`}
                   className={`p-4 rounded-xl border text-xs space-y-3 ${
-                    darkMode
+                    belowThreshold
+                      ? darkMode
+                        ? "bg-[#0F172A]/30 border-slate-800 opacity-70"
+                        : "bg-slate-50 border-slate-200 opacity-75"
+                      : darkMode
                       ? "bg-[#0F172A]/60 border-slate-800"
                       : "bg-[#F8FAFC] border-slate-200"
                   }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-semibold text-[#2563EB] tabular-nums">
+                    <span className={`font-semibold tabular-nums ${belowThreshold ? "text-slate-400" : "text-[#2563EB]"}`}>
                       #{idx + 1} ·{" "}
                       {/* B-8：展示文档内分块序号，全局 ID 仅作次要信息 */}
                       {c.chunkIndex != null ? `第 ${c.chunkIndex + 1} 块` : `Chunk #${c.chunkId}`}
@@ -391,6 +456,11 @@ export default function DebugPage() {
                       {c.fileName ? ` (${c.fileName})` : ""}
                     </span>
                     <div className="flex items-center gap-1.5">
+                      {belowThreshold && (
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-500/15 text-slate-400">
+                          低于阈值 · 未命中
+                        </span>
+                      )}
                       <button
                         type="button"
                         onClick={() => setRelevanceMap((prev) => ({ ...prev, [c.chunkId]: prev[c.chunkId] === true ? null : true }))}
@@ -425,7 +495,8 @@ export default function DebugPage() {
 
                   <p className="leading-relaxed whitespace-pre-wrap">{c.content}</p>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>
@@ -455,7 +526,9 @@ export default function DebugPage() {
           )}
 
           {traces.length === 0 && !tracesLoading ? (
-            <p className={`text-xs py-4 text-center ${subtleText}`}>暂无 RAG Trace 记录</p>
+            <p className={`text-xs py-4 text-center ${subtleText}`}>
+              暂无 RAG Trace 记录。Traces 仅记录问答链路，检索调试不会写入；可去问答页提问后刷新查看。
+            </p>
           ) : (
             <>
             <p className={`text-[11px] lg:hidden ${subtleText}`}>

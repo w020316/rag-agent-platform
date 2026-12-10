@@ -19,7 +19,26 @@ public class HybridSearchService {
     private final EmbeddingModel embeddingModel;
     private final JdbcTemplate jdbcTemplate;
 
+    /** 嵌入模型名（检索调试回显生效配置用） */
+    @org.springframework.beans.factory.annotation.Value("${langchain4j.open-ai.embedding-model.model-name:BAAI/bge-m3}")
+    private String embeddingModelName;
+
     private static final int RRF_K = 60;
+
+    /** 当前嵌入模型名 */
+    public String getEmbeddingModelName() {
+        return embeddingModelName;
+    }
+
+    /** 当前嵌入向量维度；模型不可用时返回 -1（仅用于配置回显） */
+    public int getEmbeddingDimension() {
+        try {
+            return embeddingModel.dimension();
+        } catch (Exception e) {
+            log.warn("Unable to resolve embedding dimension: {}", e.getMessage());
+            return -1;
+        }
+    }
 
     /** 向量通道命中：分块 ID + 真实余弦相似度（包级可见以便测试构造） */
     record VectorHit(long id, double similarity) {}

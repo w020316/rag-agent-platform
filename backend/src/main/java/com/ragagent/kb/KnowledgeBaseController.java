@@ -68,11 +68,20 @@ public class KnowledgeBaseController {
 
     @PostMapping
     public ApiResponse<KnowledgeBase> create(@Valid @RequestBody CreateKbReq req) {
+        Long tenantId = TenantContext.getTenantId();
+        String name = req.getName().trim();
+        // 知识库名称租户内唯一（P1-2）：与文档重名 409 的策略保持一致，避免同名库导致检索选错库
+        Long sameNameCount = kbMapper.selectCount(new LambdaQueryWrapper<KnowledgeBase>()
+                .eq(KnowledgeBase::getTenantId, tenantId)
+                .apply("LOWER(name) = LOWER({0})", name));
+        if (sameNameCount != null && sameNameCount > 0) {
+            throw new BizException(409, "已存在同名知识库「" + name + "」，请更换名称");
+        }
         int[] cfg = normalizeChunkConfig(req.getChunkSize(), req.getChunkOverlap(), 500, 80);
         KnowledgeBase kb = new KnowledgeBase();
-        kb.setTenantId(TenantContext.getTenantId());
+        kb.setTenantId(tenantId);
         kb.setOwnerId(TenantContext.getUserId());
-        kb.setName(req.getName());
+        kb.setName(name);
         kb.setDescription(req.getDescription());
         kb.setChunkSize(cfg[0]);
         kb.setChunkOverlap(cfg[1]);
@@ -114,7 +123,17 @@ public class KnowledgeBaseController {
             throw new BizException(404, "知识库不存在或无权限");
         }
         if (req.getName() != null && !req.getName().isBlank()) {
-            kb.setName(req.getName().trim());
+            String newName = req.getName().trim();
+            if (!newName.equals(kb.getName())) {
+                Long sameNameCount = kbMapper.selectCount(new LambdaQueryWrapper<KnowledgeBase>()
+                        .eq(KnowledgeBase::getTenantId, tenantId)
+                        .ne(KnowledgeBase::getId, kbId)
+                        .apply("LOWER(name) = LOWER({0})", newName));
+                if (sameNameCount != null && sameNameCount > 0) {
+                    throw new BizException(409, "已存在同名知识库「" + newName + "」，请更换名称");
+                }
+            }
+            kb.setName(newName);
         }
         if (req.getDescription() != null) {
             kb.setDescription(req.getDescription());
@@ -272,6 +291,10 @@ public class KnowledgeBaseController {
         @NotBlank(message = "查询内容不能为空")
         private String query;
         private Integer topK = 5;
+        /** 相关性阈值，可选；不传时使用服务端生效配置（P1-3） */
+        private Double minScore;
+        /** 向量余弦权重 0~1，可选；不传时默认 0.5，词法权重为 1-该值 */
+        private Double vectorWeight;
     }
 
     @Data
@@ -280,7 +303,22 @@ public class KnowledgeBaseController {
         private String query;
         private long latencyMs;
         private List<RerankService.RerankResult> chunks;
+        /** 本次生效的相关性阈值 */
+        private double minScore;
+        /** 本次生效的向量权重与词法权重 */
+        private double vectorWeight;
+        private double lexicalWeight;
+        /** 达到阈值的命中数量（与聊天页过滤口径一致） */
+        private long hitCount;
+        /** 生效配置回显：嵌入模型 / 维度 / 重排模式 */
+        private String embeddingModel;
+        private int embeddingDimension;
+        private String rerankMode;
     }
+
+    /** 相关性阈值：与 ChatController 使用同一份配置，保证调试页与聊天页判定一致 */
+    @org.springframework.beans.factory.annotation.Value("${rag.retrieval.min-score:0.2}")
+    private double minRelevanceScore;
 
     @Data
     @AllArgsConstructor
@@ -304,10 +342,24 @@ public class KnowledgeBaseController {
         }
         long start = System.currentTimeMillis();
         int k = req.getTopK() != null ? Math.min(Math.max(req.getTopK(), 1), 20) : 5;
+        double scoreThreshold = req.getMinScore() != null
+                ? Math.max(0.0, Math.min(1.0, req.getMinScore()))
+                : minRelevanceScore;
+        double vectorWeight = req.getVectorWeight() != null
+                ? Math.max(0.0, Math.min(1.0, req.getVectorWeight()))
+                : 0.5;
         List<HybridSearchService.RetrievedChunk> candidates = hybridSearchService.search(kbId, tenantId, req.getQuery(), k * 2);
-        List<RerankService.RerankResult> reranked = rerankService.rerank(req.getQuery(), candidates, k);
+        List<RerankService.RerankResult> reranked = rerankService.rerank(req.getQuery(), candidates, k, vectorWeight);
+        // 与聊天页同口径标记低相关分块，调试页可直观看到「真实过滤逻辑」（P1-3）
+        reranked.forEach(r -> r.setBelowThreshold(r.getRerankScore() < scoreThreshold));
+        long hitCount = reranked.stream().filter(r -> !Boolean.TRUE.equals(r.getBelowThreshold())).count();
         long latencyMs = System.currentTimeMillis() - start;
-        return ApiResponse.ok(new SearchDebugResp(req.getQuery(), latencyMs, reranked));
+        return ApiResponse.ok(new SearchDebugResp(
+                req.getQuery(), latencyMs, reranked,
+                scoreThreshold, vectorWeight, 1.0 - vectorWeight, hitCount,
+                hybridSearchService.getEmbeddingModelName(),
+                hybridSearchService.getEmbeddingDimension(),
+                rerankService.isExternalRerankEnabled() ? "external" : "lexical"));
     }
 
     @GetMapping("/{kbId}/documents/{docId}/chunks")

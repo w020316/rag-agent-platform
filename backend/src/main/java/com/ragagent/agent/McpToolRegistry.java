@@ -54,6 +54,8 @@ public class McpToolRegistry {
         private String method;
         private Map<String, String> headers;
         private Integer timeoutMs;
+        /** 是否启用（P2-7）：禁用后 Agent 不再加载/调用 */
+        private Boolean enabled;
     }
 
     private static String key(Long tenantId, String name) {
@@ -64,7 +66,7 @@ public class McpToolRegistry {
     public void loadPersistedTools() {
         try {
             List<Map<String, Object>> rows = jdbcTemplate.queryForList(
-                    "SELECT tenant_id, name, description, endpoint_url, method, headers, timeout_ms FROM mcp_tool");
+                    "SELECT tenant_id, name, description, endpoint_url, method, headers, timeout_ms, enabled FROM mcp_tool");
             if (rows != null) {
                 for (Map<String, Object> row : rows) {
                     Long tenantId = ((Number) row.get("tenant_id")).longValue();
@@ -74,7 +76,8 @@ public class McpToolRegistry {
                             (String) row.get("endpoint_url"),
                             (String) row.get("method"),
                             parseHeadersJson((String) row.get("headers")),
-                            row.get("timeout_ms") != null ? ((Number) row.get("timeout_ms")).intValue() : 10000);
+                            row.get("timeout_ms") != null ? ((Number) row.get("timeout_ms")).intValue() : 10000,
+                            row.get("enabled") == null || Boolean.TRUE.equals(row.get("enabled")));
                     registry.put(key(tenantId, def.getName()), def);
                 }
                 log.info("Loaded {} persisted MCP tools", registry.size());
@@ -121,14 +124,34 @@ public class McpToolRegistry {
             throw new BizException(500, "保存 MCP 工具失败: " + e.getMessage());
         }
 
+        // 编辑已有工具时保留原启停状态，避免修改参数意外把禁用工具重新启用
+        McpToolDefinition previous = registry.get(key(tenantId, normalizedName));
+        boolean enabled = previous == null || !Boolean.FALSE.equals(previous.getEnabled());
         registry.put(key(tenantId, normalizedName), new McpToolDefinition(
                 normalizedName,
                 description != null ? description.trim() : "",
                 normalizedUrl,
                 normalizedMethod,
                 headers,
-                normalizedTimeout
+                normalizedTimeout,
+                enabled
         ));
+    }
+
+    /** 启用/禁用工具（P2-7）：同步数据库与内存注册表 */
+    public void setEnabled(Long tenantId, String name, boolean enabled) {
+        McpToolDefinition def = getTool(tenantId, name);
+        if (def == null) {
+            throw new BizException(404, "MCP 工具不存在或无权限");
+        }
+        try {
+            jdbcTemplate.update("UPDATE mcp_tool SET enabled = ? WHERE tenant_id = ? AND LOWER(name) = LOWER(?)",
+                    enabled, tenantId, name.trim());
+        } catch (Exception e) {
+            log.warn("Failed to persist MCP tool enabled state: {}", e.getMessage());
+            throw new BizException(500, "更新工具状态失败，请稍后重试");
+        }
+        def.setEnabled(enabled);
     }
 
     public boolean unregisterTool(Long tenantId, String name) {
@@ -197,6 +220,17 @@ public class McpToolRegistry {
         return result;
     }
 
+    /** 仅返回已启用的工具：Agent 侧不应看到或调用被禁用的工具（P2-7） */
+    public List<McpToolDefinition> listEnabledTools(Long tenantId) {
+        List<McpToolDefinition> enabled = new ArrayList<>();
+        for (McpToolDefinition def : listTools(tenantId)) {
+            if (!Boolean.FALSE.equals(def.getEnabled())) {
+                enabled.add(def);
+            }
+        }
+        return enabled;
+    }
+
     public McpToolDefinition getTool(Long tenantId, String name) {
         if (!StringUtils.hasText(name)) {
             return null;
@@ -210,6 +244,9 @@ public class McpToolRegistry {
         if (def == null) {
             throw new BizException(404, "MCP 工具不存在或无权限");
         }
+        if (Boolean.FALSE.equals(def.getEnabled())) {
+            throw new BizException(400, "工具「" + def.getName() + "」已被禁用，请先启用后再试运行");
+        }
         return invokeTool(tenantId, name, argumentsJson);
     }
 
@@ -217,6 +254,9 @@ public class McpToolRegistry {
         McpToolDefinition def = getTool(tenantId, toolName);
         if (def == null) {
             return "未找到名为「" + toolName + "」的已注册 MCP 工具。";
+        }
+        if (Boolean.FALSE.equals(def.getEnabled())) {
+            return "工具「" + toolName + "」当前已被禁用，无法调用。可在 MCP 工具页启用后重试。";
         }
 
         try {

@@ -45,6 +45,10 @@ mybatis-plus:
   configuration:
     map-underscore-to-camel-case: true
 
+app:
+  # 业务时区：时间工具按该时区返回本地时间（默认北京时间），避免服务器 UTC 直接当作本地时间
+  timezone: ${APP_TIMEZONE:Asia/Shanghai}
+
 rag:
   # 相关性阈值：词法兜底重排分数（0.5*向量余弦 + 0.5*词法重叠）低于该值的分块不进入上下文与引用
   retrieval:

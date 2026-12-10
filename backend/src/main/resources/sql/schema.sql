@@ -14,6 +14,8 @@ CREATE TABLE IF NOT EXISTS sys_user (
 -- 用户角色（管理员控制台，M-1）：admin 可访问 /api/admin/**
 ALTER TABLE sys_user ADD COLUMN IF NOT EXISTS role VARCHAR(16) NOT NULL DEFAULT 'user';
 UPDATE sys_user SET role = 'admin' WHERE username = 'xwtx' AND role <> 'admin';
+-- 最后登录时间（管理员用户管理展示，P1-N2）
+ALTER TABLE sys_user ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMP;
 
 -- Knowledge Base
 CREATE TABLE IF NOT EXISTS knowledge_base (
@@ -149,6 +151,8 @@ CREATE TABLE IF NOT EXISTS mcp_tool (
 -- MCP 工具进阶配置（M-11）：自定义请求头与超时
 ALTER TABLE mcp_tool ADD COLUMN IF NOT EXISTS headers TEXT;
 ALTER TABLE mcp_tool ADD COLUMN IF NOT EXISTS timeout_ms INT NOT NULL DEFAULT 10000;
+-- MCP 工具启停（P2-7）：禁用后 Agent 不再加载/调用该工具，可在不注销的情况下灰度下线
+ALTER TABLE mcp_tool ADD COLUMN IF NOT EXISTS enabled BOOLEAN NOT NULL DEFAULT TRUE;
 
 -- 清理指向保留域的示例预置工具（C-15：get_weather 等必然失败的演示工具）
 DELETE FROM mcp_tool WHERE endpoint_url LIKE '%api.example.com%';

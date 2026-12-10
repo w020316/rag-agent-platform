@@ -101,6 +101,11 @@ public class AuthController {
             throw new BizException(401, "用户名或密码错误（还可尝试 " + remaining + " 次）");
         }
         loginAttemptService.recordSuccess(username);
+        // 记录最后登录时间（管理员用户管理展示，P1-N2）
+        SysUser loginTouch = new SysUser();
+        loginTouch.setId(user.getId());
+        loginTouch.setLastLoginAt(java.time.LocalDateTime.now());
+        userMapper.updateById(loginTouch);
         String token = jwtTokenProvider.generateToken(user.getId(), user.getTenantId(), user.getUsername(),
                 user.getRole() != null ? user.getRole() : "user");
         setAuthCookie(request, response, token);

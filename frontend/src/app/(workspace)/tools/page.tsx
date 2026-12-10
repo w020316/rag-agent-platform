@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Activity, Menu, Play, Plus, Trash2, Wrench } from "lucide-react";
+import { Activity, Menu, Pencil, Plus, Power, Trash2, Wrench } from "lucide-react";
 import { api, McpTool } from "../../../lib/api";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
@@ -45,6 +45,9 @@ export default function McpToolsPage() {
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  /** 正在编辑的工具名（P2-7）：为空表示新建 */
+  const [editingName, setEditingName] = useState<string | null>(null);
+  const [togglingName, setTogglingName] = useState<string | null>(null);
   const [testingName, setTestingName] = useState<string | null>(null);
   /** 试运行结果面板（中等 #11）：完整响应、耗时与状态可查看/复制，不再只靠转瞬即逝的 toast */
   const [testResult, setTestResult] = useState<{
@@ -101,31 +104,88 @@ export default function McpToolsPage() {
     setSubmitting(true);
     setError(null);
     try {
-      const created = await api.registerMcpTool({
+      const payload = {
         name: trimmedName,
         description: description.trim(),
         endpointUrl: trimmedUrl,
         method,
         headers: textToHeaders(headersText),
         timeoutMs,
-      });
+      };
+      // P2-7：编辑模式原地更新，无需注销重建
+      if (editingName) {
+        await api.updateMcpTool(editingName, payload);
+        showToast(`工具「${editingName}」已更新`, "success");
+      } else {
+        const created = await api.registerMcpTool(payload);
+        showToast(`工具「${created?.name ?? trimmedName}」注册成功`, "success");
+      }
       // A-4：注册成功后立即刷新列表（以服务端数据为准）
       await loadTools();
-      setName("");
-      setDescription("");
-      setEndpointUrl("");
-      setMethod("POST");
-      setHeadersText("");
-      setTimeoutMs(10000);
-      setShowForm(false);
-      setShowAdvanced(false);
-      showToast(`工具「${created?.name ?? trimmedName}」注册成功`, "success");
+      resetForm();
     } catch (err) {
-      const message = err instanceof Error ? err.message : "注册 MCP 工具失败";
+      const message = err instanceof Error ? err.message : "保存 MCP 工具失败";
       setError(message);
       setFormError(message);
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  function resetForm() {
+    setName("");
+    setDescription("");
+    setEndpointUrl("");
+    setMethod("POST");
+    setHeadersText("");
+    setTimeoutMs(10000);
+    setShowForm(false);
+    setShowAdvanced(false);
+    setEditingName(null);
+    setFormError(null);
+  }
+
+  /** 打开新建表单（清空编辑态） */
+  function handleOpenCreate() {
+    setEditingName(null);
+    setName("");
+    setDescription("");
+    setEndpointUrl("");
+    setMethod("POST");
+    setHeadersText("");
+    setTimeoutMs(10000);
+    setFormError(null);
+    setShowAdvanced(false);
+    setShowForm(true);
+  }
+
+  /** 进入编辑模式：回填表单（P2-7） */
+  function handleStartEdit(tool: McpTool) {
+    setEditingName(tool.name);
+    setName(tool.name);
+    setDescription(tool.description || "");
+    setEndpointUrl(tool.endpointUrl || "");
+    setMethod(tool.method || "POST");
+    setHeadersText(headersToText(tool.headers));
+    setTimeoutMs(tool.timeoutMs ?? 10000);
+    setFormError(null);
+    setShowForm(true);
+  }
+
+  /** 启用 / 禁用工具（P2-7）：禁用后 Agent 不再加载或调用 */
+  async function handleToggleEnabled(tool: McpTool) {
+    const nextEnabled = tool.enabled === false;
+    setTogglingName(tool.name);
+    try {
+      const updated = await api.toggleMcpTool(tool.name, nextEnabled);
+      setTools((prev) =>
+        prev.map((t) => (t.name === tool.name ? { ...t, enabled: updated.enabled ?? nextEnabled } : t))
+      );
+      showToast(`工具「${tool.name}」已${nextEnabled ? "启用" : "禁用"}`, "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "更新工具状态失败");
+    } finally {
+      setTogglingName(null);
     }
   }
 
@@ -204,7 +264,7 @@ export default function McpToolsPage() {
           </div>
         </div>
         <button
-          onClick={() => setShowForm((v) => !v)}
+          onClick={handleOpenCreate}
           className="px-3.5 py-2 rounded-xl bg-[#2563EB] hover:bg-blue-500 text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
         >
           <Plus className="w-4 h-4" />
@@ -225,7 +285,9 @@ export default function McpToolsPage() {
             noValidate
             className={`p-5 rounded-2xl border space-y-4 ${cardBg}`}
           >
-            <div className="text-xs font-semibold">注册新 MCP 工具</div>
+            <div className="text-xs font-semibold">
+              {editingName ? `编辑 MCP 工具：${editingName}` : "注册新 MCP 工具"}
+            </div>
             {formError && (
               <div
                 role="alert"
@@ -243,6 +305,8 @@ export default function McpToolsPage() {
                   setName(e.target.value);
                   if (formError) setFormError(null);
                 }}
+                disabled={!!editingName}
+                title={editingName ? "工具名称不支持修改" : undefined}
                 placeholder="工具名称（如 weather_query）"
                 className="px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
               />
@@ -321,7 +385,7 @@ export default function McpToolsPage() {
             <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setShowForm(false)}
+                onClick={resetForm}
                 className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-500/10"
               >
                 取消
@@ -331,7 +395,7 @@ export default function McpToolsPage() {
                 disabled={submitting}
                 className="px-4 py-1.5 text-xs font-medium rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white disabled:opacity-50"
               >
-                {submitting ? "注册中..." : "确认注册"}
+                {submitting ? "保存中..." : editingName ? "保存修改" : "确认注册"}
               </button>
             </div>
           </form>
@@ -363,6 +427,15 @@ export default function McpToolsPage() {
                     <div className="min-w-0 space-y-1">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-sm font-semibold truncate">{tool.name}</span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                            tool.enabled === false
+                              ? "bg-slate-500/15 text-slate-400"
+                              : "bg-[#059669]/15 text-[#059669]"
+                          }`}
+                        >
+                          {tool.enabled === false ? "已禁用" : "启用中"}
+                        </span>
                         <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-[#2563EB]/12 text-[#2563EB]">
                           {tool.method || "POST"}
                         </span>
@@ -388,15 +461,38 @@ export default function McpToolsPage() {
                   <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
+                      onClick={() => handleToggleEnabled(tool)}
+                      disabled={togglingName === tool.name}
+                      className={`p-2 rounded-lg transition-colors disabled:opacity-50 ${
+                        tool.enabled === false
+                          ? "text-slate-400 hover:bg-[#059669]/15 hover:text-[#059669]"
+                          : "text-[#059669] hover:bg-slate-500/10"
+                      }`}
+                      aria-label={`${tool.enabled === false ? "启用" : "禁用"}工具 ${tool.name}`}
+                      title={tool.enabled === false ? "启用工具" : "禁用工具"}
+                    >
+                      <Power className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => handleTest(tool)}
-                      disabled={testingName === tool.name}
-                      className="p-2 rounded-lg hover:bg-[#059669]/15 text-slate-400 hover:text-[#059669] transition-colors disabled:opacity-50"
+                      disabled={testingName === tool.name || tool.enabled === false}
+                      className="p-2 rounded-lg hover:bg-[#059669]/15 text-slate-400 hover:text-[#059669] transition-colors disabled:opacity-40"
                       aria-label={`试运行工具 ${tool.name}`}
-                      title="试运行 / 健康检查"
+                      title={tool.enabled === false ? "工具已禁用，启用后可试运行" : "试运行 / 健康检查"}
                     >
                       <Activity
                         className={`w-4 h-4 ${testingName === tool.name ? "animate-pulse" : ""}`}
                       />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleStartEdit(tool)}
+                      className="p-2 rounded-lg hover:bg-[#2563EB]/15 text-slate-400 hover:text-[#2563EB] transition-colors"
+                      aria-label={`编辑工具 ${tool.name}`}
+                      title="编辑工具"
+                    >
+                      <Pencil className="w-4 h-4" />
                     </button>
                     <button
                       type="button"

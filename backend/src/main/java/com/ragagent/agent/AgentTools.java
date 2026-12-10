@@ -9,9 +9,11 @@ import com.ragagent.security.TenantContext;
 import dev.langchain4j.agent.tool.P;
 import dev.langchain4j.agent.tool.Tool;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
-import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -20,13 +22,30 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class AgentTools {
 
+    private static final DateTimeFormatter TIME_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+
     private final KnowledgeBaseMapper kbMapper;
     private final KbDocumentMapper docMapper;
     private final McpToolRegistry mcpToolRegistry;
 
-    @Tool("获取当前系统时间，用于回答与时间、日期相关的问题")
+    /** 业务时区：默认 Asia/Shanghai，避免服务器 UTC 时间被直接当作本地时间作答 */
+    @Value("${app.timezone:Asia/Shanghai}")
+    private String timezone;
+
+    @Tool("获取当前本地时间（按 Asia/Shanghai 时区，返回北京时间与 UTC 偏移），用于回答与时间、日期相关的问题")
     public String getCurrentTime() {
-        return LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
+        ZoneId zone = resolveZone();
+        ZonedDateTime now = ZonedDateTime.now(zone);
+        String zoneLabel = "Asia/Shanghai".equals(zone.getId()) ? "北京时间" : zone.getId();
+        return now.format(TIME_FORMAT) + "（" + zoneLabel + "，" + now.getOffset() + "）";
+    }
+
+    private ZoneId resolveZone() {
+        try {
+            return ZoneId.of(timezone);
+        } catch (Exception e) {
+            return ZoneId.of("Asia/Shanghai");
+        }
     }
 
     @Tool("查询指定知识库的文档统计信息，包括名称和已就绪的文档数量")
@@ -45,11 +64,11 @@ public class AgentTools {
         return String.format("知识库「%s」共有 %d 份已就绪文档。", kb.getName(), docCount);
     }
 
-    @Tool("列出当前租户已注册的外部 MCP 工具及其功能描述")
+    @Tool("列出当前租户已启用的外部 MCP 工具及其功能描述")
     public String listMcpTools() {
-        List<McpToolRegistry.McpToolDefinition> tools = mcpToolRegistry.listTools(TenantContext.getTenantId());
+        List<McpToolRegistry.McpToolDefinition> tools = mcpToolRegistry.listEnabledTools(TenantContext.getTenantId());
         if (tools.isEmpty()) {
-            return "当前没有已注册的外部 MCP 工具。";
+            return "当前没有已启用的外部 MCP 工具。";
         }
         return tools.stream()
                 .map(t -> String.format("- %s: %s", t.getName(), t.getDescription()))

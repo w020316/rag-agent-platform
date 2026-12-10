@@ -39,6 +39,12 @@ public class McpToolController {
         private Map<String, Object> arguments;
     }
 
+    @Data
+    public static class ToggleEnabledReq {
+        /** 目标启用状态（P2-7） */
+        private Boolean enabled;
+    }
+
     @GetMapping
     public ApiResponse<List<McpToolRegistry.McpToolDefinition>> list() {
         // C-13：工具列表按租户隔离
@@ -55,6 +61,35 @@ public class McpToolController {
             throw new BizException(500, "注册成功但读取工具信息失败，请刷新列表");
         }
         return ApiResponse.ok(created);
+    }
+
+    /** 编辑已注册工具（P2-7）：名称不可变，其余字段原地更新，避免注销重建 */
+    @PutMapping("/{name}")
+    public ApiResponse<McpToolRegistry.McpToolDefinition> update(@PathVariable String name,
+                                                                 @Valid @RequestBody RegisterMcpToolReq req) {
+        Long tenantId = TenantContext.getTenantId();
+        if (mcpToolRegistry.getTool(tenantId, name) == null) {
+            throw new BizException(404, "MCP 工具不存在或无权限");
+        }
+        if (org.springframework.util.StringUtils.hasText(req.getName())
+                && !req.getName().trim().equalsIgnoreCase(name.trim())) {
+            throw new BizException(400, "工具名称不支持修改，请保持原名称或注销后重新注册");
+        }
+        mcpToolRegistry.registerTool(tenantId, name.trim(), req.getDescription(), req.getEndpointUrl(),
+                req.getMethod(), req.getHeaders(), req.getTimeoutMs());
+        return ApiResponse.ok(mcpToolRegistry.getTool(tenantId, name));
+    }
+
+    /** 启用/禁用工具（P2-7）：禁用后 Agent 不再加载或调用该工具 */
+    @PatchMapping("/{name}/enabled")
+    public ApiResponse<McpToolRegistry.McpToolDefinition> setEnabled(@PathVariable String name,
+                                                                     @RequestBody ToggleEnabledReq req) {
+        if (req == null || req.getEnabled() == null) {
+            throw new BizException(400, "缺少 enabled 参数");
+        }
+        Long tenantId = TenantContext.getTenantId();
+        mcpToolRegistry.setEnabled(tenantId, name, req.getEnabled());
+        return ApiResponse.ok(mcpToolRegistry.getTool(tenantId, name));
     }
 
     @PostMapping("/{name}/test")

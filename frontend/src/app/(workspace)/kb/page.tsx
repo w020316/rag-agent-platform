@@ -102,6 +102,12 @@ export default function KnowledgeBasePage() {
       showToast("请输入知识库名称后再创建");
       return;
     }
+    // P1-2：创建前即时校验同名知识库，避免请求后才发现 409
+    const trimmedName = newKbName.trim();
+    if (knowledgeBases.some((kb) => kb.name.trim().toLowerCase() === trimmedName.toLowerCase())) {
+      showToast(`已存在同名知识库「${trimmedName}」，请更换名称`);
+      return;
+    }
     try {
       const kb = await api.createKb(newKbName.trim(), newKbDesc.trim(), newKbChunkSize, newKbChunkOverlap);
       setKnowledgeBases([kb, ...knowledgeBases]);

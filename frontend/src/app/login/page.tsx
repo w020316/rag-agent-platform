@@ -93,7 +93,12 @@ export default function LoginPage() {
       setUsername(res.username);
       router.replace("/chat");
     } catch (err: unknown) {
-      setAuthError(err instanceof Error ? err.message : "认证失败，请稍后重试", true);
+      let message = err instanceof Error ? err.message : "认证失败，请稍后重试";
+      // P2-9：登录失败时说明锁定与恢复方式，避免用户只看到剩余次数
+      if (authMode === "login" && /还可尝试|锁定/.test(message)) {
+        message += "；连续失败 5 次将临时锁定 15 分钟，锁定结束后自动解锁，也可联系管理员重置密码。";
+      }
+      setAuthError(message, true);
     } finally {
       clearTimeout(coldTimer);
       setColdStartHint(false);

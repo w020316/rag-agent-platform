@@ -45,6 +45,8 @@ public class RerankService {
         private Double vectorScore;
         private Double fulltextScore;
         private double score;
+        /** 仅检索调试使用：该分块是否低于当前生效相关性阈值（P1-3） */
+        private Boolean belowThreshold;
 
         public RerankResult(Long chunkId, Long docId, String content, double baseScore, double rerankScore) {
             this(chunkId, docId, null, content, baseScore, rerankScore, null, null, rerankScore);
@@ -66,6 +68,15 @@ public class RerankService {
     }
 
     public List<RerankResult> rerank(String query, List<HybridSearchService.RetrievedChunk> chunks, int topK) {
+        return rerank(query, chunks, topK, 0.5);
+    }
+
+    /**
+     * 可调权重重排（P1-3 检索调试）：vectorWeight 为向量余弦权重，词法重叠权重为 1-vectorWeight。
+     * 外部重排服务启用时权重不参与计算（由重排模型给出分数），调用方可通过 isExternalRerankEnabled() 回显。
+     */
+    public List<RerankResult> rerank(String query, List<HybridSearchService.RetrievedChunk> chunks, int topK,
+                                     double vectorWeight) {
         if (chunks == null || chunks.isEmpty()) {
             return List.of();
         }
@@ -79,7 +90,13 @@ public class RerankService {
             }
         }
 
-        return lexicalFallbackRerank(query, chunks, limit);
+        double weight = Math.max(0.0, Math.min(1.0, vectorWeight));
+        return lexicalFallbackRerank(query, chunks, limit, weight);
+    }
+
+    /** 当前是否启用了外部重排服务 */
+    public boolean isExternalRerankEnabled() {
+        return StringUtils.hasText(rerankUrl);
     }
 
     private List<RerankResult> callExternalRerank(String query, List<HybridSearchService.RetrievedChunk> chunks, int limit) throws Exception {
@@ -127,14 +144,16 @@ public class RerankService {
      * 新实现：中文按 CJK 双字 bigram 分词、英文数字按词元分词；
      * 融合分 = 0.5 * 向量余弦相似度 + 0.5 * 词法重叠度（两者均为 0~1 归一化分数量纲）。
      */
-    private List<RerankResult> lexicalFallbackRerank(String query, List<HybridSearchService.RetrievedChunk> chunks, int limit) {
+    private List<RerankResult> lexicalFallbackRerank(String query, List<HybridSearchService.RetrievedChunk> chunks,
+                                                     int limit, double vectorWeight) {
         Set<String> queryTerms = tokenize(query);
         List<RerankResult> results = new ArrayList<>(chunks.size());
+        double lexicalWeight = 1.0 - vectorWeight;
 
         for (HybridSearchService.RetrievedChunk c : chunks) {
             double lexicalOverlap = computeOverlap(queryTerms, c.getContent());
             double vectorSim = c.getVectorScore() != null ? Math.max(0.0, c.getVectorScore()) : 0.0;
-            double combined = 0.5 * vectorSim + 0.5 * lexicalOverlap;
+            double combined = vectorWeight * vectorSim + lexicalWeight * lexicalOverlap;
             RerankResult rr = new RerankResult(
                     c.getChunkId(), c.getDocId(), c.getFileName(), c.getContent(),
                     c.getScore(), combined, c.getVectorScore(), c.getFulltextScore(), combined

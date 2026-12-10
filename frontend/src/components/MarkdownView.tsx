@@ -2,6 +2,134 @@
 
 import React from "react";
 
+/* ---------------- 轻量语法高亮（P2-8）：纯 React 节点，无 dangerouslySetInnerHTML ---------------- */
+
+const KEYWORDS: Record<string, string[]> = {
+  js: ["const", "let", "var", "function", "return", "if", "else", "for", "while", "class", "new", "await", "async", "import", "export", "from", "default", "try", "catch", "finally", "throw", "typeof", "instanceof", "this", "of", "in", "null", "undefined", "true", "false"],
+  python: ["def", "class", "import", "from", "return", "if", "elif", "else", "for", "while", "try", "except", "finally", "with", "as", "lambda", "None", "True", "False", "and", "or", "not", "in", "is", "pass", "raise", "yield", "async", "await"],
+  java: ["public", "private", "protected", "class", "interface", "extends", "implements", "static", "final", "void", "return", "new", "if", "else", "for", "while", "try", "catch", "finally", "throw", "throws", "import", "package", "null", "true", "false", "this", "super"],
+  sql: ["SELECT", "FROM", "WHERE", "INSERT", "INTO", "VALUES", "UPDATE", "SET", "DELETE", "JOIN", "LEFT", "RIGHT", "INNER", "ON", "GROUP", "BY", "ORDER", "LIMIT", "OFFSET", "AND", "OR", "NOT", "NULL", "AS", "COUNT", "CREATE", "TABLE", "INDEX", "ALTER", "DROP"],
+  bash: ["if", "then", "else", "fi", "for", "do", "done", "while", "case", "esac", "function", "echo", "export", "cd", "return", "local"],
+  go: ["package", "import", "func", "return", "if", "else", "for", "range", "var", "const", "type", "struct", "interface", "map", "go", "defer", "chan", "nil", "true", "false"],
+};
+
+function normalizeLang(lang: string): string {
+  const l = (lang || "").toLowerCase();
+  if (["javascript", "jsx", "js"].includes(l)) return "js";
+  if (["typescript", "tsx", "ts"].includes(l)) return "js";
+  if (["py", "python"].includes(l)) return "python";
+  if (["java", "kotlin"].includes(l)) return "java";
+  if (["sql", "postgresql", "psql"].includes(l)) return "sql";
+  if (["sh", "shell", "zsh", "bash", "powershell", "ps1"].includes(l)) return "bash";
+  if (["go", "golang"].includes(l)) return "go";
+  if (["json"].includes(l)) return "json";
+  return "";
+}
+
+const TOKEN_CLASS = {
+  comment: "text-slate-500 italic",
+  string: "text-emerald-600 dark:text-emerald-400",
+  number: "text-amber-600 dark:text-amber-400",
+  keyword: "text-sky-600 dark:text-sky-400",
+  property: "text-sky-600 dark:text-sky-400",
+};
+
+/** 将代码切分为高亮片段；无法识别的语言按纯文本渲染 */
+function highlightCode(code: string, lang: string): React.ReactNode {
+  const normalized = normalizeLang(lang);
+  if (!normalized) return code;
+
+  if (normalized === "json") {
+    const jsonPattern = /("(?:[^"\\]|\\.)*")(\s*:)?|(\b-?\d+(?:\.\d+)?\b)|(\b(?:true|false|null)\b)/g;
+    const nodes: React.ReactNode[] = [];
+    let last = 0;
+    let match: RegExpExecArray | null;
+    let idx = 0;
+    while ((match = jsonPattern.exec(code)) !== null) {
+      if (match.index > last) nodes.push(code.slice(last, match.index));
+      if (match[1] !== undefined) {
+        nodes.push(
+          <span key={`j${idx++}`} className={match[2] ? TOKEN_CLASS.property : TOKEN_CLASS.string}>
+            {match[1]}
+          </span>
+        );
+        if (match[2]) nodes.push(match[2]);
+      } else if (match[3] !== undefined) {
+        nodes.push(<span key={`j${idx++}`} className={TOKEN_CLASS.number}>{match[3]}</span>);
+      } else if (match[4] !== undefined) {
+        nodes.push(<span key={`j${idx++}`} className={TOKEN_CLASS.keyword}>{match[4]}</span>);
+      }
+      last = match.index + match[0].length;
+    }
+    if (last < code.length) nodes.push(code.slice(last));
+    return nodes;
+  }
+
+  const keywords = KEYWORDS[normalized] ?? [];
+  const keywordSet = new Set(keywords.map((k) => k.toLowerCase()));
+  const commentPrefix = normalized === "python" || normalized === "bash" ? "#" : "//";
+  // 组合匹配：注释 / 字符串 / 数字 / 标识符
+  const tokenPattern = new RegExp(
+    `(${commentPrefix}[^\\n]*)|("(?:[^"\\\\]|\\\\.)*"|'(?:[^'\\\\]|\\\\.)*'|\`(?:[^\`\\\\]|\\\\.)*\`)|(\\b\\d+(?:\\.\\d+)?\\b)|([A-Za-z_$][A-Za-z0-9_$]*)`,
+    "g"
+  );
+  const nodes: React.ReactNode[] = [];
+  let last = 0;
+  let match: RegExpExecArray | null;
+  let idx = 0;
+  while ((match = tokenPattern.exec(code)) !== null) {
+    if (match.index > last) nodes.push(code.slice(last, match.index));
+    const [raw, comment, str, num, word] = match;
+    if (comment) {
+      nodes.push(<span key={`c${idx++}`} className={TOKEN_CLASS.comment}>{raw}</span>);
+    } else if (str) {
+      nodes.push(<span key={`s${idx++}`} className={TOKEN_CLASS.string}>{raw}</span>);
+    } else if (num) {
+      nodes.push(<span key={`n${idx++}`} className={TOKEN_CLASS.number}>{raw}</span>);
+    } else if (word && keywordSet.has(word.toLowerCase())) {
+      nodes.push(<span key={`k${idx++}`} className={TOKEN_CLASS.keyword}>{raw}</span>);
+    } else {
+      nodes.push(raw);
+    }
+    last = match.index + raw.length;
+  }
+  if (last < code.length) nodes.push(code.slice(last));
+  return nodes;
+}
+
+function CodeBlock({ code, lang }: { code: string; lang: string }) {
+  const [copied, setCopied] = React.useState(false);
+
+  async function handleCopy() {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // 剪贴板不可用时保持静默，用户仍可手动选中
+    }
+  }
+
+  return (
+    <div className="my-2 rounded-xl border border-inherit bg-slate-500/10 overflow-hidden">
+      <div className="flex items-center justify-between px-3 py-1.5 border-b border-inherit">
+        <span className="text-[10px] font-mono opacity-60">{lang || "text"}</span>
+        <button
+          type="button"
+          onClick={handleCopy}
+          className="text-[10px] px-2 py-0.5 rounded-md hover:bg-slate-500/20 transition-colors"
+          aria-label="复制代码块"
+        >
+          {copied ? "已复制" : "复制"}
+        </button>
+      </div>
+      <pre className="p-3 overflow-x-auto text-xs font-mono leading-relaxed">
+        <code className="whitespace-pre">{highlightCode(code, lang)}</code>
+      </pre>
+    </div>
+  );
+}
+
 /**
  * 轻量 Markdown 渲染器（A-1）：
  * - 不依赖第三方库、不使用 dangerouslySetInnerHTML，纯 React 节点天然防 XSS；
@@ -99,29 +227,32 @@ function renderTable(rows: string[], keyPrefix: string, ctx: InlineCtx): React.R
   );
   const [header, ...body] = cells;
   return (
-    <div key={`${keyPrefix}-tbl`} className="my-2 overflow-x-auto rounded-xl border border-inherit">
-      <table className="w-full text-left text-xs border-collapse">
-        <thead>
-          <tr className="border-b border-inherit bg-slate-500/5">
-            {header.map((h, i) => (
-              <th key={i} className="px-3 py-2 font-semibold">
-                {renderInline(h, `${keyPrefix}-th${i}`, ctx)}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {body.map((row, ri) => (
-            <tr key={ri} className="border-b border-inherit last:border-b-0">
-              {header.map((_, ci) => (
-                <td key={ci} className="px-3 py-1.5 align-top">
-                  {renderInline(row[ci] ?? "", `${keyPrefix}-td${ri}-${ci}`, ctx)}
-                </td>
+    <div key={`${keyPrefix}-tbl`} className="my-2">
+      <p className="sm:hidden text-[10px] opacity-60 mb-1">表格较宽，可左右滑动查看完整列</p>
+      <div className="overflow-x-auto rounded-xl border border-inherit">
+        <table className="w-full text-left text-xs border-collapse">
+          <thead>
+            <tr className="border-b border-inherit bg-slate-500/5">
+              {header.map((h, i) => (
+                <th key={i} className="px-3 py-2 font-semibold">
+                  {renderInline(h, `${keyPrefix}-th${i}`, ctx)}
+                </th>
               ))}
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {body.map((row, ri) => (
+              <tr key={ri} className="border-b border-inherit last:border-b-0">
+                {header.map((_, ci) => (
+                  <td key={ci} className="px-3 py-1.5 align-top">
+                    {renderInline(row[ci] ?? "", `${keyPrefix}-td${ri}-${ci}`, ctx)}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }
@@ -159,15 +290,7 @@ export function MarkdownView({
         i++;
       }
       if (i < lines.length) i++; // 跳过闭合 ```
-      blocks.push(
-        <pre
-          key={`md-${key++}`}
-          className="my-2 p-3 rounded-xl bg-slate-500/10 overflow-x-auto text-xs font-mono leading-relaxed"
-        >
-          {lang && <div className="text-[10px] opacity-60 mb-1">{lang}</div>}
-          <code className="whitespace-pre">{codeLines.join("\n")}</code>
-        </pre>
-      );
+      blocks.push(<CodeBlock key={`md-${key++}`} code={codeLines.join("\n")} lang={lang} />);
       continue;
     }
 

@@ -66,12 +66,22 @@ export interface SearchDebugChunk {
   fulltextScore?: number;
   rerankScore?: number;
   score?: number;
+  /** 是否低于本次生效的相关性阈值（P1-3） */
+  belowThreshold?: boolean;
 }
 
 export interface SearchDebugResponse {
   chunks: SearchDebugChunk[];
   latencyMs?: number;
   query?: string;
+  /** 本次生效的检索参数回显 */
+  minScore?: number;
+  vectorWeight?: number;
+  lexicalWeight?: number;
+  hitCount?: number;
+  embeddingModel?: string;
+  embeddingDimension?: number;
+  rerankMode?: "external" | "lexical" | string;
 }
 
 export interface DocumentChunk {
@@ -100,6 +110,8 @@ export interface McpTool {
   method?: string;
   headers?: Record<string, string> | null;
   timeoutMs?: number;
+  /** 是否启用（P2-7）：禁用后 Agent 不再加载/调用 */
+  enabled?: boolean;
   createdAt?: string;
 }
 
@@ -176,7 +188,7 @@ function noteSlowStart() {
   const timer = window.setTimeout(() => {
     slowRequestCount++;
     window.dispatchEvent(new CustomEvent("nexusrag:slow-network", { detail: slowRequestCount }));
-  }, 8000);
+  }, 6000);
   return () => {
     window.clearTimeout(timer);
     if (slowRequestCount > 0) {
@@ -336,12 +348,30 @@ export const api = {
   deleteAccount: () => request<void>("/api/auth/account", { method: "DELETE" }),
 
   /* ---------------- 管理员控制台（M-1） ---------------- */
-  adminListUsers: () =>
-    request<Array<{ id: number; username: string; email: string; role: string; tenantId: number; createdAt: string }>>(
-      "/api/admin/users"
-    ),
-  adminStats: () =>
-    request<Record<string, number>>("/api/admin/stats"),
+  adminListUsers: (params: { q?: string; role?: string; page?: number; size?: number } = {}) => {
+    const search = new URLSearchParams();
+    if (params.q) search.set("q", params.q);
+    if (params.role) search.set("role", params.role);
+    if (params.page) search.set("page", String(params.page));
+    if (params.size) search.set("size", String(params.size));
+    const qs = search.toString();
+    return request<{
+      items: Array<{
+        id: number;
+        username: string;
+        email: string;
+        role: string;
+        tenantId: number;
+        lastLoginAt?: string | null;
+        createdAt: string;
+      }>;
+      total: number;
+      page: number;
+      size: number;
+    }>(`/api/admin/users${qs ? `?${qs}` : ""}`);
+  },
+  adminStats: (range: "all" | "7d" | "30d" = "all") =>
+    request<Record<string, string | number>>(`/api/admin/stats?range=${range}`),
   adminResetPassword: (userId: number) =>
     request<{ username: string; tempPassword: string }>(`/api/admin/users/${userId}/reset-password`, {
       method: "POST",
@@ -464,6 +494,22 @@ export const api = {
       body: JSON.stringify(data),
     }),
 
+  updateMcpTool: (
+    name: string,
+    data: Pick<McpTool, "name" | "description" | "endpointUrl"> &
+      Partial<Pick<McpTool, "method" | "headers" | "timeoutMs">>
+  ) =>
+    request<McpTool>(`/api/mcp/tools/${encodeURIComponent(name)}`, {
+      method: "PUT",
+      body: JSON.stringify(data),
+    }),
+
+  toggleMcpTool: (name: string, enabled: boolean) =>
+    request<McpTool>(`/api/mcp/tools/${encodeURIComponent(name)}/enabled`, {
+      method: "PATCH",
+      body: JSON.stringify({ enabled }),
+    }),
+
   testMcpTool: (name: string, args: Record<string, unknown> = {}) =>
     request<{ name: string; ok: boolean; result: string }>(
       `/api/mcp/tools/${encodeURIComponent(name)}/test`,
@@ -476,10 +522,15 @@ export const api = {
     }),
 
   /* ---------------- 检索调试与评估 ---------------- */
-  searchDebug: (kbId: number, query: string, topK = 5) =>
+  searchDebug: (
+    kbId: number,
+    query: string,
+    topK = 5,
+    options: { minScore?: number; vectorWeight?: number } = {}
+  ) =>
     request<SearchDebugResponse>(`/api/kb/${kbId}/search-debug`, {
       method: "POST",
-      body: JSON.stringify({ query, topK }),
+      body: JSON.stringify({ query, topK, ...options }),
     }),
 
   getDocumentChunks: (kbId: number, docId: number) =>

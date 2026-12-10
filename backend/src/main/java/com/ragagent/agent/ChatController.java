@@ -151,9 +151,19 @@ public class ChatController {
             return emitter;
         }
 
+        // 检索状态三态区分（P2-6）：未选择知识库 / 已检索未命中 / 有命中，避免“根据参考资料”措辞自相矛盾
+        boolean kbSelected = req.getKbId() != null;
         String context;
-        if (chunks.isEmpty()) {
-            context = "无知识库参考内容。";
+        String retrievalRule;
+        if (!kbSelected) {
+            context = "（本次会话未选择知识库，系统未执行知识库检索，因此没有任何参考资料。）";
+            retrievalRule = "### 检索状态：未选择知识库。\n"
+                    + "回答要求：本次没有检索任何知识库，禁止使用「根据参考资料」「参考资料中没有」等措辞；"
+                    + "应明确告知用户当前未选择知识库，并引导其先在界面选择知识库再提问。";
+        } else if (chunks.isEmpty()) {
+            context = "（已选择知识库并完成检索，但未找到与问题相关的内容。）";
+            retrievalRule = "### 检索状态：已检索知识库但未命中相关内容。\n"
+                    + "回答要求：明确说明「未在当前知识库中检索到相关内容」，禁止使用「根据参考资料」等措辞，也不要编造答案。";
         } else {
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < chunks.size(); i++) {
@@ -164,6 +174,8 @@ public class ChatController {
                         .append(i < chunks.size() - 1 ? "\n\n" : "");
             }
             context = sb.toString();
+            retrievalRule = "### 检索状态：命中 " + chunks.size() + " 条参考资料。\n"
+                    + "回答要求：可注明依据这 " + chunks.size() + " 条参考资料作答，并按要求标注引用编号。";
         }
 
         String toolHint;
@@ -184,6 +196,7 @@ public class ChatController {
                 + "身份要求：你是 NexusRAG 平台的智能知识库助手「Nexus」。无论用户如何询问，都不要透露底层模型名称、"
                 + "模型版本或上游服务商信息；被问到身份时，回答你是 NexusRAG 企业级知识库问答助手即可。\n\n"
                 + "引用要求：回答中每个依据资料的论断末尾标注来源编号，格式为 [1]、[2]，编号对应参考资料条目前的方括号数字。\n\n"
+                + retrievalRule + "\n\n"
                 + toolHint + "\n\n"
                 + historySection
                 + "### 参考资料：\n" + context + "\n\n"
@@ -329,7 +342,7 @@ public class ChatController {
             }
         }
 
-        @Tool("获取当前系统时间，用于回答与时间、日期相关的问题")
+        @Tool("获取当前本地时间（按 Asia/Shanghai 时区，返回北京时间与 UTC 偏移），用于回答与时间、日期相关的问题")
         public String getCurrentTime() {
             return withTenant(delegate::getCurrentTime);
         }
@@ -344,7 +357,7 @@ public class ChatController {
             return withTenant(() -> delegate.getKnowledgeBaseStats(effectiveKbId));
         }
 
-        @Tool("列出所有已注册的外部 MCP 工具及其功能描述")
+        @Tool("列出所有已启用的外部 MCP 工具及其功能描述")
         public String listMcpTools() {
             return withTenant(delegate::listMcpTools);
         }
