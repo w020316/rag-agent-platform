@@ -17,6 +17,8 @@ import {
   Share2,
   Sparkles,
   Square,
+  ThumbsDown,
+  ThumbsUp,
   Trash2,
   Wrench,
   X,
@@ -36,6 +38,10 @@ interface ChatMessage {
   stopped?: boolean;
   error?: string;
   kbUsed?: boolean;
+  /** 落库消息 ID（>0 时可用于点赞/点踩反馈） */
+  serverId?: number;
+  /** 回答反馈：like / dislike / null */
+  feedback?: string | null;
   /** ISO 时间戳：JSON 导出审计用（缺失内容 #17） */
   createdAt?: string;
 }
@@ -112,6 +118,10 @@ export default function ChatPage() {
   const [sharePassword, setSharePassword] = useState("");
   const [shareList, setShareList] = useState<ShareListItem[]>([]);
   const [shareBusy, setShareBusy] = useState(false);
+  /** 分享生成失败信息（P0-2）：持久展示在面板内，支持直接重试 */
+  const [shareError, setShareError] = useState<string | null>(null);
+  /** 当前租户已启用的 MCP 工具名（Agent 能力可见化） */
+  const [availableTools, setAvailableTools] = useState<string[]>([]);
   /** 引用阈值：0 表示展示全部引用；勾选「仅展示达标引用」时使用服务端阈值 */
   const [citationThreshold, setCitationThreshold] = useState(0);
   const [citationOnlyQualified, setCitationOnlyQualified] = useState(false);
@@ -123,6 +133,10 @@ export default function ChatPage() {
   const abortRef = useRef<AbortController | null>(null);
   // 新建会话时跳过一次 history 拉取，避免空数组覆盖乐观插入的消息
   const skipHistoryLoadRef = useRef(false);
+  // 同步提交锁（P0-1）：setState 异步生效，事件双触发时 streaming 判断挡不住；
+  // 在事件处理入口同步置位，同一时刻只允许一次提交，配合 3s 内同文去重双保险
+  const submitLockRef = useRef(false);
+  const lastSubmitRef = useRef<{ text: string; at: number } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -144,10 +158,12 @@ export default function ChatPage() {
           setMessages(
             list.map((m) => ({
               id: String(m.id),
+              serverId: m.id,
               role: m.role,
               content: m.content,
               citations: m.citations,
               toolCalls: m.toolCalls,
+              feedback: m.feedback ?? null,
               createdAt: m.createdAt,
             }))
           );
@@ -198,6 +214,26 @@ export default function ChatPage() {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
+  // Agent 能力可见化：加载当前租户已启用的 MCP 工具名（缺失功能 #1）
+  useEffect(() => {
+    let cancelled = false;
+    api.listMcpTools()
+      .then((list) => {
+        if (!cancelled) {
+          const names = (Array.isArray(list) ? list : [])
+            .filter((t) => t.enabled !== false)
+            .map((t) => t.name);
+          setAvailableTools(names);
+        }
+      })
+      .catch(() => {
+        // 静默失败：工具列表加载不影响聊天主链路
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   async function handleSend(e: React.FormEvent) {
     e.preventDefault();
     if (!input.trim() || streaming) return;
@@ -225,7 +261,35 @@ export default function ChatPage() {
     questionText: string,
     opts?: { truncateFrom?: number; isRetry?: boolean; allowRecover?: boolean }
   ) {
-    if (!questionText || streaming) return;
+    if (!questionText) return;
+    // P0-1：同步提交锁 + 短窗口同文去重。streaming 是异步 setState，
+    // 双触发事件（按钮 click 与表单 submit 连发）能在同一渲染周期内都通过
+    // streaming 判断，必须用 ref 同步拦截，否则同一条消息会发送两次。
+    if (submitLockRef.current) return;
+    const now = Date.now();
+    if (
+      !opts?.isRetry &&
+      opts?.truncateFrom == null &&
+      lastSubmitRef.current &&
+      lastSubmitRef.current.text === questionText &&
+      now - lastSubmitRef.current.at < 3000
+    ) {
+      return;
+    }
+    submitLockRef.current = true;
+    lastSubmitRef.current = { text: questionText, at: now };
+    try {
+      await doSubmitQuestion(questionText, opts);
+    } finally {
+      submitLockRef.current = false;
+    }
+  }
+
+  async function doSubmitQuestion(
+    questionText: string,
+    opts?: { truncateFrom?: number; isRetry?: boolean; allowRecover?: boolean }
+  ) {
+    if (streaming) return;
     // 记录提问前是否复用了已有会话：用于识别「会话已失效」并自动重建
     const existingConversationId = activeConversationId;
     let convId = existingConversationId;
@@ -303,10 +367,16 @@ export default function ChatPage() {
               )
             );
           },
-          onDone: () => {
+          onDone: (payload) => {
             clearTimeout(coldTimer);
             setColdStartHint(false);
             setStreaming(false);
+            // 回填落库消息 ID，供点赞/点踩反馈定位（无会话或空回答时为 -1）
+            if (payload?.messageId && payload.messageId > 0) {
+              setMessages((prev) =>
+                prev.map((m) => (m.id === assistantId ? { ...m, serverId: payload.messageId } : m))
+              );
+            }
           },
           onError: (err) => {
             clearTimeout(coldTimer);
@@ -356,7 +426,8 @@ export default function ChatPage() {
       skipHistoryLoadRef.current = true;
       setActiveConversationId(null);
       showToast("原会话已失效，已自动新建会话并重新提问", "info");
-      await submitQuestion(questionText, { isRetry: opts?.isRetry, allowRecover: false });
+      // 在同一提交锁内直接重发（submitQuestion 会被锁拦截）
+      await doSubmitQuestion(questionText, { isRetry: opts?.isRetry, allowRecover: false });
     }
   }
 
@@ -474,6 +545,7 @@ ${rows}
       return;
     }
     setShareBusy(true);
+    setShareError(null);
     try {
       const info = await api.shareConversation(activeConversationId, {
         expiresInHours: shareExpiry > 0 ? shareExpiry : null,
@@ -491,7 +563,10 @@ ${rows}
       }
       loadShareList();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "生成分享链接失败");
+      // P0-2：失败信息持久展示在分享面板内（带重试入口），不再只靠转瞬即逝的 toast
+      const message = err instanceof Error ? err.message : "生成分享链接失败";
+      setShareError(message);
+      showToast(message, "error");
     } finally {
       setShareBusy(false);
     }
@@ -572,6 +647,36 @@ ${rows}
       setTimeout(() => setCopiedId((prev) => (prev === msgId ? null : prev)), 1800);
     } catch {
       showToast("复制失败，请手动选择文本复制", "error");
+    }
+  }
+
+  /** 回答反馈闭环：对助手消息点赞/点踩（再次点击同一按钮可撤销） */
+  async function handleFeedback(msg: ChatMessage, value: "like" | "dislike") {
+    if (!activeConversationId) {
+      showToast("未保存的临时会话暂不支持反馈，请先创建会话", "info");
+      return;
+    }
+    const serverId = msg.serverId;
+    if (!serverId || serverId <= 0) {
+      showToast("该回答尚未保存，暂时无法反馈", "info");
+      return;
+    }
+    const next = msg.feedback === value ? null : value;
+    const previous = msg.feedback ?? null;
+    setMessages((prev) =>
+      prev.map((m) => (m.id === msg.id ? { ...m, feedback: next } : m))
+    );
+    try {
+      await api.setMessageFeedback(activeConversationId, serverId, next);
+      showToast(
+        next === "like" ? "已点赞，感谢反馈" : next === "dislike" ? "已点踩，感谢反馈" : "已撤销反馈",
+        "success"
+      );
+    } catch (err) {
+      setMessages((prev) =>
+        prev.map((m) => (m.id === msg.id ? { ...m, feedback: previous } : m))
+      );
+      showToast(err instanceof Error ? err.message : "反馈提交失败");
     }
   }
 
@@ -837,6 +942,32 @@ ${rows}
                           <RotateCcw className="w-3.5 h-3.5" />
                           <span>重新生成</span>
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => handleFeedback(msg, "like")}
+                          className={`px-2 py-1 rounded-lg text-[11px] inline-flex items-center gap-1 transition-colors hover:bg-slate-500/10 ${
+                            msg.feedback === "like" ? "text-[#059669]" : subtleText
+                          }`}
+                          aria-label="点赞该回答"
+                          aria-pressed={msg.feedback === "like"}
+                          title="回答有帮助，点个赞"
+                        >
+                          <ThumbsUp className="w-3.5 h-3.5" />
+                          <span>{msg.feedback === "like" ? "已赞" : "赞"}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleFeedback(msg, "dislike")}
+                          className={`px-2 py-1 rounded-lg text-[11px] inline-flex items-center gap-1 transition-colors hover:bg-slate-500/10 ${
+                            msg.feedback === "dislike" ? "text-[#DC2626]" : subtleText
+                          }`}
+                          aria-label="点踩该回答"
+                          aria-pressed={msg.feedback === "dislike"}
+                          title="回答不准确或没用，点个踩"
+                        >
+                          <ThumbsDown className="w-3.5 h-3.5" />
+                          <span>{msg.feedback === "dislike" ? "已踩" : "踩"}</span>
+                        </button>
                       </div>
                     )}
 
@@ -1011,6 +1142,11 @@ ${rows}
                     setSelectedKbId(e.target.value ? Number(e.target.value) : null)
                   }
                   aria-label="选择知识库"
+                  title={
+                    selectedKbId
+                      ? "当前回答将基于所选知识库检索并标注引用来源"
+                      : "未选择知识库：回答不基于任何资料，也不会提供引用来源"
+                  }
                   className={`text-xs py-1 pr-2 rounded-md bg-transparent focus:outline-none max-w-[160px] truncate ${subtleText}`}
                 >
                   <option value="">不使用知识库</option>
@@ -1020,13 +1156,33 @@ ${rows}
                     </option>
                   ))}
                 </select>
+                {/* 知识库状态引导：空库 / 未选择 / 全空三态 */}
+                {selectedKbId && kbDocCount === 0 && (
+                  <span className="text-[11px] text-[#D97706]">
+                    当前知识库暂无文档，请先到「知识库」页上传
+                  </span>
+                )}
+                {!selectedKbId && knowledgeBases.length === 0 && (
+                  <a
+                    href="/kb"
+                    className="text-[11px] text-[#D97706] hover:underline"
+                    title="创建并上传文档后即可基于资料问答"
+                  >
+                    还没有知识库，去创建 →
+                  </a>
+                )}
+                {!selectedKbId && knowledgeBases.length > 0 && (
+                  <span className={`text-[11px] ${subtleText}`} title="选择知识库后，回答会基于库内资料并标注引用来源">
+                    未引用资料：回答不基于知识库，也不会标注引用来源
+                  </span>
+                )}
               </div>
               {/* C-7：TopK 与检索调试页口径统一（1–20），附说明 */}
               <select
                 value={topK}
                 onChange={(e) => setTopK(Number(e.target.value))}
                 aria-label="检索 TopK"
-                title="TopK：每次检索召回的分块数量，越大召回越多，低相关分块仍会被相关性阈值过滤"
+                title="TopK：每次检索召回的分块数量。召回后仍会按服务端相关性阈值（默认 0.20）过滤，低分块会被丢弃，因此实际引用数可能少于 TopK；可在「检索调试」页查看每个分块的得分"
                 className={`text-xs py-1 px-1.5 rounded-md bg-transparent focus:outline-none ${subtleText}`}
               >
                 {[1, 2, 4, 6, 8, 10, 12, 15, 20].map((k) => (
@@ -1075,6 +1231,16 @@ ${rows}
                   {retrievalMeta.minScore.toFixed(2)}
                   {" · 命中 "}
                   {retrievalMeta.citedCount}
+                </span>
+              )}
+              {/* Agent 工具调用可见入口：展示当前可被回答调用的 MCP 工具 */}
+              {availableTools.length > 0 && (
+                <span
+                  className={`text-[11px] inline-flex items-center gap-1 px-2 py-0.5 rounded-md ${subtleText}`}
+                  title={`Agent 在回答时可根据问题自动调用以下工具：\n${availableTools.join("、")}`}
+                >
+                  <Wrench className="w-3 h-3" />
+                  {availableTools.length} 个工具可用
                 </span>
               )}
             </div>
@@ -1169,6 +1335,24 @@ ${rows}
                 {shareBusy ? "处理中..." : shareToken ? "更新分享设置" : "生成分享链接"}
               </button>
             </div>
+
+            {/* P0-2：失败信息持久展示，避免冷启动期间无限「处理中...」且无重试入口 */}
+            {shareError && (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center gap-2 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs"
+              >
+                <span className="flex-1 min-w-0">生成失败：{shareError}</span>
+                <button
+                  type="button"
+                  onClick={handleCreateShare}
+                  disabled={shareBusy}
+                  className="px-3 py-1 rounded-lg bg-[#2563EB] hover:bg-blue-500 disabled:opacity-40 text-white text-[11px] font-medium shrink-0"
+                >
+                  重试
+                </button>
+              </div>
+            )}
 
             {shareToken ? (
               <>

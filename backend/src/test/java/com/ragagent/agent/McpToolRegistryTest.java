@@ -23,7 +23,7 @@ class McpToolRegistryTest {
 
     @Test
     void registerAndUnregisterTool_shouldManageRegistry() {
-        registry.registerTool(TENANT, "weather", "Query weather", "https://api.example.com/mcp", "get", null, null);
+        registry.registerTool(TENANT, "weather", "Query weather", "https://api.example.com/mcp", "get", null, null, null);
         List<McpToolRegistry.McpToolDefinition> list = registry.listTools(TENANT);
         assertEquals(1, list.size());
         assertEquals("GET", list.get(0).getMethod());
@@ -34,8 +34,8 @@ class McpToolRegistryTest {
 
     @Test
     void tools_shouldBeIsolatedByTenant() {
-        registry.registerTool(TENANT, "toolA", "A", "https://api.example.com/a", "POST", null, null);
-        registry.registerTool(43L, "toolB", "B", "https://api.example.com/b", "POST", null, null);
+        registry.registerTool(TENANT, "toolA", "A", "https://api.example.com/a", "POST", null, null, null);
+        registry.registerTool(43L, "toolB", "B", "https://api.example.com/b", "POST", null, null, null);
 
         assertEquals(1, registry.listTools(TENANT).size());
         assertEquals("toolA", registry.listTools(TENANT).get(0).getName());
@@ -50,14 +50,29 @@ class McpToolRegistryTest {
     @Test
     void registerTool_shouldRejectNonHttpOrMetadataUrl() {
         assertThrows(BizException.class, () ->
-                registry.registerTool(TENANT, "bad", "Bad scheme", "file:///etc/passwd", "POST", null, null));
+                registry.registerTool(TENANT, "bad", "Bad scheme", "file:///etc/passwd", "POST", null, null, null));
         assertThrows(BizException.class, () ->
-                registry.registerTool(TENANT, "ssrf", "Metadata", "http://169.254.169.254/latest/meta-data/", "GET", null, null));
+                registry.registerTool(TENANT, "ssrf", "Metadata", "http://169.254.169.254/latest/meta-data/", "GET", null, null, null));
         assertThrows(BizException.class, () ->
-                registry.registerTool(TENANT, "lan10", "Private 10", "http://10.0.0.1:8080/hook", "POST", null, null));
+                registry.registerTool(TENANT, "lan10", "Private 10", "http://10.0.0.1:8080/hook", "POST", null, null, null));
         assertThrows(BizException.class, () ->
-                registry.registerTool(TENANT, "lan172", "Private 172", "http://172.16.5.1/hook", "POST", null, null));
+                registry.registerTool(TENANT, "lan172", "Private 172", "http://172.16.5.1/hook", "POST", null, null, null));
         assertThrows(BizException.class, () ->
-                registry.registerTool(TENANT, "lan192", "Private 192", "http://192.168.1.1/hook", "POST", null, null));
+                registry.registerTool(TENANT, "lan192", "Private 192", "http://192.168.1.1/hook", "POST", null, null, null));
+    }
+
+    @Test
+    void registerTool_shouldValidateInputSchema() {
+        // 非法 JSON 的 Schema 应被拒绝
+        assertThrows(BizException.class, () ->
+                registry.registerTool(TENANT, "schemaBad", "Bad schema", "https://api.example.com/x", "POST", null, null, "{not-json"));
+        // 非 JSON 对象的 Schema 应被拒绝
+        assertThrows(BizException.class, () ->
+                registry.registerTool(TENANT, "schemaArr", "Array schema", "https://api.example.com/x", "POST", null, null, "[1,2]"));
+        // 合法 Schema 应被接受并保留
+        registry.registerTool(TENANT, "schemaOk", "Ok schema", "https://api.example.com/x", "POST", null, null,
+                "{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}}}");
+        assertEquals("{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}}}",
+                registry.getTool(TENANT, "schemaOk").getInputSchema());
     }
 }

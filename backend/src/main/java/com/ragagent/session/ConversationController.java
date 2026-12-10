@@ -60,6 +60,8 @@ public class ConversationController {
         private String content;
         private List<HybridSearchService.RetrievedChunk> citations;
         private List<Map<String, Object>> toolCalls;
+        /** 回答反馈：like / dislike / null */
+        private String feedback;
         private LocalDateTime createdAt;
     }
 
@@ -78,10 +80,41 @@ public class ConversationController {
                         m.getContent(),
                         parseCitations(m.getCitations()),
                         parseToolCalls(m.getToolCalls()),
+                        m.getFeedback(),
                         m.getCreatedAt()
                 ))
                 .toList();
         return ApiResponse.ok(items);
+    }
+
+    @Data
+    public static class FeedbackReq {
+        /** like / dislike；传空清除反馈 */
+        private String feedback;
+    }
+
+    /** 回答反馈闭环：对会话内的助手消息点赞/点踩 */
+    @PostMapping("/{id}/messages/{messageId}/feedback")
+    public ApiResponse<Map<String, Object>> setMessageFeedback(@PathVariable Long id,
+                                                               @PathVariable Long messageId,
+                                                               @RequestBody(required = false) FeedbackReq req) {
+        // 会话归属校验（租户 + 用户），防止横向越权
+        conversationService.getConversation(id, TenantContext.getTenantId(), TenantContext.getUserId());
+        String feedback = req != null && req.getFeedback() != null && !req.getFeedback().isBlank()
+                ? req.getFeedback().trim().toLowerCase() : null;
+        if (feedback != null && !"like".equals(feedback) && !"dislike".equals(feedback)) {
+            throw new com.ragagent.common.BizException(400, "feedback 仅支持 like / dislike / 空");
+        }
+        int updated = jdbcTemplate.update(
+                "UPDATE message SET feedback = ? WHERE id = ? AND conversation_id = ?",
+                feedback, messageId, id);
+        if (updated == 0) {
+            throw new com.ragagent.common.BizException(404, "消息不存在或不属于当前会话");
+        }
+        Map<String, Object> data = new java.util.LinkedHashMap<>();
+        data.put("messageId", messageId);
+        data.put("feedback", feedback);
+        return ApiResponse.ok(data);
     }
 
     private List<HybridSearchService.RetrievedChunk> parseCitations(String json) {

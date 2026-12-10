@@ -135,6 +135,12 @@ public class AdminController {
         stats.put("rangeConversationCount", jdbcTemplate.queryForObject("SELECT COUNT(*) FROM conversation" + where, Long.class));
         stats.put("rangeMessageCount", jdbcTemplate.queryForObject("SELECT COUNT(*) FROM message" + where, Long.class));
         stats.put("rangeTraceCount", jdbcTemplate.queryForObject("SELECT COUNT(*) FROM rag_trace" + where, Long.class));
+
+        // 回答反馈沉淀：点赞/点踩计数（反馈闭环数据入口）
+        stats.put("likeCount", jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM message WHERE feedback = 'like'", Long.class));
+        stats.put("dislikeCount", jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM message WHERE feedback = 'dislike'", Long.class));
         return ApiResponse.ok(stats);
     }
 

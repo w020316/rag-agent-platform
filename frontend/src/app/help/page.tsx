@@ -25,7 +25,7 @@ const FAQ = [
   },
   {
     q: "MCP 工具调用失败怎么办？",
-    a: "在「MCP 工具」页点击工具卡片的试运行按钮做健康检查，试运行结果面板会展示完整响应、耗时与状态。常见原因：端点需要鉴权（请在工具的进阶配置里添加 Authorization 等请求头）、目标服务限流、超时时间过短。",
+    a: "在「MCP 工具」页点击工具卡片的试运行按钮做健康检查，试运行参数会按「参数 Schema」自动生成示例值，可编辑后重跑；结果面板会展示完整响应、耗时与状态。常见原因：端点需要鉴权（请在工具的进阶配置里添加 Authorization 等请求头）、目标服务限流、超时时间过短。注册工具时建议填写参数 Schema（JSON Schema 格式），这样 Agent 在对话中能准确构造调用参数。",
   },
   {
     q: "引用角标和「参考来源」是什么关系？",
@@ -150,7 +150,7 @@ export default function PublicHelpPage() {
         </Link>
       </header>
 
-      <div className="flex-1 overflow-y-auto p-4 md:p-8 max-w-3xl w-full mx-auto space-y-6">
+      <main className="flex-1 overflow-y-auto p-4 md:p-8 max-w-3xl w-full mx-auto space-y-6">
         {/* 快速上手 */}
         <section className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
           <h2 className="text-sm font-semibold flex items-center gap-2">
@@ -176,6 +176,40 @@ export default function PublicHelpPage() {
             第三方系统可使用 API Key 调用平台能力。密钥在「个人中心 → API Key」创建，明文仅展示一次。
           </p>
           <MarkdownView content={API_DOC} />
+        </section>
+
+        {/* 管理控制台与检索评估方法（缺失内容 #6：管理员视角文档） */}
+        <section className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
+          <h2 className="text-sm font-semibold flex items-center gap-2">
+            <BookOpen className="w-4 h-4 text-[#2563EB]" />
+            管理控制台与检索评估
+          </h2>
+          <div className="text-xs leading-relaxed space-y-3">
+            <div>
+              <p className="font-medium mb-1">管理控制台（仅全局管理员可见）</p>
+              <ul className="list-disc list-inside space-y-1 opacity-90">
+                <li>用量统计与趋势：按时间范围查看用户 / 知识库 / 会话 / 消息 / 检索的新增量，以及点赞 / 点踩反馈计数。</li>
+                <li>系统健康：数据库连通性、请求失败率、24 小时平均检索耗时。</li>
+                <li>阈值与限流：可在线调整相关性阈值与每分钟请求限流，保存后即时生效，无需重启。</li>
+                <li>用户管理：角色调整（user / admin）、重置密码（生成一次性临时密码）、启用 / 禁用 / 删除账号；所有敏感操作都会记录在审计日志中。</li>
+                <li>审计日志：记录重置密码、账号启停、知识库删除、邀请管理、成员角色变更等关键操作，可按动作 / 关键字 / 时间筛选。</li>
+              </ul>
+            </div>
+            <div>
+              <p className="font-medium mb-1">检索质量评估方法</p>
+              <ul className="list-disc list-inside space-y-1 opacity-90">
+                <li>
+                  <b>Precision@K</b>：在标注过的检索结果中，判断为相关的比例。例如 Top-5 中标注 4 条且 3 条相关，Precision@5 = 3/4 = 0.75，衡量「返回的结果有多少是靠谱的」。
+                </li>
+                <li>
+                  <b>MRR（平均倒数排名）</b>：第一条相关结果出现位置的倒数。排第 1 位得 1.0、第 2 位得 0.5、未命中得 0，衡量「正确答案排得靠不靠前」。
+                </li>
+                <li>沉淀方式：在「检索调试」页执行检索并标注相关性后保存评估；也可在 RAG Traces 表中一键「沉淀」，把线上真实问答转为评估用例（默认把命中分块标注为相关，可复核调整）。</li>
+                <li>批量回归：在「检索调试」页创建评测批次（问题 | 期望分块 ID），对比不同版本批次的 Precision / MRR 变化，用于验证阈值或模型调整的效果。</li>
+                <li>阈值影响：服务端相关性阈值（默认 0.20）会过滤低分分块——调高会减少引用但更精准，调低会召回更多但可能引入弱相关引用。</li>
+              </ul>
+            </div>
+          </div>
         </section>
 
         {/* 密码找回（登录页「忘记密码」入口锚点） */}
@@ -232,7 +266,7 @@ export default function PublicHelpPage() {
             <li className={subtleText}>平台功能问题请在反馈中附上：操作页面、时间点与问题截图，便于快速定位。</li>
           </ul>
         </section>
-      </div>
+      </main>
     </div>
   );
 }

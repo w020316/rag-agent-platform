@@ -231,6 +231,8 @@ public class ChatController {
         StringBuilder fullResponse = new StringBuilder();
         AtomicBoolean saved = new AtomicBoolean(false);
         java.util.concurrent.atomic.AtomicInteger tokenUsage = new java.util.concurrent.atomic.AtomicInteger(0);
+        /** 本次落库的助手消息 ID：随 done 事件回传前端，用于点赞/点踩反馈定位 */
+        java.util.concurrent.atomic.AtomicLong savedMessageId = new java.util.concurrent.atomic.AtomicLong(-1);
         // 工具调用过程随会话持久化（M-1）：重新进入历史会话可回溯推理过程
         List<Map<String, Object>> toolCallRecords = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
         Runnable persistAssistant = () -> {
@@ -238,7 +240,10 @@ public class ChatController {
                 if (conversationId != null) {
                     String content = fullResponse.toString();
                     if (!content.isEmpty()) {
-                        conversationService.saveAssistantMessage(conversationId, content, chunks, toolCallRecords);
+                        Message savedMsg = conversationService.saveAssistantMessage(conversationId, content, chunks, toolCallRecords);
+                        if (savedMsg != null && savedMsg.getId() != null) {
+                            savedMessageId.set(savedMsg.getId());
+                        }
                     }
                 }
                 List<Long> chunkIds = chunks.stream().map(HybridSearchService.RetrievedChunk::getChunkId).toList();
@@ -310,7 +315,9 @@ public class ChatController {
                     }
                     persistAssistant.run();
                     try {
-                        emitter.send(SseEmitter.event().name("done").data("[DONE]"));
+                        // done 事件携带落库消息 ID（无会话或空回答时为 -1），前端用于反馈定位
+                        emitter.send(SseEmitter.event().name("done")
+                                .data(Map.of("messageId", savedMessageId.get())));
                         emitter.complete();
                     } catch (IOException e) {
                         emitter.completeWithError(e);

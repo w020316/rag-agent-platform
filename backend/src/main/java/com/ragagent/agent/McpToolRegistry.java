@@ -56,6 +56,8 @@ public class McpToolRegistry {
         private Integer timeoutMs;
         /** 是否启用（P2-7）：禁用后 Agent 不再加载/调用 */
         private Boolean enabled;
+        /** 参数 Schema（JSON Schema 文本）：Agent 据此构造调用参数 */
+        private String inputSchema;
     }
 
     private static String key(Long tenantId, String name) {
@@ -66,7 +68,7 @@ public class McpToolRegistry {
     public void loadPersistedTools() {
         try {
             List<Map<String, Object>> rows = jdbcTemplate.queryForList(
-                    "SELECT tenant_id, name, description, endpoint_url, method, headers, timeout_ms, enabled FROM mcp_tool");
+                    "SELECT tenant_id, name, description, endpoint_url, method, headers, timeout_ms, enabled, input_schema FROM mcp_tool");
             if (rows != null) {
                 for (Map<String, Object> row : rows) {
                     Long tenantId = ((Number) row.get("tenant_id")).longValue();
@@ -77,7 +79,8 @@ public class McpToolRegistry {
                             (String) row.get("method"),
                             parseHeadersJson((String) row.get("headers")),
                             row.get("timeout_ms") != null ? ((Number) row.get("timeout_ms")).intValue() : 10000,
-                            row.get("enabled") == null || Boolean.TRUE.equals(row.get("enabled")));
+                            row.get("enabled") == null || Boolean.TRUE.equals(row.get("enabled")),
+                            (String) row.get("input_schema"));
                     registry.put(key(tenantId, def.getName()), def);
                 }
                 log.info("Loaded {} persisted MCP tools", registry.size());
@@ -88,7 +91,7 @@ public class McpToolRegistry {
     }
 
     public void registerTool(Long tenantId, String name, String description, String endpointUrl,
-                             String method, Map<String, String> headers, Integer timeoutMs) {
+                             String method, Map<String, String> headers, Integer timeoutMs, String inputSchema) {
         if (!StringUtils.hasText(name) || !StringUtils.hasText(endpointUrl)) {
             throw new IllegalArgumentException("MCP tool name and endpointUrl must not be blank");
         }
@@ -100,24 +103,41 @@ public class McpToolRegistry {
         if (!"GET".equals(normalizedMethod) && !"POST".equals(normalizedMethod)) {
             throw new BizException(400, "MCP 工具仅支持 GET / POST 方法");
         }
+        // 参数 Schema 必须是合法 JSON 对象（JSON Schema），否则 Agent 无法据此构造参数
+        String normalizedSchema = null;
+        if (StringUtils.hasText(inputSchema)) {
+            try {
+                com.fasterxml.jackson.databind.JsonNode node = objectMapper.readTree(inputSchema);
+                if (!node.isObject()) {
+                    throw new BizException(400, "参数 Schema 必须是 JSON 对象（JSON Schema 格式）");
+                }
+                normalizedSchema = objectMapper.writeValueAsString(node);
+            } catch (BizException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new BizException(400, "参数 Schema 不是合法的 JSON，请检查格式");
+            }
+        }
         String headersJson = serializeHeaders(headers);
 
         try {
             jdbcTemplate.update(
-                    "INSERT INTO mcp_tool (tenant_id, name, description, endpoint_url, method, headers, timeout_ms) "
-                            + "VALUES (?, ?, ?, ?, ?, ?, ?) "
+                    "INSERT INTO mcp_tool (tenant_id, name, description, endpoint_url, method, headers, timeout_ms, input_schema) "
+                            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
                             + "ON CONFLICT (tenant_id, name) DO UPDATE SET "
                             + "description = EXCLUDED.description, "
                             + "endpoint_url = EXCLUDED.endpoint_url, "
                             + "method = EXCLUDED.method, "
                             + "headers = EXCLUDED.headers, "
-                            + "timeout_ms = EXCLUDED.timeout_ms",
+                            + "timeout_ms = EXCLUDED.timeout_ms, "
+                            + "input_schema = EXCLUDED.input_schema",
                     tenantId, normalizedName,
                     description != null ? description.trim() : "",
                     normalizedUrl,
                     normalizedMethod,
                     headersJson,
-                    normalizedTimeout);
+                    normalizedTimeout,
+                    normalizedSchema);
         } catch (BizException e) {
             throw e;
         } catch (Exception e) {
@@ -134,7 +154,8 @@ public class McpToolRegistry {
                 normalizedMethod,
                 headers,
                 normalizedTimeout,
-                enabled
+                enabled,
+                normalizedSchema
         ));
     }
 

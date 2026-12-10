@@ -64,14 +64,22 @@ public class AgentTools {
         return String.format("知识库「%s」共有 %d 份已就绪文档。", kb.getName(), docCount);
     }
 
-    @Tool("列出当前租户已启用的外部 MCP 工具及其功能描述")
+    @Tool("列出当前租户已启用的外部 MCP 工具及其功能描述与参数 Schema")
     public String listMcpTools() {
         List<McpToolRegistry.McpToolDefinition> tools = mcpToolRegistry.listEnabledTools(TenantContext.getTenantId());
         if (tools.isEmpty()) {
             return "当前没有已启用的外部 MCP 工具。";
         }
         return tools.stream()
-                .map(t -> String.format("- %s: %s", t.getName(), t.getDescription()))
+                .map(t -> {
+                    String line = String.format("- %s: %s", t.getName(),
+                            t.getDescription() != null ? t.getDescription() : "");
+                    if (t.getInputSchema() != null && !t.getInputSchema().isBlank()) {
+                        // 附上参数 Schema，Agent 可据此构造 callMcpTool 的 argumentsJson
+                        line += "\n  参数 Schema（构造 argumentsJson 时必须遵守）: " + t.getInputSchema();
+                    }
+                    return line;
+                })
                 .collect(Collectors.joining("\n"));
     }
 

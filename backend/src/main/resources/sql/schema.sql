@@ -148,6 +148,9 @@ CREATE TABLE IF NOT EXISTS message (
 -- 工具调用过程持久化（M-1）：历史会话可回溯 Agent 推理过程
 ALTER TABLE message ADD COLUMN IF NOT EXISTS tool_calls JSONB;
 
+-- 回答反馈闭环（点赞/点踩）：like / dislike，NULL 表示未反馈
+ALTER TABLE message ADD COLUMN IF NOT EXISTS feedback VARCHAR(16);
+
 -- 管理员账号种子（2026-12-10 起：账号/密码均为 xwtx；哈希为 bcrypt("xwtx")）
 -- ON CONFLICT 仅在当前哈希等于旧默认种子哈希时才重置，不覆盖用户自定义密码
 INSERT INTO sys_user (username, password_hash, email, tenant_id)
@@ -190,6 +193,8 @@ ALTER TABLE mcp_tool ADD COLUMN IF NOT EXISTS headers TEXT;
 ALTER TABLE mcp_tool ADD COLUMN IF NOT EXISTS timeout_ms INT NOT NULL DEFAULT 10000;
 -- MCP 工具启停（P2-7）：禁用后 Agent 不再加载/调用该工具，可在不注销的情况下灰度下线
 ALTER TABLE mcp_tool ADD COLUMN IF NOT EXISTS enabled BOOLEAN NOT NULL DEFAULT TRUE;
+-- MCP 工具参数 Schema（JSON Schema 文本）：Agent 据此构造调用参数，试运行可生成示例参数
+ALTER TABLE mcp_tool ADD COLUMN IF NOT EXISTS input_schema TEXT;
 
 -- 清理指向保留域的示例预置工具（C-15：get_weather 等必然失败的演示工具）
 DELETE FROM mcp_tool WHERE endpoint_url LIKE '%api.example.com%';

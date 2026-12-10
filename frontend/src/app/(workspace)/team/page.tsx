@@ -99,7 +99,8 @@ export default function TeamPage() {
           role: res.role,
           note: res.note ?? null,
           department: res.department ?? null,
-          expiresAt: null,
+          // P1-4：立即按有效期计算过期时间，避免列表初始渲染出现「过期：-」
+          expiresAt: new Date(Date.now() + res.expiresInHours * 3600 * 1000).toISOString(),
           createdAt: new Date().toISOString(),
         },
         ...prev,

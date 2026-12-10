@@ -31,6 +31,8 @@ public class McpToolController {
         private Map<String, String> headers;
         /** 调用超时时间（毫秒），1000~60000，默认 10000 */
         private Integer timeoutMs;
+        /** 参数 Schema（JSON Schema 格式 JSON 对象文本），描述工具入参定义 */
+        private String inputSchema;
     }
 
     @Data
@@ -55,7 +57,7 @@ public class McpToolController {
     public ApiResponse<McpToolRegistry.McpToolDefinition> register(@Valid @RequestBody RegisterMcpToolReq req) {
         Long tenantId = TenantContext.getTenantId();
         mcpToolRegistry.registerTool(tenantId, req.getName(), req.getDescription(), req.getEndpointUrl(),
-                req.getMethod(), req.getHeaders(), req.getTimeoutMs());
+                req.getMethod(), req.getHeaders(), req.getTimeoutMs(), req.getInputSchema());
         McpToolRegistry.McpToolDefinition created = mcpToolRegistry.getTool(tenantId, req.getName());
         if (created == null) {
             throw new BizException(500, "注册成功但读取工具信息失败，请刷新列表");
@@ -76,7 +78,7 @@ public class McpToolController {
             throw new BizException(400, "工具名称不支持修改，请保持原名称或注销后重新注册");
         }
         mcpToolRegistry.registerTool(tenantId, name.trim(), req.getDescription(), req.getEndpointUrl(),
-                req.getMethod(), req.getHeaders(), req.getTimeoutMs());
+                req.getMethod(), req.getHeaders(), req.getTimeoutMs(), req.getInputSchema());
         return ApiResponse.ok(mcpToolRegistry.getTool(tenantId, name));
     }
 

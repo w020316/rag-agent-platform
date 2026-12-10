@@ -20,5 +20,7 @@ public class Message {
     private String citations;
     @TableField(typeHandler = JsonbStringTypeHandler.class)
     private String toolCalls;
+    /** 回答反馈：like / dislike，NULL 表示未反馈 */
+    private String feedback;
     private LocalDateTime createdAt;
 }

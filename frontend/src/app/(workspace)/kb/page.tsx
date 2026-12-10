@@ -83,6 +83,20 @@ export default function KnowledgeBasePage() {
   } | null>(null);
   const [originalPreview, setOriginalPreview] = useState<{ doc: KbDocument; text: string } | null>(null);
 
+  // P1-6：预览抽屉支持 ESC 关闭，弥补小屏下关闭按钮不明显的问题
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key !== "Escape") return;
+      if (originalPreview) {
+        setOriginalPreview(null);
+      } else if (previewDoc) {
+        setPreviewDoc(null);
+      }
+    }
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [previewDoc, originalPreview]);
+
   const docsLoadFailedRef = useRef(false);
 
   async function loadDocs(kbId: number) {
@@ -632,6 +646,7 @@ export default function KnowledgeBasePage() {
     : "bg-white border-slate-200";
   const subtleText = darkMode ? "text-slate-400" : "text-slate-500";
   const selectedKb = knowledgeBases.find((k) => k.id === selectedKbId);
+  const selectedKbName = selectedKb?.name ?? "";
   const selectedKbDocCount = selectedKb?.documentCount ?? docs.length;
 
   return (
@@ -671,11 +686,11 @@ export default function KnowledgeBasePage() {
       </header>
 
       <div className="flex-1 overflow-y-auto p-4 md:p-8 max-w-5xl w-full mx-auto space-y-6">
-        {/* KPI Summary Bar */}
+        {/* KPI Summary Bar（P1-5：全局指标与当前 KB 指标明确区分口径） */}
         <div className="grid grid-cols-3 gap-3">
           <div className={`p-4 rounded-2xl border ${cardBg}`}>
             <div className={`text-[11px] font-medium uppercase tracking-wider ${subtleText}`}>
-              知识库总数
+              知识库总数（全部）
             </div>
             <div className="text-xl font-semibold tabular-nums mt-1">
               {knowledgeBases.length}
@@ -683,7 +698,8 @@ export default function KnowledgeBasePage() {
           </div>
           <div className={`p-4 rounded-2xl border ${cardBg}`}>
             <div className={`text-[11px] font-medium uppercase tracking-wider ${subtleText}`}>
-              当前文档数
+              当前 KB 文档数
+              {selectedKbName ? ` · ${selectedKbName}` : ""}
             </div>
             <div className="text-xl font-semibold tabular-nums mt-1">
               {selectedKbDocCount}
@@ -691,7 +707,7 @@ export default function KnowledgeBasePage() {
           </div>
           <div className={`p-4 rounded-2xl border ${cardBg}`}>
             <div className={`text-[11px] font-medium uppercase tracking-wider ${subtleText}`}>
-              已就绪 (READY)
+              当前 KB 已就绪 (READY)
             </div>
             <div className="text-xl font-semibold tabular-nums text-[#059669] mt-1">
               {docs.filter((d) => d.status === "READY").length}
@@ -1318,16 +1334,17 @@ export default function KnowledgeBasePage() {
               <div className="min-w-0">
                 <h3 className="text-sm font-semibold truncate">{previewDoc.fileName}</h3>
                 <p className={`text-xs tabular-nums ${subtleText}`}>
-                  共 {previewChunks.length} 个分片
+                  共 {previewChunks.length} 个分片 · 点击空白遮罩或按 Esc 也可关闭
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setPreviewDoc(null)}
-                className="min-w-[36px] min-h-[36px] rounded-lg hover:bg-slate-500/10 flex items-center justify-center"
+                className="px-3 h-9 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-500/10 text-xs inline-flex items-center gap-1.5 shrink-0"
                 aria-label="关闭分片预览"
               >
                 <X className="w-4 h-4" />
+                <span>关闭</span>
               </button>
             </div>
 
@@ -1382,7 +1399,9 @@ export default function KnowledgeBasePage() {
             <div className="h-14 px-5 border-b border-inherit flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <h3 className="text-sm font-semibold truncate">{originalPreview.doc.fileName}</h3>
-                <p className={`text-xs ${subtleText}`}>原文档预览 · 版本 v{originalPreview.doc.version ?? 1}</p>
+                <p className={`text-xs ${subtleText}`}>
+                  原文档预览 · 版本 v{originalPreview.doc.version ?? 1} · 点击空白遮罩或按 Esc 也可关闭
+                </p>
               </div>
               <div className="flex items-center gap-1">
                 <button
@@ -1396,10 +1415,11 @@ export default function KnowledgeBasePage() {
                 <button
                   type="button"
                   onClick={() => setOriginalPreview(null)}
-                  className="min-w-[36px] min-h-[36px] rounded-lg hover:bg-slate-500/10 flex items-center justify-center"
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-500/10 text-xs inline-flex items-center gap-1.5"
                   aria-label="关闭原文档预览"
                 >
                   <X className="w-4 h-4" />
+                  <span>关闭</span>
                 </button>
               </div>
             </div>

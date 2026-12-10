@@ -492,6 +492,8 @@ export default function AdminPage() {
         { label: "消息数", value: stats.messageCount },
         { label: "RAG Traces", value: stats.traceCount },
         { label: "MCP 工具", value: stats.mcpToolCount },
+        { label: "回答点赞", value: stats.likeCount },
+        { label: "回答点踩", value: stats.dislikeCount },
       ]
     : [];
 

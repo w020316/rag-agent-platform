@@ -114,6 +114,20 @@ export function Sidebar() {
     api.listFolders().then((list) => setFolders(Array.isArray(list) ? list : [])).catch(() => {});
   }, [username]);
 
+  // P1-7：主题弹层点击外部关闭。侧边栏抽屉带 transform，内部 fixed inset-0 遮罩
+  // 在移动端会被限制在抽屉内，点击抽屉外区域无法关闭；改用 document 级监听兜底。
+  const themeMenuRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!themeMenuOpen) return;
+    function onPointerDown(e: PointerEvent) {
+      if (themeMenuRef.current && !themeMenuRef.current.contains(e.target as Node)) {
+        setThemeMenuOpen(false);
+      }
+    }
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => document.removeEventListener("pointerdown", onPointerDown, true);
+  }, [themeMenuOpen]);
+
   // 消息内容级搜索（防抖）
   useEffect(() => {
     const q = searchText.trim();
@@ -673,9 +687,12 @@ export function Sidebar() {
             </div>
             <span className="truncate font-medium">{username || "未登录"}</span>
           </Link>
-          <div className="flex items-center gap-0.5 shrink-0 relative">
+          <div ref={themeMenuRef} className="flex items-center gap-0.5 shrink-0 relative">
             <button
-              onClick={() => setShortcutsOpen(true)}
+              onClick={() => {
+                setThemeMenuOpen(false);
+                setShortcutsOpen(true);
+              }}
               className={`min-w-[48px] min-h-[48px] lg:min-w-[36px] lg:min-h-[36px] rounded-xl flex items-center justify-center transition-colors ${hoverItem}`}
               aria-label="键盘快捷键"
               title="键盘快捷键（Shift+?）"

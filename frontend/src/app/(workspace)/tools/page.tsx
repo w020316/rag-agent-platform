@@ -14,6 +14,28 @@ function headersToText(headers?: Record<string, string> | null): string {
     .join("\n");
 }
 
+/** 根据参数 Schema 生成示例 arguments JSON（缺失功能 #2：试运行不再固定发送空 {}） */
+function sampleArgsFromSchema(schemaText?: string | null): string {
+  if (!schemaText) return "{}";
+  try {
+    const schema = JSON.parse(schemaText);
+    const props = schema?.properties;
+    if (!props || typeof props !== "object") return "{}";
+    const sample: Record<string, unknown> = {};
+    for (const [key, def] of Object.entries<Record<string, unknown>>(props)) {
+      const type = (def?.type as string) ?? "string";
+      if (type === "number" || type === "integer") sample[key] = 1;
+      else if (type === "boolean") sample[key] = true;
+      else if (type === "array") sample[key] = [];
+      else if (type === "object") sample[key] = {};
+      else sample[key] = "";
+    }
+    return JSON.stringify(sample, null, 2);
+  } catch {
+    return "{}";
+  }
+}
+
 function textToHeaders(text: string): Record<string, string> | undefined {
   const result: Record<string, string> = {};
   for (const line of text.split("\n")) {
@@ -42,6 +64,8 @@ export default function McpToolsPage() {
   const [method, setMethod] = useState("POST");
   const [headersText, setHeadersText] = useState("");
   const [timeoutMs, setTimeoutMs] = useState(10000);
+  /** 参数 Schema（JSON Schema 格式 JSON 对象文本，缺失功能 #2） */
+  const [inputSchema, setInputSchema] = useState("");
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -49,6 +73,9 @@ export default function McpToolsPage() {
   const [editingName, setEditingName] = useState<string | null>(null);
   const [togglingName, setTogglingName] = useState<string | null>(null);
   const [testingName, setTestingName] = useState<string | null>(null);
+  /** 试运行入参：按参数 Schema 生成示例值，可编辑后发送 */
+  const [testArgs, setTestArgs] = useState("{}");
+  const [testArgsFor, setTestArgsFor] = useState<string | null>(null);
   /** 试运行结果面板（中等 #11）：完整响应、耗时与状态可查看/复制，不再只靠转瞬即逝的 toast */
   const [testResult, setTestResult] = useState<{
     name: string;
@@ -100,6 +127,22 @@ export default function McpToolsPage() {
       setFormError("请求头格式不正确：每行应为「Key: Value」");
       return;
     }
+    // 参数 Schema 校验：必须为合法 JSON 对象（JSON Schema）
+    let schemaPayload: string | undefined;
+    const schemaText = inputSchema.trim();
+    if (schemaText) {
+      try {
+        const parsed = JSON.parse(schemaText);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          setFormError("参数 Schema 必须是 JSON 对象（JSON Schema 格式）");
+          return;
+        }
+        schemaPayload = JSON.stringify(parsed);
+      } catch {
+        setFormError("参数 Schema 不是合法的 JSON，请检查格式");
+        return;
+      }
+    }
     setFormError(null);
     setSubmitting(true);
     setError(null);
@@ -111,6 +154,7 @@ export default function McpToolsPage() {
         method,
         headers: textToHeaders(headersText),
         timeoutMs,
+        inputSchema: schemaPayload,
       };
       // P2-7：编辑模式原地更新，无需注销重建
       if (editingName) {
@@ -139,6 +183,7 @@ export default function McpToolsPage() {
     setMethod("POST");
     setHeadersText("");
     setTimeoutMs(10000);
+    setInputSchema("");
     setShowForm(false);
     setShowAdvanced(false);
     setEditingName(null);
@@ -154,6 +199,7 @@ export default function McpToolsPage() {
     setMethod("POST");
     setHeadersText("");
     setTimeoutMs(10000);
+    setInputSchema("");
     setFormError(null);
     setShowAdvanced(false);
     setShowForm(true);
@@ -168,6 +214,17 @@ export default function McpToolsPage() {
     setMethod(tool.method || "POST");
     setHeadersText(headersToText(tool.headers));
     setTimeoutMs(tool.timeoutMs ?? 10000);
+    setInputSchema(
+      tool.inputSchema && tool.inputSchema.trim()
+        ? (() => {
+            try {
+              return JSON.stringify(JSON.parse(tool.inputSchema), null, 2);
+            } catch {
+              return tool.inputSchema;
+            }
+          })()
+        : ""
+    );
     setFormError(null);
     setShowForm(true);
   }
@@ -189,13 +246,33 @@ export default function McpToolsPage() {
     }
   }
 
-  /** M-11：试运行 / 健康检查（结果面板展示完整响应与耗时） */
+  /** M-11：试运行 / 健康检查（结果面板展示完整响应与耗时）；入参按参数 Schema 预生成示例值 */
   async function handleTest(tool: McpTool) {
     setTestingName(tool.name);
     setError(null);
+    // 解析试运行入参：默认按 Schema 生成示例值；用户编辑过的非法 JSON 直接提示
+    let args: Record<string, unknown> = {};
+    const argsText = testArgsFor === tool.name ? testArgs : sampleArgsFromSchema(tool.inputSchema);
+    setTestArgs(argsText);
+    setTestArgsFor(tool.name);
+    if (argsText.trim() && argsText.trim() !== "{}") {
+      try {
+        const parsed = JSON.parse(argsText);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          showToast("试运行参数必须是 JSON 对象", "error");
+          setTestingName(null);
+          return;
+        }
+        args = parsed;
+      } catch {
+        showToast("试运行参数不是合法的 JSON，请检查格式", "error");
+        setTestingName(null);
+        return;
+      }
+    }
     const startedAt = Date.now();
     try {
-      const res = await api.testMcpTool(tool.name, {});
+      const res = await api.testMcpTool(tool.name, args);
       setTestResult({
         name: tool.name,
         ok: res.ok,
@@ -355,6 +432,18 @@ export default function McpToolsPage() {
               <div className="space-y-3 p-3 rounded-xl border border-inherit">
                 <label className="text-xs space-y-1 block">
                   <span className={subtleText}>
+                    参数 Schema（JSON Schema 格式）：描述入参定义，Agent 将据此构造调用参数，试运行也会据此生成示例值
+                  </span>
+                  <textarea
+                    value={inputSchema}
+                    onChange={(e) => setInputSchema(e.target.value)}
+                    rows={6}
+                    placeholder={'{\n  "type": "object",\n  "properties": {\n    "city": { "type": "string", "description": "城市名称" }\n  },\n  "required": ["city"]\n}'}
+                    className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+                  />
+                </label>
+                <label className="text-xs space-y-1 block">
+                  <span className={subtleText}>
                     自定义请求头（每行「Key: Value」，可配置鉴权如 Authorization: Bearer xxx）
                   </span>
                   <textarea
@@ -447,6 +536,14 @@ export default function McpToolsPage() {
                         {tool.headers && Object.keys(tool.headers).length > 0 && (
                           <span className="px-1.5 py-0.5 rounded text-[10px] bg-[#D97706]/12 text-[#D97706]">
                             {Object.keys(tool.headers).length} 个自定义头
+                          </span>
+                        )}
+                        {tool.inputSchema && tool.inputSchema.trim() && (
+                          <span
+                            className="px-1.5 py-0.5 rounded text-[10px] bg-[#059669]/12 text-[#059669] cursor-help"
+                            title={tool.inputSchema}
+                          >
+                            已配置参数 Schema
                           </span>
                         )}
                       </div>
@@ -552,10 +649,31 @@ export default function McpToolsPage() {
               <span className={`tabular-nums ${subtleText}`}>耗时 {testResult.elapsedMs} ms</span>
               <span className={`tabular-nums ${subtleText}`}>· {testResult.at}</span>
             </div>
+            {/* 缺失功能 #2：试运行参数可编辑，不再固定发送空 {} */}
+            <label className="text-xs space-y-1 block">
+              <span className={subtleText}>试运行参数（JSON 对象，按参数 Schema 预生成示例值，可编辑后重跑）</span>
+              <textarea
+                value={testArgs}
+                onChange={(e) => setTestArgs(e.target.value)}
+                rows={4}
+                className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+              />
+            </label>
             <pre className="text-[11px] font-mono whitespace-pre-wrap break-all max-h-72 overflow-y-auto p-3 rounded-xl border border-inherit bg-slate-500/5">
               {testResult.result}
             </pre>
             <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  const tool = tools.find((t) => t.name === testResult.name);
+                  if (tool) await handleTest(tool);
+                }}
+                disabled={testingName === testResult.name}
+                className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-500/10 disabled:opacity-50"
+              >
+                {testingName === testResult.name ? "运行中..." : "以当前参数重跑"}
+              </button>
               <button
                 type="button"
                 onClick={async () => {

@@ -70,6 +70,8 @@ export default function DebugPage() {
   const [savingEval, setSavingEval] = useState(false);
 
   const [traces, setTraces] = useState<RagTrace[]>([]);
+  /** 正在沉淀为评估用例的 Trace ID */
+  const [savingTraceId, setSavingTraceId] = useState<number | string | null>(null);
   const [tracesLoading, setTracesLoading] = useState(false);
   const [tracesError, setTracesError] = useState<string | null>(null);
 
@@ -205,6 +207,31 @@ export default function DebugPage() {
   useEffect(() => {
     loadTraces();
   }, []);
+
+  /** 一键沉淀（缺失功能 #7）：将 Trace 记录转为评估用例，命中分块全部预标注为相关，可后续复核调整 */
+  async function handleSaveEvalFromTrace(t: RagTrace) {
+    if (!t.chunkIds || t.chunkIds.length === 0) {
+      showToast("该 Trace 没有命中的分块，无法沉淀为评估用例", "error");
+      return;
+    }
+    setSavingTraceId(t.id);
+    try {
+      await api.saveEvaluation({
+        kbId: t.kbId ?? selectedKbId,
+        query: t.query,
+        topK: t.chunkIds.length,
+        annotations: t.chunkIds.map((id) => ({ chunkId: id, relevant: true })),
+        precisionK: 1,
+        mrr: 1,
+      });
+      showToast("已沉淀为评估用例（命中分块默认标注为相关），可在评估历史中复核调整", "success");
+      await loadEvals();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "沉淀评估用例失败");
+    } finally {
+      setSavingTraceId(null);
+    }
+  }
 
   /** M-10：保存当前评估结果 */
   async function handleSaveEval() {
@@ -618,7 +645,7 @@ export default function DebugPage() {
           ) : (
             <>
             <p className={`text-[11px] lg:hidden ${subtleText}`}>
-              提示：表格可左右滑动查看「耗时 / Token / 命中分块 / 时间」等更多列（中等 #12）
+              提示：表格可左右滑动查看「耗时 / Token / 命中分块 / 时间」等更多列
             </p>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
@@ -628,7 +655,8 @@ export default function DebugPage() {
                     <th className="py-2.5 pr-4 font-medium">耗时</th>
                     <th className="py-2.5 pr-4 font-medium">Token 用量</th>
                     <th className="py-2.5 pr-4 font-medium">命中 Chunk IDs</th>
-                    <th className="py-2.5 font-medium">时间</th>
+                    <th className="py-2.5 pr-4 font-medium">时间</th>
+                    <th className="py-2.5 font-medium">沉淀</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-inherit">
@@ -652,8 +680,20 @@ export default function DebugPage() {
                             ? t.chunkIds.join(", ")
                             : "-"}
                         </td>
-                        <td className={`py-2.5 whitespace-nowrap tabular-nums ${subtleText}`}>
+                        <td className={`py-2.5 pr-4 whitespace-nowrap tabular-nums ${subtleText}`}>
                           {formatTraceTime(t.createdAt)}
+                        </td>
+                        <td className="py-2.5">
+                          <button
+                            type="button"
+                            onClick={() => handleSaveEvalFromTrace(t)}
+                            disabled={savingTraceId === t.id || !t.chunkIds || t.chunkIds.length === 0}
+                            className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] hover:text-[#2563EB] disabled:opacity-40 text-[11px] inline-flex items-center gap-1 whitespace-nowrap"
+                            title="一键将该条问答沉淀为评估用例（命中分块默认标注为相关，可在评估历史中复核）"
+                          >
+                            <Save className="w-3 h-3" />
+                            {savingTraceId === t.id ? "沉淀中..." : "沉淀"}
+                          </button>
                         </td>
                       </tr>
                     );

@@ -62,6 +62,8 @@ export interface ConversationMessage {
   content: string;
   citations?: Citation[];
   toolCalls?: ToolCallEvent[];
+  /** 回答反馈：like / dislike / null */
+  feedback?: string | null;
   createdAt: string;
 }
 
@@ -109,6 +111,9 @@ export interface RagTrace {
   promptTokens?: number;
   completionTokens?: number;
   chunkIds?: number[];
+  /** 所属知识库 ID（一键沉淀评估用例用） */
+  kbId?: number | null;
+  conversationId?: number | null;
   createdAt: string;
 }
 
@@ -121,6 +126,8 @@ export interface McpTool {
   timeoutMs?: number;
   /** 是否启用（P2-7）：禁用后 Agent 不再加载/调用 */
   enabled?: boolean;
+  /** 参数 Schema（JSON Schema 格式 JSON 对象文本）：Agent 据此构造调用参数 */
+  inputSchema?: string | null;
   createdAt?: string;
 }
 
@@ -357,7 +364,11 @@ export function friendlyModelMessage(msg: string): string {
   return m.trim();
 }
 
-async function request<T>(path: string, options: RequestInit = {}, opts: { withAuth?: boolean } = {}): Promise<T> {
+async function request<T>(
+  path: string,
+  options: RequestInit = {},
+  opts: { withAuth?: boolean; timeoutMs?: number } = {}
+): Promise<T> {
   const withAuth = opts.withAuth !== false;
   const headers: Record<string, string> = {
     ...(options.headers as Record<string, string>),
@@ -372,9 +383,18 @@ async function request<T>(path: string, options: RequestInit = {}, opts: { withA
     headers["Content-Type"] = "application/json";
   }
 
+  // 请求超时上限（P0-2）：默认 45s，防止冷启动期间请求无限挂起导致界面卡死
+  const timeoutMs = opts.timeoutMs ?? 45_000;
+  const abortController = new AbortController();
+  const timeoutTimer = setTimeout(() => abortController.abort(), timeoutMs);
+
   const doneSlow = noteSlowStart();
   try {
-    const res = await fetchWithRetry(`${API_BASE}${path}`, { ...options, headers, credentials: "include" }, 1);
+    const res = await fetchWithRetry(
+      `${API_BASE}${path}`,
+      { ...options, headers, credentials: "include", signal: abortController.signal },
+      1
+    );
     if (res.status === 401 && typeof window !== "undefined" && withAuth) {
       clearLocalCredentials();
       window.dispatchEvent(new Event("nexusrag:unauthorized"));
@@ -392,7 +412,15 @@ async function request<T>(path: string, options: RequestInit = {}, opts: { withA
       throw new Error((json.message || "请求失败") + (requestId ? `（请求 ID: ${requestId}）` : ""));
     }
     return json.data as T;
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw new Error(
+        `请求超时（${Math.round(timeoutMs / 1000)} 秒）：后端可能正在冷启动唤醒中，请稍后重试`
+      );
+    }
+    throw err;
   } finally {
+    clearTimeout(timeoutTimer);
     doneSlow?.();
   }
 }
@@ -766,12 +794,19 @@ export const api = {
     request<SharedConversationInfo>(`/api/conversations/${id}/share`, {
       method: "POST",
       body: JSON.stringify(options),
-    }),
+    }, { timeoutMs: 20_000 }),
 
   unshareConversation: (id: number) =>
     request<void>(`/api/conversations/${id}/share`, { method: "DELETE" }),
 
   listShares: () => request<ShareListItem[]>("/api/conversations/shares"),
+
+  /** 回答反馈闭环：对会话内的助手消息点赞/点踩，feedback 为空清除 */
+  setMessageFeedback: (conversationId: number, messageId: number, feedback: "like" | "dislike" | null) =>
+    request<{ messageId: number; feedback: string | null }>(
+      `/api/conversations/${conversationId}/messages/${messageId}/feedback`,
+      { method: "POST", body: JSON.stringify({ feedback }) }
+    ),
 
   getSharedConversation: (token: string, password?: string) =>
     request<{
@@ -869,7 +904,7 @@ export const api = {
 
   registerMcpTool: (
     data: Pick<McpTool, "name" | "description" | "endpointUrl"> &
-      Partial<Pick<McpTool, "method" | "headers" | "timeoutMs">>
+      Partial<Pick<McpTool, "method" | "headers" | "timeoutMs" | "inputSchema">>
   ) =>
     request<McpTool>("/api/mcp/tools", {
       method: "POST",
@@ -879,7 +914,7 @@ export const api = {
   updateMcpTool: (
     name: string,
     data: Pick<McpTool, "name" | "description" | "endpointUrl"> &
-      Partial<Pick<McpTool, "method" | "headers" | "timeoutMs">>
+      Partial<Pick<McpTool, "method" | "headers" | "timeoutMs" | "inputSchema">>
   ) =>
     request<McpTool>(`/api/mcp/tools/${encodeURIComponent(name)}`, {
       method: "PUT",
@@ -998,7 +1033,8 @@ export async function streamChat(
     onCitations: (citations: Citation[]) => void;
     onToken: (text: string) => void;
     onToolCall?: (toolCall: ToolCallEvent) => void;
-    onDone: () => void;
+    /** 正常结束；messageId 为本次落库的助手消息 ID（无会话/空回答时为 -1），用于反馈定位 */
+    onDone: (payload?: { messageId?: number }) => void;
     onError: (err: string) => void;
     /** 检索元信息：阈值 / 概览模式 / 命中数 */
     onMeta?: (meta: { minScore: number; mode: string; citedCount: number }) => void;
@@ -1082,7 +1118,17 @@ export async function streamChat(
       callbacks.onToken(parsed.text || "");
     } else if (eventName === "done") {
       doneCalled = true;
-      callbacks.onDone();
+      // done 事件携带落库消息 ID（兼容旧版纯 [DONE] 数据）
+      let donePayload: { messageId?: number } | undefined;
+      try {
+        const parsed = JSON.parse(dataStr);
+        if (parsed && typeof parsed === "object" && "messageId" in parsed) {
+          donePayload = { messageId: Number(parsed.messageId) };
+        }
+      } catch {
+        // 旧格式 [DONE]：忽略
+      }
+      callbacks.onDone(donePayload);
     }
   };
 
