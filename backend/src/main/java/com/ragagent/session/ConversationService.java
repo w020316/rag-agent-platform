@@ -185,6 +185,9 @@ public class ConversationService {
         conversationMapper.updateById(update);
         conversation.setShareToken(token);
         conversation.setShareExpiresAt(update.getShareExpiresAt());
+        if (update.getSharePasswordHash() != null) {
+            conversation.setSharePasswordHash(update.getSharePasswordHash());
+        }
         return conversation;
     }
 
