@@ -24,6 +24,10 @@ spring:
           auth: true
           ssl:
             enable: true
+          # 防止 SMTP 不可达时连接/读写无限挂起（免费云环境出站端口可能被拦），失败快速回退链接分享
+          connectiontimeout: ${MAIL_CONNECTION_TIMEOUT:10000}
+          timeout: ${MAIL_IO_TIMEOUT:15000}
+          writetimeout: ${MAIL_WRITE_TIMEOUT:15000}
   data:
     redis:
       host: ${REDIS_HOST:localhost}

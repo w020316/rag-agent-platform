@@ -8,6 +8,7 @@ import com.ragagent.observability.AuditService;
 import com.ragagent.security.TenantContext;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.*;
 
@@ -21,6 +22,7 @@ import java.util.Map;
  * OWNER / ADMIN 可管理成员与邀请；MEMBER 可正常使用；VIEWER 只读（由写保护过滤器拦截）。
  * 用户归属单一租户，通过邀请码注册时直接加入邀请方租户。
  */
+@Slf4j
 @RestController
 @RequestMapping("/api/tenant")
 @RequiredArgsConstructor
@@ -171,8 +173,9 @@ public class TenantController {
                             + "打开链接后邀请码会自动带入注册页，设置用户名密码即完成加入。");
                     mailSender.send(mail);
                     emailSent = true;
-                } catch (Exception ignored) {
-                    // 发送失败不阻断邀请创建，前端提示改走链接分享
+                } catch (Exception e) {
+                    // 发送失败不阻断邀请创建，前端提示改走链接分享；记录原因便于诊断 SMTP 配置
+                    log.warn("邀请邮件发送失败 email={} code={} err={}", email, code, e.getMessage());
                 }
             }
         }
