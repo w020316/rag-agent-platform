@@ -63,6 +63,7 @@ export function Sidebar() {
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<{ id: number; title: string } | null>(null);
   const [clearAllOpen, setClearAllOpen] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
 
   const panelBg = darkMode
     ? "bg-[#111827] border-slate-800/80 text-slate-100"
@@ -95,9 +96,16 @@ export function Sidebar() {
     }
   }
 
-  function handleLogout() {
-    logout();
-    router.replace("/login");
+  async function handleLogout() {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    try {
+      // 必须等待 Cookie 清除完成再跳转，否则登录页会探测到旧登录态并跳回工作台
+      await logout();
+      router.replace("/login");
+    } finally {
+      setLoggingOut(false);
+    }
   }
 
   const navItems = [
@@ -338,8 +346,13 @@ export function Sidebar() {
                         <MessageSquare className="w-3.5 h-3.5 shrink-0 opacity-70" />
                       )}
                       <span className="truncate">{conv.title || `对话 #${conv.id}`}</span>
+                      {conv.pinned && (
+                        <span className="shrink-0 px-1 py-0.5 rounded text-[9px] font-semibold bg-[#2563EB]/15 text-[#2563EB]">
+                          置顶
+                        </span>
+                      )}
                     </button>
-                    <div className="flex items-center pr-1 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
+                    <div className="flex items-center pr-1 opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100 transition-opacity shrink-0">
                       <button
                         type="button"
                         onClick={(e) => {

@@ -193,7 +193,7 @@ function renderInline(text: string, keyPrefix: string, ctx: InlineCtx): React.Re
               key={`${keyPrefix}-cit${idx++}`}
               type="button"
               onClick={() => ctx.onCitationClick?.(num)}
-              className="inline-flex items-center justify-center align-super mx-0.5 px-1.5 py-0 rounded-full text-[10px] font-semibold leading-none bg-[#2563EB]/15 text-[#2563EB] hover:bg-[#2563EB] hover:text-white transition-colors"
+              className="inline-block align-super mx-0.5 px-1.5 py-0 rounded-full text-[10px] font-semibold leading-none bg-[#2563EB]/15 text-[#2563EB] hover:bg-[#2563EB] hover:text-white transition-colors"
               aria-label={`查看引用来源 ${num}`}
               title={citation.fileName ? `${citation.fileName}（点击查看原文）` : "点击查看引用原文"}
             >
@@ -272,7 +272,12 @@ export function MarkdownView({
   }, [citations]);
   const ctx: InlineCtx = { citations: citationMap, onCitationClick };
 
-  const lines = content.split("\n");
+  // 引用角标单独成行（如列表项后一行只有「[1]」）时并入上一行，避免角标被渲染成孤立段落
+  const normalizedContent = content.replace(
+    /\n(?=[ \t]*\[\d{1,2}\](?:[ \t]*\[\d{1,2}\])*[ \t]*(?:\n|$))/g,
+    " "
+  );
+  const lines = normalizedContent.split("\n");
   const blocks: React.ReactNode[] = [];
   let i = 0;
   let key = 0;

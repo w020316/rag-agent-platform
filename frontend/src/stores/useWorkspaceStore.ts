@@ -47,7 +47,8 @@ interface WorkspaceState {
   loadKnowledgeBases: () => Promise<void>;
 
   setStreaming: (streaming: boolean) => void;
-  logout: () => void;
+  /** 登出：先同步清理本地凭证，再等待后端清除 Cookie，避免跳转与登录态探测竞态 */
+  logout: () => Promise<void>;
 }
 
 export function resolveDark(themeMode: ThemeMode): boolean {
@@ -163,10 +164,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   setStreaming: (streaming) => set({ streaming }),
-  logout: () => {
-    // C-14：同步清除 httpOnly Cookie 与本地凭证
-    void api.logout();
+  logout: async () => {
+    // 先同步清理本地凭证：登录页会读取这些键判断是否已登录，必须先于路由跳转完成
     if (typeof window !== "undefined") {
+      localStorage.removeItem("nexusrag_token");
+      localStorage.removeItem("nexusrag_user");
+      localStorage.removeItem("nexusrag_auth_mode");
       localStorage.removeItem("nexusrag_last_conversation");
     }
     set({
@@ -178,5 +181,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       selectedKbId: null,
       streaming: false,
     });
+    // 再等待后端清除 httpOnly Cookie，避免登录页 /me 探测到旧登录态后跳回工作台
+    await api.logout();
   },
 }));

@@ -10,8 +10,20 @@ import {
 } from "../../stores/useWorkspaceStore";
 import { api } from "../../lib/api";
 
-const CHANGELOG_VERSION = "v1.7.0";
+const CHANGELOG_VERSION = "v1.8.0";
 const CHANGELOG_ITEMS = [
+  {
+    version: "v1.8.0",
+    date: "2026-12-10",
+    notes: [
+      "修复退出登录后仍停留在已登录工作台的问题，登出后立即回到登录页",
+      "上传空文件、超过 10MB 或格式不支持时给出明确提示，不再静默失败",
+      "历史会话已失效时自动重置为新会话，首次提问不再报错",
+      "修改密码、知识库重命名等表单补充行内校验、保存与取消按钮",
+      "检索调试、评估历史与分享页的时间统一显示为本地时区",
+      "版本公告改为可关闭的浮动卡片，不再遮挡页面操作；同一版本只提醒一次",
+    ],
+  },
   {
     version: "v1.7.0",
     date: "2026-12-10",
@@ -41,7 +53,7 @@ const CHANGELOG_ITEMS = [
     version: "v1.5.0",
     date: "2026-12-08",
     notes: [
-      "修复：上游模型限流（RPM limit exceeded）不再以原始异常直出，统一转为友好提示并自动重试",
+      "修复：上游模型服务繁忙时回答失败的问题，界面统一显示友好提示并自动重试",
       "修复：点击「重试/重新生成」不再向会话追加重复的用户消息",
       "检索与聊天支持取消与进度：大文档向量化实时显示已完成分片数，可随时取消",
       "输入框升级为多行文本框，Shift+Enter 真正支持换行",
@@ -183,7 +195,7 @@ export default function WorkspaceLayout({
     }
 
     const onUnauthorized = () => {
-      logout();
+      void logout();
       showToast("登录已过期，请重新登录");
       router.replace("/login");
     };
@@ -192,11 +204,12 @@ export default function WorkspaceLayout({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [router]);
 
-  // C-6：版本公告已读标记按用户隔离
+  // C-6：版本公告已读标记按用户隔离；打开即标记已读，避免切换页面重复弹出
   useEffect(() => {
     if (!username) return;
     const seen = localStorage.getItem(`nexusrag_changelog_seen_${username}`);
     if (seen !== CHANGELOG_VERSION) {
+      localStorage.setItem(`nexusrag_changelog_seen_${username}`, CHANGELOG_VERSION);
       setChangelogOpen(true);
     }
     const onOpenChangelog = () => setChangelogOpen(true);
@@ -251,45 +264,49 @@ export default function WorkspaceLayout({
         </div>
       )}
       {changelogOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]">
-          <div className={`w-full max-w-lg rounded-2xl border p-5 space-y-4 shadow-2xl ${darkMode ? "bg-[#111827] border-slate-800 text-slate-100" : "bg-white border-slate-200 text-slate-900"}`}>
-            <div className="flex items-center justify-between border-b border-inherit pb-3">
-              <h2 className="text-sm font-semibold">版本更新公告</h2>
-              <button
-                type="button"
-                onClick={handleCloseChangelog}
-                className="text-xs opacity-70 hover:opacity-100"
-                aria-label="关闭公告"
-              >
-                ✕
-              </button>
-            </div>
-            <div className="space-y-4 max-h-[60vh] overflow-y-auto pr-1">
-              {CHANGELOG_ITEMS.map((item) => (
-                <div key={item.version} className="space-y-1.5">
-                  <div className="flex items-center justify-between text-xs font-semibold text-[#2563EB]">
-                    <span>{item.version}</span>
-                    <span className="opacity-70 font-normal">{item.date}</span>
-                  </div>
-                  <ul className="list-disc list-inside space-y-1 text-xs opacity-85 leading-relaxed">
-                    {item.notes.map((n, i) => (
-                      <li key={i}>{n}</li>
-                    ))}
-                  </ul>
-                </div>
-              ))}
-            </div>
-            <div className="flex justify-end pt-1">
-              <button
-                type="button"
-                onClick={handleCloseChangelog}
-                className="px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-blue-500 text-white text-xs font-medium transition-colors"
-              >
-                我知道了
-              </button>
-            </div>
+        <aside
+          role="dialog"
+          aria-label="版本更新公告"
+          className={`fixed top-16 right-4 z-40 w-[min(92vw,380px)] rounded-2xl border p-4 space-y-3 shadow-2xl ${
+            darkMode ? "bg-[#111827] border-slate-800 text-slate-100" : "bg-white border-slate-200 text-slate-900"
+          }`}
+        >
+          <div className="flex items-center justify-between border-b border-inherit pb-2.5">
+            <h2 className="text-sm font-semibold">版本更新公告</h2>
+            <button
+              type="button"
+              onClick={handleCloseChangelog}
+              className="text-xs opacity-70 hover:opacity-100"
+              aria-label="关闭公告"
+            >
+              ✕
+            </button>
           </div>
-        </div>
+          <div className="space-y-3 max-h-[55vh] overflow-y-auto pr-1">
+            {CHANGELOG_ITEMS.map((item) => (
+              <div key={item.version} className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs font-semibold text-[#2563EB]">
+                  <span>{item.version}</span>
+                  <span className="opacity-70 font-normal">{item.date}</span>
+                </div>
+                <ul className="list-disc list-inside space-y-1 text-xs opacity-85 leading-relaxed">
+                  {item.notes.map((n, i) => (
+                    <li key={i}>{n}</li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+          <div className="flex justify-end pt-0.5">
+            <button
+              type="button"
+              onClick={handleCloseChangelog}
+              className="px-4 py-1.5 rounded-xl bg-[#2563EB] hover:bg-blue-500 text-white text-xs font-medium transition-colors"
+            >
+              本次不再提示
+            </button>
+          </div>
+        </aside>
       )}
     </div>
   );

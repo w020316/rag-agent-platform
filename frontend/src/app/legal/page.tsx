@@ -1,0 +1,80 @@
+"use client";
+
+import React, { useEffect, useState } from "react";
+import Link from "next/link";
+import { ScrollText } from "lucide-react";
+import { loadStoredTheme, resolveDark } from "../../stores/useWorkspaceStore";
+
+const SECTIONS = [
+  {
+    id: "privacy",
+    title: "隐私政策",
+    paragraphs: [
+      "我们仅收集提供服务所必需的信息：账号用户名、加密后的密码、可选邮箱、你上传的文档与对话内容，以及用于排障的调用日志（RAG Traces）。",
+      "数据按租户隔离，仅用于当前租户的检索与问答，不用于模型训练，也不向无关第三方共享。",
+      "上传的文档与对话可由你或团队管理员在平台内随时删除；注销账号时，平台会清理你的个人数据（团队共享数据按团队规则处理）。",
+      "分享链接由你主动开启，任何获得链接的人均可免登录只读查看对应会话；请勿公开包含敏感信息的链接，取消分享后链接立即失效。",
+      "如需查询、更正或删除个人信息，或对数据处理有疑问，请邮件联系 1181264839@qq.com。",
+    ],
+  },
+  {
+    id: "terms",
+    title: "服务条款",
+    paragraphs: [
+      "本平台提供知识库入库、混合检索、问答与相关运维能力，按现状提供；免费实例可能存在冷启动与模型服务限流，请合理安排使用。",
+      "你应保证上传内容合法合规，不包含违反法律法规或侵犯第三方权益的信息；因上传内容产生的责任由上传者承担。",
+      "账号与 API Key 仅限本人或本团队使用，请妥善保管；如发现泄露，请立即修改密码或吊销密钥。",
+      "平台可能为改进体验调整功能与界面，并在版本公告中说明用户可见变化；涉及数据处理的重大变更将另行提示。",
+      "运营主体与备案信息如需核验，请通过 1181264839@qq.com 联系。",
+    ],
+  },
+];
+
+export default function LegalPage() {
+  const [darkMode, setDarkMode] = useState(false);
+
+  useEffect(() => {
+    setDarkMode(resolveDark(loadStoredTheme()));
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = () => setDarkMode(resolveDark(loadStoredTheme()));
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, []);
+
+  const cardBg = darkMode ? "bg-[#1E293B] border-slate-800" : "bg-white border-slate-200";
+  const subtleText = darkMode ? "text-slate-400" : "text-slate-500";
+  const pageBg = darkMode ? "bg-[#0F172A] text-slate-100" : "bg-[#F8FAFC] text-slate-900";
+  const headerBg = darkMode ? "bg-[#0F172A]/90 border-slate-800" : "bg-white/90 border-slate-200";
+
+  return (
+    <div className={`min-h-screen flex flex-col ${pageBg}`}>
+      <header className={`h-14 px-4 md:px-6 border-b backdrop-blur-sm flex items-center justify-between shrink-0 sticky top-0 z-10 ${headerBg}`}>
+        <div className="flex items-center gap-2.5">
+          <ScrollText className="w-4 h-4 text-[#2563EB]" />
+          <div>
+            <h1 className="text-sm font-semibold">隐私政策与服务条款</h1>
+            <p className={`text-[11px] ${subtleText}`}>数据如何被使用，以及使用平台的基本约定</p>
+          </div>
+        </div>
+        <Link
+          href="/"
+          className="px-3.5 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs hover:bg-slate-500/10 transition-colors shrink-0"
+        >
+          返回首页
+        </Link>
+      </header>
+
+      <div className="flex-1 p-4 md:p-8 max-w-3xl w-full mx-auto space-y-4">
+        <p className={`text-[11px] ${subtleText}`}>更新日期：2026-12-10</p>
+        {SECTIONS.map((section) => (
+          <section key={section.id} id={section.id} className={`p-5 rounded-2xl border space-y-2.5 ${cardBg}`}>
+            <h2 className="text-sm font-semibold">{section.title}</h2>
+            {section.paragraphs.map((p, i) => (
+              <p key={i} className="text-xs leading-relaxed">{p}</p>
+            ))}
+          </section>
+        ))}
+      </div>
+    </div>
+  );
+}

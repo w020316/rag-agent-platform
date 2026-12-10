@@ -178,6 +178,20 @@ export default function PublicHelpPage() {
           <MarkdownView content={API_DOC} />
         </section>
 
+        {/* 密码找回（登录页「忘记密码」入口锚点） */}
+        <section id="reset-password" className={`p-5 rounded-2xl border space-y-2 ${cardBg}`}>
+          <h2 className="text-sm font-semibold">忘记密码怎么办</h2>
+          <ol className="list-decimal list-inside space-y-1.5 text-xs leading-relaxed">
+            <li>先确认账号未被临时锁定：连续登录失败 5 次会锁定 15 分钟，等待后自动解锁。</li>
+            <li>如确认忘记密码，请联系团队所有者/管理员在「管理控制台 → 用户管理」中重置密码。</li>
+            <li>重置后系统会生成一次性临时密码，请登录后立即在「个人中心」修改为自己的密码。</li>
+            <li>无法联系管理员时，可发邮件至
+              <a href="mailto:1181264839@qq.com" className="text-[#2563EB] hover:underline mx-0.5">1181264839@qq.com</a>
+              并附上用户名与注册时间。
+            </li>
+          </ol>
+        </section>
+
         {/* 常见问题 */}
         <section className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
           <h2 className="text-sm font-semibold flex items-center gap-2">

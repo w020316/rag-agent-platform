@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { Activity, Download, Menu, RefreshCw, Save, Search, Trash2 } from "lucide-react";
 import { api, EvalAnnotation, RagEval, RagTrace, SearchDebugChunk, SearchDebugResponse } from "../../../lib/api";
+import { formatDateTime } from "../../../lib/time";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
 
 function ScoreBar({
@@ -40,19 +41,9 @@ function ScoreBar({
   );
 }
 
-/** L-2：Traces 时间列本地化格式化，展示原始 ISO/UTC 字符串难以阅读 */
+/** L-2：Traces 时间列本地化格式化（后端为无时区 UTC，统一转本地时区） */
 function formatTraceTime(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString("zh-CN", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  });
+  return formatDateTime(iso);
 }
 
 export default function DebugPage() {
@@ -624,7 +615,7 @@ export default function DebugPage() {
                     <div className={`text-[11px] tabular-nums mt-0.5 ${subtleText}`}>
                       Top-{e.topK} · Precision {(e.precisionK != null ? (e.precisionK * 100).toFixed(0) : "--")}%
                       · MRR {e.mrr != null ? e.mrr.toFixed(2) : "--"} ·{" "}
-                      {e.annotations?.length ?? 0} 条标注 · {e.createdAt?.replace("T", " ").slice(0, 19)}
+                      {e.annotations?.length ?? 0} 条标注 · {formatDateTime(e.createdAt)}
                     </div>
                   </div>
                   <button

@@ -369,7 +369,12 @@ export default function LoginPage() {
           <div className="flex items-center justify-between text-[11px] text-slate-400">
             {authMode === "login" ? (
               <>
-                <span>忘记密码？请联系管理员重置</span>
+                <Link
+                  href="/help#reset-password"
+                  className="text-slate-400 hover:text-[#2563EB] transition-colors underline-offset-2 hover:underline"
+                >
+                  忘记密码？查看找回方式
+                </Link>
                 <Link
                   href="/help"
                   className="inline-flex items-center gap-1 text-slate-400 hover:text-[#2563EB] transition-colors"

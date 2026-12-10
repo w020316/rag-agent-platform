@@ -235,6 +235,8 @@ export default function HomePage() {
             </div>
             <div className="flex items-center gap-4 text-[11px] text-slate-400">
               <Link href="/help" className="hover:text-slate-200 transition-colors">帮助文档</Link>
+              <Link href="/legal#privacy" className="hover:text-slate-200 transition-colors">隐私政策</Link>
+              <Link href="/legal#terms" className="hover:text-slate-200 transition-colors">服务条款</Link>
               <Link href="/login" className="hover:text-slate-200 transition-colors">登录</Link>
               <Link href="/login" className="hover:text-slate-200 transition-colors">注册</Link>
             </div>

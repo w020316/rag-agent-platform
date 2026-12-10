@@ -141,8 +141,17 @@ export default function ChatPage() {
             }))
           );
         }
-      } catch {
-        if (!cancelled) setMessages([]);
+      } catch (err) {
+        if (!cancelled) {
+          setMessages([]);
+          // P1-3：本地缓存的会话已失效（被删除或无权限）时自动重置，避免首次提问就报错
+          const message = err instanceof Error ? err.message : "";
+          if (/对话不存在|无权限|404/.test(message)) {
+            skipHistoryLoadRef.current = true;
+            setActiveConversationId(null);
+            showToast("上次的会话已失效，已为你切换到新会话", "info");
+          }
+        }
       } finally {
         if (!cancelled) setLoadingHistory(false);
       }
@@ -203,10 +212,12 @@ export default function ChatPage() {
 
   async function submitQuestion(
     questionText: string,
-    opts?: { truncateFrom?: number; isRetry?: boolean }
+    opts?: { truncateFrom?: number; isRetry?: boolean; allowRecover?: boolean }
   ) {
     if (!questionText || streaming) return;
-    let convId = activeConversationId;
+    // 记录提问前是否复用了已有会话：用于识别「会话已失效」并自动重建
+    const existingConversationId = activeConversationId;
+    let convId = existingConversationId;
 
     if (!convId) {
       try {
@@ -248,6 +259,7 @@ export default function ChatPage() {
     const controller = new AbortController();
     abortRef.current = controller;
     const coldTimer = setTimeout(() => setColdStartHint(true), 3000);
+    let streamError: string | null = null;
 
     try {
       await streamChat(
@@ -288,6 +300,7 @@ export default function ChatPage() {
             clearTimeout(coldTimer);
             setColdStartHint(false);
             const friendlyErr = friendlyModelMessage(err);
+            streamError = friendlyErr;
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantId
@@ -318,6 +331,20 @@ export default function ChatPage() {
         prev.map((m) => (m.id === assistantId ? { ...m, stopped: true } : m))
       );
       setStreaming(false);
+    }
+
+    // P1-3：复用的会话已失效时，自动新建会话并重发一次，用户无需手动「新建对话」
+    if (
+      streamError &&
+      /对话不存在|无权限|not found/i.test(streamError) &&
+      existingConversationId != null &&
+      opts?.allowRecover !== false
+    ) {
+      setMessages((prev) => prev.filter((m) => m.id !== userMsg.id && m.id !== assistantId));
+      skipHistoryLoadRef.current = true;
+      setActiveConversationId(null);
+      showToast("原会话已失效，已自动新建会话并重新提问", "info");
+      await submitQuestion(questionText, { isRetry: opts?.isRetry, allowRecover: false });
     }
   }
 

@@ -295,7 +295,8 @@ public class AuthController {
     }
 
     private void clearAuthCookie(HttpServletRequest request, HttpServletResponse response) {
-        String value = TOKEN_COOKIE + "=; Path=/; HttpOnly; Max-Age=0";
+        String value = TOKEN_COOKIE
+                + "=; Path=/; HttpOnly; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT";
         if (request.isSecure()) {
             value += "; SameSite=None; Secure";
         } else {

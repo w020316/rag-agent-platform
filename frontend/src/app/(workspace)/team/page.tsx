@@ -44,6 +44,7 @@ export default function TeamPage() {
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
   const [roleBusyId, setRoleBusyId] = useState<number | null>(null);
+  const [roleTarget, setRoleTarget] = useState<{ member: TenantMember; nextRole: string } | null>(null);
   const [removeTarget, setRemoveTarget] = useState<TenantMember | null>(null);
   const [revokeTarget, setRevokeTarget] = useState<TenantInvite | null>(null);
 
@@ -103,14 +104,18 @@ export default function TeamPage() {
     }
   }
 
-  async function handleChangeRole(member: TenantMember, nextRole: string) {
+  /** P2-8：角色调整先二次确认，避免下拉即生效造成误操作 */
+  async function handleConfirmRoleChange() {
+    if (!roleTarget) return;
+    const { member, nextRole } = roleTarget;
+    setRoleTarget(null);
     setRoleBusyId(member.id);
     try {
       await api.updateTenantMemberRole(member.id, nextRole);
       setMembers((prev) =>
         prev.map((m) => (m.id === member.id ? { ...m, tenantRole: nextRole } : m))
       );
-      showToast(`成员「${member.username}」角色已更新`, "success");
+      showToast(`成员「${member.username}」角色已更新为${ROLE_LABELS[nextRole] ?? nextRole}`, "success");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "更新成员角色失败");
     } finally {
@@ -288,7 +293,11 @@ export default function TeamPage() {
                         {isOwner && me?.username !== m.username && m.tenantRole !== "OWNER" ? (
                           <select
                             value={m.tenantRole}
-                            onChange={(e) => handleChangeRole(m, e.target.value)}
+                            onChange={(e) => {
+                              const nextRole = e.target.value;
+                              if (nextRole === m.tenantRole) return;
+                              setRoleTarget({ member: m, nextRole });
+                            }}
                             disabled={roleBusyId === m.id}
                             aria-label={`调整 ${m.username} 的租户角色`}
                             className="px-1.5 py-1 rounded-md text-[10px] bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB] disabled:opacity-50"
@@ -386,6 +395,18 @@ export default function TeamPage() {
         )}
       </div>
 
+      <ConfirmDialog
+        open={roleTarget != null}
+        title="调整成员角色"
+        description={`确定将「${roleTarget?.member.username ?? ""}」的团队角色从「${
+          ROLE_LABELS[roleTarget?.member.tenantRole ?? ""] ?? roleTarget?.member.tenantRole ?? ""
+        }」调整为「${ROLE_LABELS[roleTarget?.nextRole ?? ""] ?? roleTarget?.nextRole ?? ""}」吗？${
+          roleTarget?.nextRole === "VIEWER" ? "只读成员将无法创建或修改知识库、对话与工具。" : ""
+        }`}
+        confirmLabel="确认调整"
+        onConfirm={handleConfirmRoleChange}
+        onCancel={() => setRoleTarget(null)}
+      />
       <ConfirmDialog
         open={removeTarget != null}
         title="移出团队成员"

@@ -16,11 +16,13 @@ export default function SettingsPage() {
   const [tab, setTab] = useState<Tab>("profile");
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [email, setEmail] = useState("");
+  const [emailError, setEmailError] = useState("");
   const [savingProfile, setSavingProfile] = useState(false);
 
   const [oldPassword, setOldPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [pwdErrors, setPwdErrors] = useState<{ old?: string; next?: string; confirm?: string }>({});
   const [changingPassword, setChangingPassword] = useState(false);
 
   const [keys, setKeys] = useState<ApiKeyItem[]>([]);
@@ -59,9 +61,15 @@ export default function SettingsPage() {
   }
 
   async function handleSaveProfile() {
+    const trimmed = email.trim();
+    if (trimmed && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(trimmed)) {
+      setEmailError("邮箱格式不正确");
+      return;
+    }
+    setEmailError("");
     setSavingProfile(true);
     try {
-      const res = await api.updateProfile(email.trim());
+      const res = await api.updateProfile(trimmed);
       showToast("资料已更新", "success");
       if (res?.email != null) {
         setProfile((p) => (p ? { ...p, email: res.email } : p));
@@ -74,18 +82,19 @@ export default function SettingsPage() {
   }
 
   async function handleChangePassword() {
-    if (!oldPassword || !newPassword || !confirmPassword) {
-      showToast("请填写完整密码字段", "error");
-      return;
+    // P1-4：逐项行内校验，明确告知具体问题而不是静默无响应
+    const nextErrors: { old?: string; next?: string; confirm?: string } = {};
+    if (!oldPassword) nextErrors.old = "请输入原密码";
+    if (!newPassword) nextErrors.next = "请输入新密码";
+    else if (newPassword.length < 6) nextErrors.next = "新密码至少需要 6 个字符";
+    else if (!/[a-zA-Z]/.test(newPassword) || !/\d/.test(newPassword)) {
+      nextErrors.next = "新密码需同时包含字母和数字";
     }
-    if (newPassword.length < 6 || !/[a-zA-Z]/.test(newPassword) || !/\d/.test(newPassword)) {
-      showToast("新密码需至少 6 位且同时包含字母和数字", "error");
-      return;
-    }
-    if (newPassword !== confirmPassword) {
-      showToast("两次输入的新密码不一致", "error");
-      return;
-    }
+    if (!confirmPassword) nextErrors.confirm = "请再次输入新密码";
+    else if (newPassword !== confirmPassword) nextErrors.confirm = "两次输入的新密码不一致";
+    setPwdErrors(nextErrors);
+    if (Object.keys(nextErrors).length > 0) return;
+
     setChangingPassword(true);
     try {
       await api.changePassword(oldPassword, newPassword);
@@ -93,8 +102,14 @@ export default function SettingsPage() {
       setOldPassword("");
       setNewPassword("");
       setConfirmPassword("");
+      setPwdErrors({});
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "修改密码失败");
+      const message = err instanceof Error ? err.message : "修改密码失败";
+      if (/原密码/.test(message)) {
+        setPwdErrors({ old: message });
+      } else {
+        showToast(message);
+      }
     } finally {
       setChangingPassword(false);
     }
@@ -180,7 +195,7 @@ export default function SettingsPage() {
     try {
       await api.deleteAccount();
       setDeleteAccountOpen(false);
-      logout();
+      await logout();
       showToast("账号已注销，全部数据已删除", "success");
       router.replace("/login");
     } catch (err) {
@@ -258,10 +273,14 @@ export default function SettingsPage() {
                     id="profile-email"
                     name="email"
                     value={email}
-                    onChange={(e) => setEmail(e.target.value)}
+                    onChange={(e) => {
+                      setEmail(e.target.value);
+                      if (emailError) setEmailError("");
+                    }}
                     placeholder="用于接收通知（可选）"
-                    className={`w-full ${inputCls}`}
+                    className={`w-full ${inputCls} ${emailError ? "border-[#DC2626]" : ""}`}
                   />
+                  {emailError && <p className="text-[11px] text-[#DC2626]">{emailError}</p>}
                 </label>
               </div>
               <div className="flex items-center justify-between">
@@ -283,36 +302,57 @@ export default function SettingsPage() {
             <section className={`p-5 rounded-2xl border space-y-4 ${cardBg}`}>
               <h2 className="text-sm font-semibold">修改密码</h2>
               <div className="grid grid-cols-1 gap-3">
-                <input
-                  id="pwd-old"
-                  name="oldPassword"
-                  type="password"
-                  value={oldPassword}
-                  onChange={(e) => setOldPassword(e.target.value)}
-                  placeholder="原密码"
-                  autoComplete="current-password"
-                  className={`w-full ${inputCls}`}
-                />
-                <input
-                  id="pwd-new"
-                  name="newPassword"
-                  type="password"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="新密码（至少 6 位，含字母和数字）"
-                  autoComplete="new-password"
-                  className={`w-full ${inputCls}`}
-                />
-                <input
-                  id="pwd-confirm"
-                  name="confirmPassword"
-                  type="password"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="确认新密码"
-                  autoComplete="new-password"
-                  className={`w-full ${inputCls}`}
-                />
+                <div className="space-y-1">
+                  <input
+                    id="pwd-old"
+                    name="oldPassword"
+                    type="password"
+                    value={oldPassword}
+                    onChange={(e) => {
+                      setOldPassword(e.target.value);
+                      if (pwdErrors.old) setPwdErrors((prev) => ({ ...prev, old: undefined }));
+                    }}
+                    placeholder="原密码"
+                    autoComplete="current-password"
+                    className={`w-full ${inputCls} ${pwdErrors.old ? "border-[#DC2626]" : ""}`}
+                  />
+                  {pwdErrors.old && <p className="text-[11px] text-[#DC2626]">{pwdErrors.old}</p>}
+                </div>
+                <div className="space-y-1">
+                  <input
+                    id="pwd-new"
+                    name="newPassword"
+                    type="password"
+                    value={newPassword}
+                    onChange={(e) => {
+                      setNewPassword(e.target.value);
+                      if (pwdErrors.next) setPwdErrors((prev) => ({ ...prev, next: undefined }));
+                    }}
+                    placeholder="新密码（至少 6 位，含字母和数字）"
+                    autoComplete="new-password"
+                    className={`w-full ${inputCls} ${pwdErrors.next ? "border-[#DC2626]" : ""}`}
+                  />
+                  {pwdErrors.next && <p className="text-[11px] text-[#DC2626]">{pwdErrors.next}</p>}
+                </div>
+                <div className="space-y-1">
+                  <input
+                    id="pwd-confirm"
+                    name="confirmPassword"
+                    type="password"
+                    value={confirmPassword}
+                    onChange={(e) => {
+                      setConfirmPassword(e.target.value);
+                      if (pwdErrors.confirm) setPwdErrors((prev) => ({ ...prev, confirm: undefined }));
+                    }}
+                    placeholder="确认新密码"
+                    autoComplete="new-password"
+                    className={`w-full ${inputCls} ${pwdErrors.confirm ? "border-[#DC2626]" : ""}`}
+                  />
+                  {pwdErrors.confirm && <p className="text-[11px] text-[#DC2626]">{pwdErrors.confirm}</p>}
+                </div>
+                <p className={`text-[11px] ${subtleText}`}>
+                  密码要求：至少 6 位，且同时包含字母和数字；修改成功后当前登录状态保持有效。
+                </p>
               </div>
               <div className="flex justify-end">
                 <button

@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { AlertCircle, MessageSquare, Sparkles } from "lucide-react";
 import { api, Citation } from "../../lib/api";
+import { formatDateTime } from "../../lib/time";
 import { MarkdownView } from "../../components/MarkdownView";
 import { loadStoredTheme, resolveDark } from "../../stores/useWorkspaceStore";
 
@@ -88,7 +89,15 @@ export default function SharedConversationPage() {
           <>
             <div className={`px-4 py-3 rounded-xl border text-[11px] ${cardBg} ${subtleText}`}>
               只读分享 · 共 {messages.length} 条消息
-              {exportedAt ? ` · 创建于 ${exportedAt.replace("T", " ").slice(0, 19)}` : ""}
+              {exportedAt ? ` · 创建于 ${formatDateTime(exportedAt)}` : ""}
+            </div>
+            <div className={`px-4 py-3 rounded-xl border text-[11px] leading-relaxed ${cardBg} ${subtleText}`}>
+              隐私提示：本页内容由分享者主动公开，可能包含企业内部信息，请勿转发到公开渠道。
+              如发现敏感信息被误分享，请联系分享者取消分享，或通过
+              <a href="mailto:1181264839@qq.com" className="text-[#2563EB] hover:underline mx-0.5">
+                1181264839@qq.com
+              </a>
+              联系平台处理。
             </div>
             {messages.map((m, idx) => (
               <div

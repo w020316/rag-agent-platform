@@ -102,6 +102,7 @@ export default function AdminPage() {
   const [resetTarget, setResetTarget] = useState<AdminUser | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<AdminUser | null>(null);
   const [disableTarget, setDisableTarget] = useState<AdminUser | null>(null);
+  const [roleTarget, setRoleTarget] = useState<{ user: AdminUser; nextRole: string } | null>(null);
   const [busyUserId, setBusyUserId] = useState<number | null>(null);
   const [resetResult, setResetResult] = useState<{ username: string; tempPassword: string } | null>(null);
   const [copiedTemp, setCopiedTemp] = useState(false);
@@ -258,7 +259,9 @@ export default function AdminPage() {
       await api.adminDeleteUser(target.id);
       showToast(`用户「${target.username}」已删除`, "success");
       loadUsers();
+      // P3-14：删除后同步刷新统计卡片与趋势，避免仍显示删除前的数字
       loadStats();
+      loadTrend();
       loadAudits();
     } catch (err) {
       showToast(err instanceof Error ? err.message : "删除用户失败");
@@ -267,11 +270,14 @@ export default function AdminPage() {
     }
   }
 
-  async function handleChangeRole(user: AdminUser, nextRole: string) {
+  async function handleConfirmRoleChange() {
+    if (!roleTarget) return;
+    const { user, nextRole } = roleTarget;
+    setRoleTarget(null);
     setBusyUserId(user.id);
     try {
       await api.adminSetUserRole(user.id, nextRole as "user" | "admin");
-      showToast(`用户「${user.username}」角色已更新`, "success");
+      showToast(`用户「${user.username}」角色已更新为 ${nextRole}`, "success");
       loadUsers();
       loadAudits();
     } catch (err) {
@@ -607,7 +613,11 @@ export default function AdminPage() {
                         <td className="py-2.5 pr-3">
                           <select
                             value={u.role || "user"}
-                            onChange={(e) => handleChangeRole(u, e.target.value)}
+                            onChange={(e) => {
+                              const nextRole = e.target.value;
+                              if (nextRole === (u.role || "user")) return;
+                              setRoleTarget({ user: u, nextRole });
+                            }}
                             disabled={busyUserId === u.id}
                             aria-label={`调整 ${u.username} 的角色`}
                             className="px-1.5 py-1 rounded-md text-[10px] bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB] disabled:opacity-50"
@@ -813,6 +823,23 @@ export default function AdminPage() {
         danger={!disableTarget?.disabled}
         onConfirm={handleToggleStatus}
         onCancel={() => setDisableTarget(null)}
+      />
+
+      {/* 二次确认：全局角色调整 */}
+      <ConfirmDialog
+        open={roleTarget != null}
+        title="调整全局角色"
+        description={`确定将用户「${roleTarget?.user.username ?? ""}」的全局角色从「${
+          roleTarget?.user.role ?? "user"
+        }」调整为「${roleTarget?.nextRole ?? ""}」吗？${
+          roleTarget?.nextRole === "admin"
+            ? "管理员可访问管理控制台并管理全部用户。"
+            : "降级后该用户将无法访问管理控制台。"
+        }`}
+        confirmLabel="确认调整"
+        danger={roleTarget?.nextRole !== "admin"}
+        onConfirm={handleConfirmRoleChange}
+        onCancel={() => setRoleTarget(null)}
       />
 
       {/* 二次确认：删除用户（输入用户名） */}
