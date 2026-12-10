@@ -22,6 +22,10 @@ import java.util.Map;
 public class EvaluationController {
 
     private final JdbcTemplate jdbcTemplate;
+    private final com.ragagent.rag.HybridSearchService hybridSearchService;
+    private final com.ragagent.rag.RerankService rerankService;
+    private final com.ragagent.config.RuntimeConfigService runtimeConfig;
+    private final com.fasterxml.jackson.databind.ObjectMapper objectMapper = new com.fasterxml.jackson.databind.ObjectMapper();
 
     @Data
     public static class SaveEvalReq {
@@ -113,5 +117,233 @@ public class EvaluationController {
             throw new com.ragagent.common.BizException(404, "评估记录不存在或无权限");
         }
         return ApiResponse.ok(null);
+    }
+
+    /* ---------------- 批量回归评测 ---------------- */
+
+    @Data
+    public static class BatchItemReq {
+        private String query;
+        /** 期望命中的分块 ID（人工标注的正确答案） */
+        private List<Long> expectedChunkIds;
+    }
+
+    @Data
+    public static class BatchRunReq {
+        private String name;
+        private Long kbId;
+        private Integer topK;
+        private List<BatchItemReq> items;
+    }
+
+    /** 批量回归：对问题集逐一执行检索，按期望分块计算 Precision@K / MRR 并保存批次 */
+    @PostMapping("/batch")
+    public ApiResponse<Map<String, Object>> runBatch(@RequestBody BatchRunReq req) {
+        requireKb(req != null ? req.getKbId() : null);
+        if (req.getItems() == null || req.getItems().isEmpty()) {
+            throw new com.ragagent.common.BizException(400, "请提供至少一条评测问题");
+        }
+        if (req.getItems().size() > 50) {
+            throw new com.ragagent.common.BizException(400, "单批次最多 50 条问题");
+        }
+        Long tenantId = TenantContext.getTenantId();
+        Long userId = TenantContext.getUserId();
+        int topK = req.getTopK() != null ? Math.min(Math.max(req.getTopK(), 1), 20) : 5;
+        String name = req.getName() != null && !req.getName().isBlank()
+                ? req.getName().trim() : "回归批次 " + java.time.LocalDateTime.now();
+        Long batchId = jdbcTemplate.queryForObject(
+                "INSERT INTO rag_eval_batch (tenant_id, user_id, kb_id, name, top_k, item_count) "
+                        + "VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
+                Long.class, tenantId, userId, req.getKbId(), name, topK, 0);
+
+        double precisionSum = 0;
+        double mrrSum = 0;
+        int count = 0;
+        for (BatchItemReq item : req.getItems()) {
+            if (item == null || item.getQuery() == null || item.getQuery().isBlank()) {
+                continue;
+            }
+            long start = System.currentTimeMillis();
+            List<Long> hitIds = new java.util.ArrayList<>();
+            try {
+                var candidates = hybridSearchService.search(req.getKbId(), tenantId, item.getQuery(), topK * 2);
+                if (!candidates.isEmpty()) {
+                    var ranked = rerankService.rerank(item.getQuery(), candidates, topK);
+                    hitIds = ranked.stream().map(com.ragagent.rag.RerankService.RerankResult::getChunkId).toList();
+                }
+            } catch (Exception ignored) {
+                // 单题检索失败按未命中计入，保证批次可完成
+            }
+            long latency = System.currentTimeMillis() - start;
+            java.util.Set<Long> expected = item.getExpectedChunkIds() == null
+                    ? java.util.Set.of() : new java.util.HashSet<>(item.getExpectedChunkIds());
+            long matched = hitIds.stream().filter(expected::contains).count();
+            double precision = topK > 0 ? (double) matched / topK : 0;
+            double mrr = 0;
+            for (int i = 0; i < hitIds.size(); i++) {
+                if (expected.contains(hitIds.get(i))) {
+                    mrr = 1.0 / (i + 1);
+                    break;
+                }
+            }
+            precisionSum += precision;
+            mrrSum += mrr;
+            count++;
+            String expectedJson;
+            String hitJson;
+            try {
+                expectedJson = objectMapper.writeValueAsString(item.getExpectedChunkIds() != null
+                        ? item.getExpectedChunkIds() : List.of());
+                hitJson = objectMapper.writeValueAsString(hitIds);
+            } catch (Exception e) {
+                expectedJson = "[]";
+                hitJson = "[]";
+            }
+            jdbcTemplate.update(
+                    "INSERT INTO rag_eval_batch_item (batch_id, query, expected_chunk_ids, hit_chunk_ids, "
+                            + "precision_k, mrr, latency_ms) VALUES (?, ?, ?::jsonb, ?::jsonb, ?, ?, ?)",
+                    batchId, item.getQuery().trim(), expectedJson, hitJson, precision, mrr, latency);
+        }
+        double avgPrecision = count > 0 ? precisionSum / count : 0;
+        double avgMrr = count > 0 ? mrrSum / count : 0;
+        jdbcTemplate.update(
+                "UPDATE rag_eval_batch SET item_count = ?, avg_precision = ?, avg_mrr = ? WHERE id = ?",
+                count, avgPrecision, avgMrr, batchId);
+        Map<String, Object> data = new java.util.LinkedHashMap<>();
+        data.put("id", batchId);
+        data.put("name", name);
+        data.put("itemCount", count);
+        data.put("avgPrecision", avgPrecision);
+        data.put("avgMrr", avgMrr);
+        return ApiResponse.ok(data);
+    }
+
+    @GetMapping("/batches")
+    public ApiResponse<List<Map<String, Object>>> batches() {
+        List<Map<String, Object>> items = jdbcTemplate.query(
+                "SELECT id, name, kb_id, top_k, item_count, avg_precision, avg_mrr, created_at "
+                        + "FROM rag_eval_batch WHERE tenant_id = ? ORDER BY id DESC LIMIT 100",
+                (rs, rowNum) -> {
+                    Map<String, Object> m = new java.util.LinkedHashMap<>();
+                    m.put("id", rs.getLong("id"));
+                    m.put("name", rs.getString("name"));
+                    m.put("kbId", rs.getObject("kb_id") != null ? rs.getLong("kb_id") : null);
+                    m.put("topK", rs.getInt("top_k"));
+                    m.put("itemCount", rs.getInt("item_count"));
+                    m.put("avgPrecision", rs.getObject("avg_precision") != null ? rs.getDouble("avg_precision") : null);
+                    m.put("avgMrr", rs.getObject("avg_mrr") != null ? rs.getDouble("avg_mrr") : null);
+                    m.put("createdAt", rs.getTimestamp("created_at") != null
+                            ? rs.getTimestamp("created_at").toLocalDateTime().toString() : null);
+                    return m;
+                }, TenantContext.getTenantId());
+        return ApiResponse.ok(items);
+    }
+
+    @GetMapping("/batches/{id}")
+    public ApiResponse<Map<String, Object>> batchDetail(@PathVariable Long id) {
+        List<Map<String, Object>> batches = jdbcTemplate.query(
+                "SELECT id, name, kb_id, top_k, item_count, avg_precision, avg_mrr, created_at "
+                        + "FROM rag_eval_batch WHERE id = ? AND tenant_id = ?",
+                (rs, rowNum) -> {
+                    Map<String, Object> m = new java.util.LinkedHashMap<>();
+                    m.put("id", rs.getLong("id"));
+                    m.put("name", rs.getString("name"));
+                    m.put("kbId", rs.getObject("kb_id") != null ? rs.getLong("kb_id") : null);
+                    m.put("topK", rs.getInt("top_k"));
+                    m.put("itemCount", rs.getInt("item_count"));
+                    m.put("avgPrecision", rs.getObject("avg_precision") != null ? rs.getDouble("avg_precision") : null);
+                    m.put("avgMrr", rs.getObject("avg_mrr") != null ? rs.getDouble("avg_mrr") : null);
+                    m.put("createdAt", rs.getTimestamp("created_at") != null
+                            ? rs.getTimestamp("created_at").toLocalDateTime().toString() : null);
+                    return m;
+                }, id, TenantContext.getTenantId());
+        if (batches.isEmpty()) {
+            throw new com.ragagent.common.BizException(404, "评测批次不存在");
+        }
+        List<Map<String, Object>> items = jdbcTemplate.query(
+                "SELECT id, query, expected_chunk_ids, hit_chunk_ids, precision_k, mrr, latency_ms "
+                        + "FROM rag_eval_batch_item WHERE batch_id = ? ORDER BY id ASC",
+                (rs, rowNum) -> {
+                    Map<String, Object> m = new java.util.LinkedHashMap<>();
+                    m.put("id", rs.getLong("id"));
+                    m.put("query", rs.getString("query"));
+                    m.put("expectedChunkIds", parseLongArray(rs.getString("expected_chunk_ids")));
+                    m.put("hitChunkIds", parseLongArray(rs.getString("hit_chunk_ids")));
+                    m.put("precisionK", rs.getObject("precision_k") != null ? rs.getDouble("precision_k") : null);
+                    m.put("mrr", rs.getObject("mrr") != null ? rs.getDouble("mrr") : null);
+                    m.put("latencyMs", rs.getLong("latency_ms"));
+                    return m;
+                }, id);
+        Map<String, Object> data = new java.util.LinkedHashMap<>(batches.get(0));
+        data.put("items", items);
+        return ApiResponse.ok(data);
+    }
+
+    private List<Long> parseLongArray(String json) {
+        if (json == null || json.isBlank()) return List.of();
+        try {
+            return objectMapper.readValue(json, new com.fasterxml.jackson.core.type.TypeReference<>() {});
+        } catch (Exception e) {
+            return List.of();
+        }
+    }
+
+    @DeleteMapping("/batches/{id}")
+    public ApiResponse<Void> deleteBatch(@PathVariable Long id) {
+        int deleted = jdbcTemplate.update(
+                "DELETE FROM rag_eval_batch WHERE id = ? AND tenant_id = ?", id, TenantContext.getTenantId());
+        if (deleted == 0) {
+            throw new com.ragagent.common.BizException(404, "评测批次不存在");
+        }
+        jdbcTemplate.update("DELETE FROM rag_eval_batch_item WHERE batch_id = ?", id);
+        return ApiResponse.ok(null);
+    }
+
+    /** 两个批次效果对比（平均 Precision / MRR 差值） */
+    @GetMapping("/batches/compare")
+    public ApiResponse<Map<String, Object>> compareBatches(@RequestParam Long left, @RequestParam Long right) {
+        Map<String, Object> l = batchSummary(left);
+        Map<String, Object> r = batchSummary(right);
+        Map<String, Object> data = new java.util.LinkedHashMap<>();
+        data.put("left", l);
+        data.put("right", r);
+        data.put("precisionDelta", ((Number) r.get("avgPrecision")).doubleValue()
+                - ((Number) l.get("avgPrecision")).doubleValue());
+        data.put("mrrDelta", ((Number) r.get("avgMrr")).doubleValue()
+                - ((Number) l.get("avgMrr")).doubleValue());
+        return ApiResponse.ok(data);
+    }
+
+    private Map<String, Object> batchSummary(Long id) {
+        List<Map<String, Object>> rows = jdbcTemplate.query(
+                "SELECT id, name, item_count, avg_precision, avg_mrr, created_at FROM rag_eval_batch "
+                        + "WHERE id = ? AND tenant_id = ?",
+                (rs, rowNum) -> {
+                    Map<String, Object> m = new java.util.LinkedHashMap<>();
+                    m.put("id", rs.getLong("id"));
+                    m.put("name", rs.getString("name"));
+                    m.put("itemCount", rs.getInt("item_count"));
+                    m.put("avgPrecision", rs.getObject("avg_precision") != null ? rs.getDouble("avg_precision") : 0.0);
+                    m.put("avgMrr", rs.getObject("avg_mrr") != null ? rs.getDouble("avg_mrr") : 0.0);
+                    m.put("createdAt", rs.getTimestamp("created_at") != null
+                            ? rs.getTimestamp("created_at").toLocalDateTime().toString() : null);
+                    return m;
+                }, id, TenantContext.getTenantId());
+        if (rows.isEmpty()) {
+            throw new com.ragagent.common.BizException(404, "评测批次不存在");
+        }
+        return rows.get(0);
+    }
+
+    private void requireKb(Long kbId) {
+        if (kbId == null) {
+            throw new com.ragagent.common.BizException(400, "请选择知识库");
+        }
+        Long count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM knowledge_base WHERE id = ? AND tenant_id = ?",
+                Long.class, kbId, TenantContext.getTenantId());
+        if (count == null || count == 0) {
+            throw new com.ragagent.common.BizException(404, "知识库不存在或无权限");
+        }
     }
 }

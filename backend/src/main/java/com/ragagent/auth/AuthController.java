@@ -29,6 +29,13 @@ public class AuthController {
     private final JwtTokenProvider jwtTokenProvider;
     private final LoginAttemptService loginAttemptService;
     private final org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
+    private final org.springframework.beans.factory.ObjectProvider<org.springframework.mail.javamail.JavaMailSender> mailSenderProvider;
+
+    @org.springframework.beans.factory.annotation.Value("${app.public-url:https://nexusrag-app.onrender.com}")
+    private String publicUrl;
+
+    @org.springframework.beans.factory.annotation.Value("${spring.mail.host:}")
+    private String mailHost;
 
     @Data
     public static class AuthRequest {
@@ -54,6 +61,21 @@ public class AuthController {
     @Data
     public static class UpdateProfileReq {
         private String email;
+        private String nickname;
+        private String avatar;
+    }
+
+    @Data
+    public static class ForgotPasswordReq {
+        private String account;
+    }
+
+    @Data
+    public static class ResetPasswordReq {
+        @NotBlank(message = "重置令牌不能为空")
+        private String token;
+        @NotBlank(message = "新密码不能为空")
+        private String newPassword;
     }
 
     @PostMapping("/register")
@@ -112,9 +134,7 @@ public class AuthController {
         }
         userMapper.updateById(user);
 
-        String token = jwtTokenProvider.generateToken(user.getId(), user.getTenantId(), user.getUsername(),
-                user.getRole(), user.getTenantRole());
-        setAuthCookie(request, response, token);
+        String token = issueTokenAndSession(user, request, response);
         return ApiResponse.ok(Map.of("token", token, "username", user.getUsername(), "tenantId", user.getTenantId()));
     }
 
@@ -147,11 +167,36 @@ public class AuthController {
         loginTouch.setId(user.getId());
         loginTouch.setLastLoginAt(java.time.LocalDateTime.now());
         userMapper.updateById(loginTouch);
+        String token = issueTokenAndSession(user, request, response);
+        return ApiResponse.ok(Map.of("token", token, "username", user.getUsername(), "tenantId", user.getTenantId()));
+    }
+
+    /** 生成 Token、登记登录设备会话并写入 Cookie */
+    private String issueTokenAndSession(SysUser user, HttpServletRequest request, HttpServletResponse response) {
+        String jti = java.util.UUID.randomUUID().toString().replace("-", "");
         String token = jwtTokenProvider.generateToken(user.getId(), user.getTenantId(), user.getUsername(),
                 user.getRole() != null ? user.getRole() : "user",
-                user.getTenantRole() != null ? user.getTenantRole() : "OWNER");
+                user.getTenantRole() != null ? user.getTenantRole() : "OWNER", jti);
+        try {
+            String ua = request.getHeader("User-Agent");
+            jdbcTemplate.update(
+                    "INSERT INTO sys_session (user_id, jti, user_agent, ip) VALUES (?, ?, ?, ?)",
+                    user.getId(), jti,
+                    ua != null && ua.length() > 250 ? ua.substring(0, 250) : ua,
+                    clientIp(request));
+        } catch (Exception ignored) {
+            // 会话登记失败不阻断登录
+        }
         setAuthCookie(request, response, token);
-        return ApiResponse.ok(Map.of("token", token, "username", user.getUsername(), "tenantId", user.getTenantId()));
+        return token;
+    }
+
+    private String clientIp(HttpServletRequest request) {
+        String forwarded = request.getHeader("X-Forwarded-For");
+        if (forwarded != null && !forwarded.isBlank()) {
+            return forwarded.split(",")[0].trim();
+        }
+        return request.getRemoteAddr();
     }
 
     /** 当前登录用户信息（个人中心 + Cookie 登录态能力探测） */
@@ -162,26 +207,141 @@ public class AuthController {
             throw new BizException(401, "未登录或登录已过期");
         }
         SysUser user = userMapper.selectById(principal.getUserId());
-        Map<String, Object> data = user != null
-                ? Map.of(
-                        "username", user.getUsername(),
-                        "email", user.getEmail() != null ? user.getEmail() : "",
-                        "role", user.getRole() != null ? user.getRole() : "user",
-                        "tenantRole", user.getTenantRole() != null ? user.getTenantRole() : "OWNER",
-                        "tenantId", user.getTenantId())
-                : Map.of("username", String.valueOf(principal.getUsername()),
-                        "email", "",
-                        "role", principal.getRole() != null ? principal.getRole() : "user",
-                        "tenantRole", principal.getTenantRole() != null ? principal.getTenantRole() : "OWNER",
-                        "tenantId", principal.getTenantId());
+        Map<String, Object> data = new java.util.LinkedHashMap<>();
+        data.put("username", user != null ? user.getUsername() : principal.getUsername());
+        data.put("nickname", user != null && user.getNickname() != null && !user.getNickname().isBlank()
+                ? user.getNickname() : (user != null ? user.getUsername() : principal.getUsername()));
+        data.put("avatar", user != null && user.getAvatar() != null ? user.getAvatar() : "robot");
+        data.put("email", user != null && user.getEmail() != null ? user.getEmail() : "");
+        data.put("role", user != null && user.getRole() != null ? user.getRole()
+                : (principal.getRole() != null ? principal.getRole() : "user"));
+        data.put("tenantRole", user != null && user.getTenantRole() != null ? user.getTenantRole()
+                : (principal.getTenantRole() != null ? principal.getTenantRole() : "OWNER"));
+        data.put("tenantId", user != null ? user.getTenantId() : principal.getTenantId());
         return ApiResponse.ok(data);
     }
 
-    /** 登出：清除 httpOnly Cookie */
+    /** 登出：吊销当前会话并清除 httpOnly Cookie */
     @PostMapping("/logout")
     public ApiResponse<Void> logout(HttpServletRequest request, HttpServletResponse response) {
+        String token = resolveToken(request);
+        if (token != null) {
+            try {
+                String jti = jwtTokenProvider.parseTokenWithJti(token).jti();
+                if (jti != null) {
+                    jdbcTemplate.update("UPDATE sys_session SET revoked = TRUE WHERE jti = ?", jti);
+                }
+            } catch (Exception ignored) {
+                // Token 已失效时仅清 Cookie
+            }
+        }
         clearAuthCookie(request, response);
         return ApiResponse.ok(null);
+    }
+
+    /** 登录设备/会话列表（当前设备标记 current） */
+    @GetMapping("/sessions")
+    public ApiResponse<java.util.List<Map<String, Object>>> sessions(HttpServletRequest request) {
+        Long userId = TenantContext.getUserId();
+        String currentJti = currentJti(request);
+        java.util.List<Map<String, Object>> items = jdbcTemplate.query(
+                "SELECT id, jti, user_agent, ip, created_at, last_seen_at FROM sys_session "
+                        + "WHERE user_id = ? AND revoked = FALSE AND created_at > NOW() - INTERVAL '30 days' "
+                        + "ORDER BY last_seen_at DESC",
+                (rs, rowNum) -> {
+                    Map<String, Object> m = new java.util.LinkedHashMap<>();
+                    m.put("id", rs.getLong("id"));
+                    m.put("userAgent", rs.getString("user_agent"));
+                    m.put("ip", rs.getString("ip"));
+                    m.put("createdAt", rs.getTimestamp("created_at") != null
+                            ? rs.getTimestamp("created_at").toLocalDateTime().toString() : null);
+                    m.put("lastSeenAt", rs.getTimestamp("last_seen_at") != null
+                            ? rs.getTimestamp("last_seen_at").toLocalDateTime().toString() : null);
+                    m.put("current", currentJti != null && currentJti.equals(rs.getString("jti")));
+                    return m;
+                }, userId);
+        return ApiResponse.ok(items);
+    }
+
+    /** 注销指定设备会话 */
+    @DeleteMapping("/sessions/{id}")
+    public ApiResponse<Void> revokeSession(@PathVariable Long id, HttpServletRequest request) {
+        Long userId = TenantContext.getUserId();
+        int updated = jdbcTemplate.update(
+                "UPDATE sys_session SET revoked = TRUE WHERE id = ? AND user_id = ?", id, userId);
+        if (updated == 0) {
+            throw new BizException(404, "会话不存在");
+        }
+        return ApiResponse.ok(null);
+    }
+
+    /** 注销除当前设备外的全部会话 */
+    @DeleteMapping("/sessions")
+    public ApiResponse<Map<String, Object>> revokeOtherSessions(HttpServletRequest request) {
+        Long userId = TenantContext.getUserId();
+        String currentJti = currentJti(request);
+        int updated = currentJti == null
+                ? jdbcTemplate.update("UPDATE sys_session SET revoked = TRUE WHERE user_id = ?", userId)
+                : jdbcTemplate.update(
+                        "UPDATE sys_session SET revoked = TRUE WHERE user_id = ? AND jti <> ?", userId, currentJti);
+        return ApiResponse.ok(Map.of("revoked", updated));
+    }
+
+    /** 个人操作日志：仅返回当前账号作为操作人的审计记录 */
+    @GetMapping("/audit-logs")
+    public ApiResponse<java.util.Map<String, Object>> myAuditLogs(@RequestParam(required = false) Integer page,
+                                                                  @RequestParam(required = false) Integer size) {
+        Long userId = TenantContext.getUserId();
+        int currentPage = page == null || page < 1 ? 1 : page;
+        int pageSize = size == null ? 20 : Math.min(Math.max(size, 1), 100);
+        Long total = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM audit_log WHERE actor_id = ?", Long.class, userId);
+        java.util.List<java.util.Map<String, Object>> items = jdbcTemplate.query(
+                "SELECT id, action, target_type, target_id, detail, created_at FROM audit_log "
+                        + "WHERE actor_id = ? ORDER BY id DESC LIMIT ? OFFSET ?",
+                (rs, rowNum) -> {
+                    java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
+                    m.put("id", rs.getLong("id"));
+                    m.put("action", rs.getString("action"));
+                    m.put("targetType", rs.getString("target_type"));
+                    m.put("targetId", rs.getString("target_id"));
+                    m.put("detail", rs.getString("detail"));
+                    m.put("createdAt", rs.getTimestamp("created_at") != null
+                            ? rs.getTimestamp("created_at").toLocalDateTime().toString() : null);
+                    return m;
+                }, userId, pageSize, (currentPage - 1) * pageSize);
+        java.util.Map<String, Object> data = new java.util.LinkedHashMap<>();
+        data.put("items", items);
+        data.put("total", total != null ? total : 0L);
+        data.put("page", currentPage);
+        data.put("size", pageSize);
+        return ApiResponse.ok(data);
+    }
+
+    private String currentJti(HttpServletRequest request) {        String token = resolveToken(request);
+        if (token == null) return null;
+        try {
+            return jwtTokenProvider.parseTokenWithJti(token).jti();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private String resolveToken(HttpServletRequest request) {
+        String header = request.getHeader("Authorization");
+        if (header != null && header.startsWith("Bearer ")) {
+            return header.substring(7);
+        }
+        jakarta.servlet.http.Cookie[] cookies = request.getCookies();
+        if (cookies != null) {
+            for (jakarta.servlet.http.Cookie cookie : cookies) {
+                if (TOKEN_COOKIE.equals(cookie.getName()) && cookie.getValue() != null
+                        && !cookie.getValue().isBlank()) {
+                    return cookie.getValue();
+                }
+            }
+        }
+        return null;
     }
 
     /** 个人中心：修改密码（M-2） */
@@ -203,7 +363,7 @@ public class AuthController {
         return ApiResponse.ok(null);
     }
 
-    /** 个人中心：修改资料（邮箱） */
+    /** 个人中心：修改资料（邮箱 / 昵称 / 头像） */
     @PutMapping("/profile")
     public ApiResponse<Map<String, Object>> updateProfile(@RequestBody UpdateProfileReq req) {
         Long userId = TenantContext.getUserId();
@@ -211,17 +371,113 @@ public class AuthController {
         if (user == null) {
             throw new BizException(404, "用户不存在");
         }
+        SysUser update = new SysUser();
+        update.setId(userId);
+        boolean changed = false;
         if (req.getEmail() != null && !req.getEmail().isBlank()) {
             String email = req.getEmail().trim();
             if (!email.matches("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")) {
                 throw new BizException(400, "邮箱格式不正确");
             }
-            SysUser update = new SysUser();
-            update.setId(userId);
             update.setEmail(email);
+            user.setEmail(email);
+            changed = true;
+        }
+        if (req.getNickname() != null) {
+            String nickname = req.getNickname().trim();
+            if (nickname.length() > 32) {
+                throw new BizException(400, "昵称不能超过 32 个字符");
+            }
+            update.setNickname(nickname.isEmpty() ? null : nickname);
+            user.setNickname(nickname.isEmpty() ? null : nickname);
+            changed = true;
+        }
+        if (req.getAvatar() != null && !req.getAvatar().isBlank()) {
+            String avatar = req.getAvatar().trim();
+            java.util.Set<String> allowed = java.util.Set.of(
+                    "robot", "cat", "fox", "panda", "owl", "rocket", "leaf", "star");
+            if (!allowed.contains(avatar)) {
+                throw new BizException(400, "不支持的头像标识");
+            }
+            update.setAvatar(avatar);
+            user.setAvatar(avatar);
+            changed = true;
+        }
+        if (changed) {
             userMapper.updateById(update);
         }
-        return ApiResponse.ok(Map.of("username", user.getUsername(), "email", req.getEmail() != null ? req.getEmail() : ""));
+        Map<String, Object> data = new java.util.LinkedHashMap<>();
+        data.put("username", user.getUsername());
+        data.put("nickname", user.getNickname() != null ? user.getNickname() : user.getUsername());
+        data.put("avatar", user.getAvatar() != null ? user.getAvatar() : "robot");
+        data.put("email", user.getEmail() != null ? user.getEmail() : "");
+        return ApiResponse.ok(data);
+    }
+
+    /** 忘记密码：若邮件服务已配置且账号绑定邮箱，发送 30 分钟有效的重置链接 */
+    @PostMapping("/forgot")
+    public ApiResponse<Map<String, Object>> forgotPassword(@RequestBody ForgotPasswordReq req) {
+        String account = req != null && req.getAccount() != null ? req.getAccount().trim() : "";
+        if (account.isEmpty()) {
+            throw new BizException(400, "请输入用户名或邮箱");
+        }
+        SysUser user = userMapper.selectOne(new LambdaQueryWrapper<SysUser>()
+                .and(w -> w.eq(SysUser::getUsername, account).or().eq(SysUser::getEmail, account))
+                .last("LIMIT 1"));
+        var mailSender = mailSenderProvider.getIfAvailable();
+        boolean mailConfigured = mailSender != null && mailHost != null && !mailHost.isBlank();
+        boolean emailSent = false;
+        if (user != null && user.getEmail() != null && !user.getEmail().isBlank() && mailConfigured) {
+            String token = java.util.UUID.randomUUID().toString().replace("-", "");
+            try {
+                jdbcTemplate.update(
+                        "INSERT INTO password_reset_token (user_id, token, expires_at) VALUES (?, ?, NOW() + INTERVAL '30 minutes')",
+                        user.getId(), token);
+                org.springframework.mail.SimpleMailMessage mail = new org.springframework.mail.SimpleMailMessage();
+                mail.setTo(user.getEmail());
+                mail.setSubject("NexusRAG 密码重置");
+                mail.setText("请在 30 分钟内打开以下链接重置密码：\n"
+                        + publicUrl + "/reset-password?token=" + token
+                        + "\n\n如非本人操作，请忽略本邮件。");
+                mailSender.send(mail);
+                emailSent = true;
+            } catch (Exception ignored) {
+                // 邮件发送失败时回退到管理员重置通道
+            }
+        }
+        Map<String, Object> data = new java.util.LinkedHashMap<>();
+        data.put("mailConfigured", mailConfigured);
+        data.put("emailSent", emailSent);
+        data.put("message", emailSent
+                ? "重置链接已发送到账号绑定邮箱，请 30 分钟内完成重置"
+                : mailConfigured
+                ? "未找到绑定该账号的邮箱，请联系团队管理员重置密码"
+                : "当前未配置邮件服务，请联系团队管理员在管理控制台重置密码");
+        return ApiResponse.ok(data);
+    }
+
+    /** 通过邮件令牌重置密码：一次性、30 分钟有效，成功后吊销全部登录会话 */
+    @PostMapping("/reset-password")
+    public ApiResponse<Void> resetPassword(@RequestBody ResetPasswordReq req) {
+        String token = req.getToken().trim();
+        validatePasswordStrength(req.getNewPassword());
+        java.util.List<Map<String, Object>> rows = jdbcTemplate.query(
+                "SELECT id, user_id FROM password_reset_token "
+                        + "WHERE token = ? AND used = FALSE AND expires_at > NOW() LIMIT 1",
+                (rs, rowNum) -> Map.of("id", rs.getLong("id"), "userId", rs.getLong("user_id")),
+                token);
+        if (rows.isEmpty()) {
+            throw new BizException(400, "重置链接无效或已过期，请重新发起找回");
+        }
+        Long tokenId = ((Number) rows.get(0).get("id")).longValue();
+        Long userId = ((Number) rows.get(0).get("userId")).longValue();
+        SysUser update = new SysUser();
+        update.setId(userId);
+        update.setPasswordHash(passwordEncoder.encode(req.getNewPassword()));
+        userMapper.updateById(update);
+        jdbcTemplate.update("UPDATE password_reset_token SET used = TRUE WHERE id = ?", tokenId);
+        jdbcTemplate.update("UPDATE sys_session SET revoked = TRUE WHERE user_id = ?", userId);
+        return ApiResponse.ok(null);
     }
 
     /** 个人中心：注销账号（删除本人全部数据后删除账号） */

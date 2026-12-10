@@ -31,6 +31,14 @@ public class AdminController {
     private final JdbcTemplate jdbcTemplate;
     private final PasswordEncoder passwordEncoder;
     private final AuditService auditService;
+    private final com.ragagent.observability.MetricsService metricsService;
+    private final com.ragagent.config.RuntimeConfigService runtimeConfig;
+
+    @org.springframework.beans.factory.annotation.Value("${langchain4j.open-ai.chat-model.model-name:}")
+    private String chatModelName;
+
+    @org.springframework.beans.factory.annotation.Value("${langchain4j.open-ai.embedding-model.model-name:}")
+    private String embeddingModelName;
 
     private void requireAdmin() {
         TenantContext.UserPrincipal principal = TenantContext.get();
@@ -160,21 +168,43 @@ public class AdminController {
                 Long.class, from, to);
     }
 
-    /** 审计日志列表（运维治理）：全局管理员可查看全部租户的操作记录 */
+    /** 审计日志列表：支持动作、关键字、时间范围筛选与分页 */
     @GetMapping("/audit-logs")
     public ApiResponse<Map<String, Object>> auditLogs(@RequestParam(required = false) String action,
+                                                      @RequestParam(required = false) String q,
+                                                      @RequestParam(required = false) String from,
+                                                      @RequestParam(required = false) String to,
                                                       @RequestParam(required = false) Integer page,
                                                       @RequestParam(required = false) Integer size) {
         requireAdmin();
         int currentPage = page == null || page < 1 ? 1 : page;
-        int pageSize = size == null ? 20 : Math.min(Math.max(size, 1), 100);
-        String actionFilter = action != null ? action.trim() : "";
-        String where = actionFilter.isEmpty() ? "" : " WHERE action = ?";
-        Object[] countArgs = actionFilter.isEmpty() ? new Object[]{} : new Object[]{actionFilter};
-        Long total = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM audit_log" + where, Long.class, countArgs);
-        Object[] queryArgs = actionFilter.isEmpty()
-                ? new Object[]{pageSize, (currentPage - 1) * pageSize}
-                : new Object[]{actionFilter, pageSize, (currentPage - 1) * pageSize};
+        int pageSize = size == null ? 20 : Math.min(Math.max(size, 1), 500);
+        StringBuilder where = new StringBuilder(" WHERE 1 = 1");
+        List<Object> args = new java.util.ArrayList<>();
+        if (action != null && !action.isBlank()) {
+            where.append(" AND action = ?");
+            args.add(action.trim());
+        }
+        if (q != null && !q.isBlank()) {
+            where.append(" AND (actor_name ILIKE ? OR detail ILIKE ? OR target_id ILIKE ?)");
+            String like = "%" + q.trim() + "%";
+            args.add(like);
+            args.add(like);
+            args.add(like);
+        }
+        if (from != null && !from.isBlank()) {
+            where.append(" AND created_at >= ?::timestamp");
+            args.add(from.trim());
+        }
+        if (to != null && !to.isBlank()) {
+            where.append(" AND created_at < ?::timestamp");
+            args.add(to.trim());
+        }
+        Long total = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM audit_log" + where, Long.class, args.toArray());
+        List<Object> queryArgs = new java.util.ArrayList<>(args);
+        queryArgs.add(pageSize);
+        queryArgs.add((currentPage - 1) * pageSize);
         List<Map<String, Object>> items = jdbcTemplate.query(
                 "SELECT id, tenant_id, actor_name, action, target_type, target_id, detail, created_at FROM audit_log"
                         + where + " ORDER BY id DESC LIMIT ? OFFSET ?",
@@ -190,12 +220,209 @@ public class AdminController {
                     m.put("createdAt", rs.getTimestamp("created_at") != null
                             ? rs.getTimestamp("created_at").toLocalDateTime().toString() : null);
                     return m;
-                }, queryArgs);
+                }, queryArgs.toArray());
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("items", items);
         data.put("total", total != null ? total : 0L);
         data.put("page", currentPage);
         data.put("size", pageSize);
+        return ApiResponse.ok(data);
+    }
+
+    /** 租户维度视图：成员数、知识库/文档/会话量与最近活跃时间 */
+    @GetMapping("/tenants")
+    public ApiResponse<Map<String, Object>> tenants(@RequestParam(required = false) String q,
+                                                    @RequestParam(required = false) Integer page,
+                                                    @RequestParam(required = false) Integer size) {
+        requireAdmin();
+        int currentPage = page == null || page < 1 ? 1 : page;
+        int pageSize = size == null ? 20 : Math.min(Math.max(size, 1), 100);
+        String keyword = q != null ? q.trim() : "";
+        String having = "";
+        List<Object> args = new java.util.ArrayList<>();
+        if (!keyword.isEmpty()) {
+            having = " HAVING CAST(u.tenant_id AS TEXT) LIKE ? OR MAX(u.username) ILIKE ?";
+            args.add("%" + keyword + "%");
+            args.add("%" + keyword + "%");
+        }
+        String base = "SELECT u.tenant_id, COUNT(*) AS members, "
+                + "(SELECT o.username FROM sys_user o WHERE o.tenant_id = u.tenant_id AND o.tenant_role = 'OWNER' "
+                + " ORDER BY o.id ASC LIMIT 1) AS owner_name, "
+                + "(SELECT COUNT(*) FROM knowledge_base k WHERE k.tenant_id = u.tenant_id) AS kb_count, "
+                + "(SELECT COUNT(*) FROM kb_document d WHERE d.tenant_id = u.tenant_id) AS doc_count, "
+                + "(SELECT COUNT(*) FROM conversation c WHERE c.tenant_id = u.tenant_id) AS conversation_count, "
+                + "MAX(u.last_login_at) AS last_active "
+                + "FROM sys_user u GROUP BY u.tenant_id" + having + " ORDER BY members DESC, u.tenant_id ASC";
+        Long total = (long) jdbcTemplate.query(base, (rs, rowNum) -> 1, args.toArray()).size();
+        List<Object> pageArgs = new java.util.ArrayList<>(args);
+        pageArgs.add(pageSize);
+        pageArgs.add((currentPage - 1) * pageSize);
+        List<Map<String, Object>> items = jdbcTemplate.query(base + " LIMIT ? OFFSET ?",
+                (rs, rowNum) -> {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("tenantId", rs.getLong("tenant_id"));
+                    m.put("ownerName", rs.getString("owner_name"));
+                    m.put("members", rs.getLong("members"));
+                    m.put("kbCount", rs.getLong("kb_count"));
+                    m.put("docCount", rs.getLong("doc_count"));
+                    m.put("conversationCount", rs.getLong("conversation_count"));
+                    m.put("lastActiveAt", rs.getTimestamp("last_active") != null
+                            ? rs.getTimestamp("last_active").toLocalDateTime().toString() : null);
+                    return m;
+                }, pageArgs.toArray());
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("items", items);
+        data.put("total", total);
+        data.put("page", currentPage);
+        data.put("size", pageSize);
+        return ApiResponse.ok(data);
+    }
+
+    /* ---------------- 运行时配置与健康监控 ---------------- */
+
+    @GetMapping("/config")
+    public ApiResponse<Map<String, Object>> config() {
+        requireAdmin();
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("minScore", runtimeConfig.getMinScore());
+        data.put("rateLimitPerMinute", runtimeConfig.getRateLimitPerMinute());
+        data.put("chatModel", chatModelName);
+        data.put("embeddingModel", embeddingModelName);
+        return ApiResponse.ok(data);
+    }
+
+    @Data
+    public static class ConfigReq {
+        private Double minScore;
+        private Integer rateLimitPerMinute;
+    }
+
+    @PutMapping("/config")
+    public ApiResponse<Map<String, Object>> updateConfig(@RequestBody ConfigReq req) {
+        requireAdmin();
+        if (req != null && req.getMinScore() != null) {
+            double score = Math.max(0, Math.min(1, req.getMinScore()));
+            runtimeConfig.set(com.ragagent.config.RuntimeConfigService.KEY_MIN_SCORE, String.valueOf(score));
+            auditService.log("SYSTEM_CONFIG", "CONFIG", "min-score", "相关性阈值调整为 " + score);
+        }
+        if (req != null && req.getRateLimitPerMinute() != null) {
+            int limit = Math.max(1, Math.min(600, req.getRateLimitPerMinute()));
+            runtimeConfig.set(com.ragagent.config.RuntimeConfigService.KEY_RATE_LIMIT, String.valueOf(limit));
+            auditService.log("SYSTEM_CONFIG", "CONFIG", "rate-limit", "每分钟请求上限调整为 " + limit);
+        }
+        return config();
+    }
+
+    /** 系统健康与失败率监控（进程内指标 + 最近 24h 检索耗时） */
+    @GetMapping("/health")
+    public ApiResponse<Map<String, Object>> health() {
+        requireAdmin();
+        Map<String, Object> data = new LinkedHashMap<>(metricsService.snapshot());
+        boolean dbUp;
+        try {
+            jdbcTemplate.queryForObject("SELECT 1", Integer.class);
+            dbUp = true;
+        } catch (Exception e) {
+            dbUp = false;
+        }
+        data.put("dbUp", dbUp);
+        try {
+            Map<String, Object> trace = jdbcTemplate.queryForMap(
+                    "SELECT COUNT(*) AS cnt, COALESCE(AVG(latency_ms), 0) AS avg_latency FROM rag_trace "
+                            + "WHERE created_at >= NOW() - INTERVAL '24 hours'");
+            data.put("traceCount24h", trace.get("cnt"));
+            data.put("avgLatencyMs24h", ((Number) trace.get("avg_latency")).longValue());
+        } catch (Exception e) {
+            data.put("traceCount24h", 0);
+            data.put("avgLatencyMs24h", 0);
+        }
+        long total = ((Number) data.getOrDefault("totalRequests", 0L)).longValue();
+        long failed = ((Number) data.getOrDefault("failedRequests", 0L)).longValue();
+        data.put("failureRate", total > 0 ? (double) failed / total : 0.0);
+        return ApiResponse.ok(data);
+    }
+
+    /* ---------------- 用户批量治理 ---------------- */
+
+    @Data
+    public static class BatchUserReq {
+        /** disable / enable / delete */
+        private String action;
+        private List<Long> ids;
+    }
+
+    @PostMapping("/users/batch")
+    public ApiResponse<Map<String, Object>> batchUsers(@RequestBody BatchUserReq req) {
+        requireAdmin();
+        if (req == null || req.getAction() == null || req.getIds() == null || req.getIds().isEmpty()) {
+            throw new BizException(400, "请选择操作与用户");
+        }
+        String action = req.getAction().trim().toLowerCase();
+        if (!List.of("disable", "enable", "delete").contains(action)) {
+            throw new BizException(400, "不支持的批量操作");
+        }
+        int affected = 0;
+        List<String> skipped = new java.util.ArrayList<>();
+        for (Long id : req.getIds()) {
+            if (id == null) continue;
+            SysUser target = userMapper.selectById(id);
+            if (target == null) {
+                skipped.add("ID " + id + "：不存在");
+                continue;
+            }
+            if (id.equals(TenantContext.getUserId())) {
+                skipped.add(target.getUsername() + "：不能操作当前账号");
+                continue;
+            }
+            try {
+                if ("delete".equals(action)) {
+                    if ("admin".equalsIgnoreCase(target.getRole())) {
+                        skipped.add(target.getUsername() + "：管理员需先降级");
+                        continue;
+                    }
+                    Long memberCount = jdbcTemplate.queryForObject(
+                            "SELECT COUNT(*) FROM sys_user WHERE tenant_id = ?", Long.class, target.getTenantId());
+                    boolean lastMember = memberCount == null || memberCount <= 1;
+                    if (!lastMember && "OWNER".equalsIgnoreCase(target.getTenantRole())) {
+                        skipped.add(target.getUsername() + "：租户所有者");
+                        continue;
+                    }
+                    jdbcTemplate.update("DELETE FROM message WHERE conversation_id IN "
+                            + "(SELECT id FROM conversation WHERE user_id = ?)", id);
+                    jdbcTemplate.update("DELETE FROM conversation WHERE user_id = ?", id);
+                    jdbcTemplate.update("DELETE FROM api_key WHERE user_id = ?", id);
+                    jdbcTemplate.update("DELETE FROM rag_eval WHERE user_id = ?", id);
+                    jdbcTemplate.update("DELETE FROM rag_trace WHERE user_id = ?", id);
+                    jdbcTemplate.update("DELETE FROM sys_session WHERE user_id = ?", id);
+                    if (lastMember) {
+                        Long tenantId = target.getTenantId();
+                        jdbcTemplate.update("DELETE FROM kb_chunk WHERE tenant_id = ?", tenantId);
+                        jdbcTemplate.update("DELETE FROM kb_document WHERE tenant_id = ?", tenantId);
+                        jdbcTemplate.update("DELETE FROM knowledge_base WHERE tenant_id = ?", tenantId);
+                        jdbcTemplate.update("DELETE FROM mcp_tool WHERE tenant_id = ?", tenantId);
+                        jdbcTemplate.update("DELETE FROM tenant_invite WHERE tenant_id = ?", tenantId);
+                    }
+                    userMapper.deleteById(id);
+                } else {
+                    boolean disabled = "disable".equals(action);
+                    if (disabled && "admin".equalsIgnoreCase(target.getRole()) && enabledAdminCount() <= 1) {
+                        skipped.add(target.getUsername() + "：至少保留一个启用管理员");
+                        continue;
+                    }
+                    SysUser update = new SysUser();
+                    update.setId(id);
+                    update.setDisabled(disabled);
+                    userMapper.updateById(update);
+                }
+                affected++;
+            } catch (Exception e) {
+                skipped.add(target.getUsername() + "：" + e.getMessage());
+            }
+        }
+        auditService.log("USER_BATCH", "USER", req.getIds().size(), "批量 " + action + "，成功 " + affected + "，跳过 " + skipped.size());
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("affected", affected);
+        data.put("skipped", skipped);
         return ApiResponse.ok(data);
     }
 

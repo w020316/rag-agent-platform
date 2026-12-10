@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { AlertCircle, MessageSquare, Sparkles } from "lucide-react";
-import { api, Citation } from "../../lib/api";
+import { api, Citation, ToolCallEvent } from "../../lib/api";
 import { formatDateTime } from "../../lib/time";
 import { MarkdownView } from "../../components/MarkdownView";
 import { loadStoredTheme, resolveDark } from "../../stores/useWorkspaceStore";
@@ -12,6 +12,7 @@ interface SharedMessage {
   role: "user" | "assistant";
   content: string;
   citations?: Citation[];
+  toolCalls?: ToolCallEvent[];
   createdAt?: string | null;
 }
 
@@ -21,7 +22,12 @@ export default function SharedConversationPage() {
   const [error, setError] = useState<string | null>(null);
   const [title, setTitle] = useState("");
   const [exportedAt, setExportedAt] = useState<string | null>(null);
+  const [expiresAt, setExpiresAt] = useState<string | null>(null);
   const [messages, setMessages] = useState<SharedMessage[]>([]);
+  const [token, setToken] = useState("");
+  const [password, setPassword] = useState("");
+  const [needPassword, setNeedPassword] = useState(false);
+  const [passwordError, setPasswordError] = useState("");
 
   useEffect(() => {
     setDarkMode(resolveDark(loadStoredTheme()));
@@ -32,24 +38,49 @@ export default function SharedConversationPage() {
   }, []);
 
   useEffect(() => {
-    const token = new URLSearchParams(window.location.search).get("token");
-    if (!token) {
+    const t = new URLSearchParams(window.location.search).get("token");
+    if (!t) {
       setError("分享链接缺少 token，请向分享者获取完整链接");
       setLoading(false);
       return;
     }
-    api
-      .getSharedConversation(token)
-      .then((res) => {
-        setTitle(res.title || "共享会话");
-        setExportedAt(res.createdAt ?? null);
-        setMessages(Array.isArray(res.messages) ? res.messages : []);
-      })
-      .catch((err) => {
-        setError(err instanceof Error ? err.message : "分享链接无效或已取消");
-      })
-      .finally(() => setLoading(false));
+    setToken(t);
+    loadShared(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  async function loadShared(t: string, pwd?: string) {
+    setLoading(true);
+    setPasswordError("");
+    try {
+      const res = await api.getSharedConversation(t, pwd);
+      setTitle(res.title || "共享会话");
+      setExportedAt(res.createdAt ?? null);
+      setExpiresAt(res.expiresAt ?? null);
+      setMessages(Array.isArray(res.messages) ? res.messages : []);
+      setNeedPassword(false);
+      setError(null);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "分享链接无效或已取消";
+      if (/访问密码/.test(message)) {
+        setNeedPassword(true);
+        if (pwd) setPasswordError("访问密码不正确，请重试");
+      } else {
+        setError(message);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function handlePasswordSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!password.trim()) {
+      setPasswordError("请输入访问密码");
+      return;
+    }
+    loadShared(token, password.trim());
+  }
 
   const pageBg = darkMode ? "bg-[#0F172A] text-slate-100" : "bg-[#F8FAFC] text-slate-900";
   const cardBg = darkMode ? "bg-[#1E293B] border-slate-800" : "bg-white border-slate-200";
@@ -85,11 +116,38 @@ export default function SharedConversationPage() {
             <p className={`text-xs ${subtleText}`}>{error}</p>
           </div>
         )}
-        {!loading && !error && (
+        {!loading && !error && needPassword && (
+          <form onSubmit={handlePasswordSubmit} className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
+            <div className="text-sm font-semibold">该分享已设置访问密码</div>
+            <p className={`text-xs ${subtleText}`}>请输入分享者提供的访问密码后查看内容。</p>
+            <div className="flex gap-2">
+              <input
+                type="password"
+                value={password}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  if (passwordError) setPasswordError("");
+                }}
+                placeholder="访问密码"
+                autoFocus
+                className="flex-1 px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+              />
+              <button
+                type="submit"
+                className="px-4 py-2 text-xs font-medium rounded-xl bg-[#2563EB] hover:bg-blue-500 text-white"
+              >
+                查看
+              </button>
+            </div>
+            {passwordError && <p className="text-[11px] text-[#DC2626]">{passwordError}</p>}
+          </form>
+        )}
+        {!loading && !error && !needPassword && (
           <>
             <div className={`px-4 py-3 rounded-xl border text-[11px] ${cardBg} ${subtleText}`}>
               只读分享 · 共 {messages.length} 条消息
               {exportedAt ? ` · 创建于 ${formatDateTime(exportedAt)}` : ""}
+              {expiresAt ? ` · 链接有效期至 ${formatDateTime(expiresAt)}` : " · 链接永久有效"}
             </div>
             <div className={`px-4 py-3 rounded-xl border text-[11px] leading-relaxed ${cardBg} ${subtleText}`}>
               隐私提示：本页内容由分享者主动公开，可能包含企业内部信息，请勿转发到公开渠道。
@@ -111,6 +169,16 @@ export default function SharedConversationPage() {
                   {m.role === "user" ? "用户" : "Nexus 助手"}
                 </div>
                 <MarkdownView content={m.content} citations={m.citations} />
+                {m.toolCalls && m.toolCalls.length > 0 && (
+                  <div className={`mt-3 pt-2 border-t border-inherit text-[11px] space-y-1 ${subtleText}`}>
+                    <div className="font-medium">工具调用</div>
+                    {m.toolCalls.map((tc, ti) => (
+                      <div key={`${tc.name}-${ti}`} className="truncate">
+                        {tc.name}：{tc.result || tc.arguments || "-"}
+                      </div>
+                    ))}
+                  </div>
+                )}
                 {m.citations && m.citations.length > 0 && (
                   <div className={`mt-3 pt-2 border-t border-inherit text-[11px] space-y-1 ${subtleText}`}>
                     <div className="font-medium">参考来源</div>

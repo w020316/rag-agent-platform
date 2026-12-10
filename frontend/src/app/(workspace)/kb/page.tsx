@@ -2,8 +2,11 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import {
+  ArrowRightLeft,
   BookOpen,
   Check,
+  Download,
+  ExternalLink,
   Eye,
   FileText,
   Menu,
@@ -15,7 +18,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { api, DocumentChunk, KbDocument, KnowledgeBase } from "../../../lib/api";
+import { api, DocumentChunk, fetchDocumentBlob, KbDocument, KnowledgeBase } from "../../../lib/api";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
 
@@ -68,6 +71,17 @@ export default function KnowledgeBasePage() {
   const [selectedDocIds, setSelectedDocIds] = useState<number[]>([]);
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
   const [batchDeleting, setBatchDeleting] = useState(false);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [moveTargetKb, setMoveTargetKb] = useState<number | null>(null);
+  const [chunkProgress, setChunkProgress] = useState("");
+  const [overwriteTarget, setOverwriteTarget] = useState<{
+    label: string;
+    kbId: number;
+    file?: File;
+    uploadId?: string;
+  } | null>(null);
+  const [originalPreview, setOriginalPreview] = useState<{ doc: KbDocument; text: string } | null>(null);
 
   const docsLoadFailedRef = useRef(false);
 
@@ -162,16 +176,19 @@ export default function KnowledgeBasePage() {
       showToast(`「${file.name}」是空文件（0 字节），请重新选择`, "error");
       return false;
     }
-    // C-1：前端前置校验文件大小（后端同样限制 10MB）
-    if (file.size > 10 * 1024 * 1024) {
-      showToast(`「${file.name}」超过 10MB 上限，已跳过`, "error");
-      return false;
-    }
     // C-1 补充：前置校验扩展名，未上传即拦截（.exe 等超限格式不再浪费上传时间与流量）
     const ext = file.name.includes(".") ? file.name.split(".").pop()!.toLowerCase() : "";
     if (!ALLOWED_EXTS.includes(ext)) {
       showToast(`「${file.name}」是不支持的格式（.${ext || "未知"}），已跳过（支持 pdf/docx/txt/md/csv/json）`, "error");
       return false;
+    }
+    // 10MB 以上走分片上传（支持断点续传），最大 100MB
+    if (file.size > 10 * 1024 * 1024) {
+      if (file.size > 100 * 1024 * 1024) {
+        showToast(`「${file.name}」超过 100MB 上限，已跳过`, "error");
+        return false;
+      }
+      return uploadChunked(file, selectedKbId);
     }
     try {
       const doc = await api.uploadDoc(selectedKbId, file);
@@ -179,6 +196,11 @@ export default function KnowledgeBasePage() {
       return true;
     } catch (err) {
       const raw = err instanceof Error ? err.message : "";
+      // 同名文档：引导覆盖更新为新版本
+      if (/已存在同名文档|409/.test(raw)) {
+        setOverwriteTarget({ label: file.name, kbId: selectedKbId, file });
+        return false;
+      }
       let message = raw || "未知错误";
       if (/不能为空|empty/i.test(raw)) message = "文件为空，请重新选择非空文件";
       else if (/10MB|大小不能超过/i.test(raw)) message = "超过 10MB 上限";
@@ -186,6 +208,175 @@ export default function KnowledgeBasePage() {
       showToast(`「${file.name}」上传失败：${message}`);
       return false;
     }
+  }
+
+  /** 大文件分片上传：4MB/片，失败自动重试，支持刷新后续传 */
+  async function uploadChunked(file: File, kbId: number): Promise<boolean> {
+    const partSize = 4 * 1024 * 1024;
+    const totalParts = Math.ceil(file.size / partSize);
+    setChunkProgress(`准备上传「${file.name}」（${(file.size / 1024 / 1024).toFixed(1)}MB）...`);
+    try {
+      let session = await api.resumeChunkedUpload(kbId, file.name, file.size);
+      if (!session) {
+        session = await api.initChunkedUpload(kbId, file.name, file.size, totalParts);
+      }
+      const uploaded = new Set(session.uploadedParts ?? []);
+      for (let i = 0; i < totalParts; i++) {
+        if (uploaded.has(i)) continue;
+        const chunk = file.slice(i * partSize, Math.min(file.size, (i + 1) * partSize));
+        let lastError: unknown = null;
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          try {
+            await api.uploadChunk(kbId, session.uploadId, i, chunk);
+            lastError = null;
+            break;
+          } catch (e) {
+            lastError = e;
+            await new Promise((r) => setTimeout(r, 600 * attempt));
+          }
+        }
+        if (lastError) throw lastError;
+        setChunkProgress(
+          `上传中 ${i + 1}/${totalParts}（${Math.round(((i + 1) / totalParts) * 100)}%）`
+        );
+      }
+      setChunkProgress("分片上传完成，正在合并并解析...");
+      try {
+        const doc = await api.completeChunkedUpload(kbId, session.uploadId);
+        setDocs((prev) => [doc, ...prev]);
+        showToast(`「${file.name}」分片上传成功，正在解析与切片`, "success");
+        return true;
+      } catch (err) {
+        const raw = err instanceof Error ? err.message : "";
+        if (/已存在同名文档|409/.test(raw)) {
+          setOverwriteTarget({ label: file.name, kbId, uploadId: session.uploadId });
+          return false;
+        }
+        throw err;
+      }
+    } catch (err) {
+      showToast(`「${file.name}」分片上传失败：${err instanceof Error ? err.message : "未知错误"}`);
+      return false;
+    } finally {
+      setChunkProgress("");
+    }
+  }
+
+  /** 覆盖更新同名文档（版本 +1） */
+  async function handleConfirmOverwrite() {
+    if (!overwriteTarget) return;
+    const target = overwriteTarget;
+    setOverwriteTarget(null);
+    try {
+      const doc = target.uploadId
+        ? await api.completeChunkedUpload(target.kbId, target.uploadId, true)
+        : await api.uploadDoc(target.kbId, target.file as File, true);
+      setDocs((prev) => {
+        const rest = prev.filter((d) => d.id !== doc.id);
+        return [doc, ...rest];
+      });
+      showToast(`「${target.label}」已覆盖更新为 v${doc.version ?? 2}，正在重建索引`, "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "覆盖更新失败");
+    }
+  }
+
+  /** 原文档预览：文本类内嵌展示，PDF/Word 新窗口打开 */
+  async function handlePreviewOriginal(doc: KbDocument) {
+    if (!selectedKbId) return;
+    try {
+      const blob = await fetchDocumentBlob(selectedKbId, doc.id, false);
+      const type = (doc.fileType || "").toLowerCase();
+      if (["txt", "md", "csv", "json"].includes(type)) {
+        const text = await blob.text();
+        setOriginalPreview({ doc, text });
+      } else {
+        const url = URL.createObjectURL(blob);
+        window.open(url, "_blank");
+        setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "原文档预览失败");
+    }
+  }
+
+  /** 下载原文档 */
+  async function handleDownloadOriginal(doc: KbDocument) {
+    if (!selectedKbId) return;
+    try {
+      const blob = await fetchDocumentBlob(selectedKbId, doc.id, true);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = doc.fileName;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast(`已开始下载「${doc.fileName}」`, "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "下载原文档失败");
+    }
+  }
+
+  /** 批量移动选中文档到其他知识库 */
+  async function handleBatchMove() {
+    if (!selectedKbId || !moveTargetKb || selectedDocIds.length === 0) return;
+    setBatchBusy(true);
+    try {
+      const res = await api.batchMoveDocuments(selectedKbId, selectedDocIds, moveTargetKb);
+      setMoveOpen(false);
+      setSelectedDocIds([]);
+      await loadDocs(selectedKbId);
+      showToast(`已移动 ${res?.moved ?? 0} 份文档`, "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "批量移动失败");
+    } finally {
+      setBatchBusy(false);
+    }
+  }
+
+  /** 批量重建索引 */
+  async function handleBatchReindex() {
+    if (!selectedKbId || selectedDocIds.length === 0) return;
+    setBatchBusy(true);
+    try {
+      const res = await api.batchReindexDocuments(selectedKbId, selectedDocIds);
+      setSelectedDocIds([]);
+      await loadDocs(selectedKbId);
+      showToast(`已提交 ${res?.submitted ?? 0} 份文档重建索引`, "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "批量重建失败");
+    } finally {
+      setBatchBusy(false);
+    }
+  }
+
+  /** 导出当前筛选后的文档列表（CSV） */
+  function handleExportDocs() {
+    if (filteredDocs.length === 0) {
+      showToast("暂无可导出的文档", "error");
+      return;
+    }
+    const header = "fileName,fileType,status,chunkCount,version,createdAt";
+    const rows = filteredDocs.map((d) =>
+      [
+        `"${d.fileName.replace(/"/g, '""')}"`,
+        d.fileType,
+        d.status,
+        d.chunkCount ?? 0,
+        d.version ?? 1,
+        d.createdAt ?? "",
+      ].join(",")
+    );
+    const blob = new Blob(["\uFEFF" + [header, ...rows].join("\n")], {
+      type: "text/csv;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `nexusrag-documents-${selectedKbId ?? "all"}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast(`已导出 ${filteredDocs.length} 条文档记录`, "success");
   }
 
   /** M-5 批量上传 + C-1 大小提示 */
@@ -749,6 +940,9 @@ export default function KnowledgeBasePage() {
                 {uploadingCount > 0 && (
                   <span className="text-xs text-[#2563EB]">正在上传 {uploadingCount} 个文件...</span>
                 )}
+                {chunkProgress && (
+                  <span className="text-xs text-[#D97706]">{chunkProgress}</span>
+                )}
               </div>
               {selectedKbId && docs.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -786,6 +980,13 @@ export default function KnowledgeBasePage() {
                   >
                     全选当前
                   </button>
+                  <button
+                    type="button"
+                    onClick={handleExportDocs}
+                    className={`px-2 py-1 rounded-lg text-[11px] border border-slate-300 dark:border-slate-700 ${subtleText} hover:border-[#2563EB] transition-colors`}
+                  >
+                    导出 CSV
+                  </button>
                   {selectedDocIds.length > 0 && (
                     <>
                       <span className="text-[11px] text-[#2563EB] tabular-nums">
@@ -798,6 +999,31 @@ export default function KnowledgeBasePage() {
                       >
                         <Trash2 className="w-3 h-3" />
                         批量删除
+                      </button>
+                      {knowledgeBases.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMoveTargetKb(
+                              knowledgeBases.find((k) => k.id !== selectedKbId)?.id ?? null
+                            );
+                            setMoveOpen(true);
+                          }}
+                          disabled={batchBusy}
+                          className="px-2 py-1 rounded-lg text-[11px] border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] inline-flex items-center gap-1 disabled:opacity-50"
+                        >
+                          <ArrowRightLeft className="w-3 h-3" />
+                          批量移动
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleBatchReindex}
+                        disabled={batchBusy}
+                        className="px-2 py-1 rounded-lg text-[11px] border border-slate-300 dark:border-slate-700 hover:border-[#D97706] inline-flex items-center gap-1 disabled:opacity-50"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        批量重建
                       </button>
                       <button
                         type="button"
@@ -831,7 +1057,7 @@ export default function KnowledgeBasePage() {
                   拖拽文件到此处，或点击选择上传（支持多选）
                 </span>
                 <span className={`text-[11px] ${subtleText}`}>
-                  支持 .pdf / .docx / .md / .txt / .csv / .json · 单文件 ≤ 10MB
+                  支持 .pdf / .docx / .md / .txt / .csv / .json · 单文件 ≤ 10MB（更大文件自动分片续传，≤ 100MB）
                 </span>
                 <input
                   type="file"
@@ -928,6 +1154,7 @@ export default function KnowledgeBasePage() {
                             {isProcessingStatus(doc.status) && (doc.chunkCount ?? 0) > 0
                               ? `已向量化 ${doc.chunkCount} 个分片`
                               : `${doc.chunkCount ?? 0} 个分片`}
+                            {` · v${doc.version ?? 1}`}
                             {(status as string) === "EMBEDDING" && (
                               <span className="ml-1 opacity-90">· 向量化中，大文件可能需要数分钟</span>
                             )}
@@ -973,6 +1200,30 @@ export default function KnowledgeBasePage() {
                             : "处理中"}
                         </span>
                         <div className="flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handlePreviewOriginal(doc);
+                            }}
+                            className="p-1.5 rounded-lg hover:bg-[#2563EB]/15 text-slate-400 hover:text-[#2563EB] transition-colors"
+                            aria-label={`预览原文档 ${doc.fileName}`}
+                            title="原文档预览"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleDownloadOriginal(doc);
+                            }}
+                            className="p-1.5 rounded-lg hover:bg-[#2563EB]/15 text-slate-400 hover:text-[#2563EB] transition-colors"
+                            aria-label={`下载原文档 ${doc.fileName}`}
+                            title="下载原文档"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                          </button>
                           {doc.status === "READY" && (
                             <button
                               type="button"
@@ -1118,6 +1369,92 @@ export default function KnowledgeBasePage() {
         </div>
       )}
 
+      {/* 原文档预览（文本类内嵌展示） */}
+      {originalPreview && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[1px] flex justify-end"
+          onClick={() => setOriginalPreview(null)}
+        >
+          <div
+            className={`w-full max-w-2xl h-full border-l flex flex-col shadow-2xl ${cardBg}`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="h-14 px-5 border-b border-inherit flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold truncate">{originalPreview.doc.fileName}</h3>
+                <p className={`text-xs ${subtleText}`}>原文档预览 · 版本 v{originalPreview.doc.version ?? 1}</p>
+              </div>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => handleDownloadOriginal(originalPreview.doc)}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs inline-flex items-center gap-1"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  下载
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOriginalPreview(null)}
+                  className="min-w-[36px] min-h-[36px] rounded-lg hover:bg-slate-500/10 flex items-center justify-center"
+                  aria-label="关闭原文档预览"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 overflow-y-auto p-5">
+              <pre className="text-xs leading-relaxed whitespace-pre-wrap font-sans">
+                {originalPreview.text}
+              </pre>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 批量移动文档 */}
+      {moveOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]">
+          <div className={`w-full max-w-sm rounded-2xl border p-5 space-y-3 shadow-2xl ${cardBg}`}>
+            <h3 className="text-sm font-semibold">批量移动文档</h3>
+            <p className={`text-xs ${subtleText}`}>
+              将选中的 {selectedDocIds.length} 份文档移动到目标知识库，分块与向量索引一并迁移。
+            </p>
+            <select
+              value={moveTargetKb ?? ""}
+              onChange={(e) => setMoveTargetKb(e.target.value ? Number(e.target.value) : null)}
+              className="w-full px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+            >
+              <option value="">选择目标知识库</option>
+              {knowledgeBases
+                .filter((k) => k.id !== selectedKbId)
+                .map((k) => (
+                  <option key={k.id} value={k.id}>
+                    {k.name}
+                  </option>
+                ))}
+            </select>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setMoveOpen(false)}
+                className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-500/10"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={handleBatchMove}
+                disabled={!moveTargetKb || batchBusy}
+                className="px-4 py-1.5 text-xs font-medium rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white disabled:opacity-50"
+              >
+                {batchBusy ? "移动中..." : "确认移动"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* P3-19：创建后调整分块参数 */}
       {chunkEditKb && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]">
@@ -1188,6 +1525,14 @@ export default function KnowledgeBasePage() {
       )}
 
       {/* B-12：删除确认（知识库需输入名称二次确认） */}
+      <ConfirmDialog
+        open={overwriteTarget != null}
+        title="覆盖更新文档"
+        description={`知识库中已存在同名文档「${overwriteTarget?.label ?? ""}」。是否用本次上传覆盖为新版本（版本号 +1，旧分块将被重建）？`}
+        confirmLabel="覆盖更新"
+        onConfirm={handleConfirmOverwrite}
+        onCancel={() => setOverwriteTarget(null)}
+      />
       <ConfirmDialog
         open={deleteKbTarget != null}
         title="删除知识库"

@@ -3,21 +3,40 @@
 import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Check, Copy, Download, KeyRound, Menu, Plus, ShieldAlert, Trash2, UserRound } from "lucide-react";
-import { api, ApiKeyItem, UserProfile } from "../../../lib/api";
+import { api, ApiKeyItem, AuditLogItem, SessionInfo, UserProfile } from "../../../lib/api";
+import { formatDateTime } from "../../../lib/time";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
 
 type Tab = "profile" | "keys";
 
+const AVATARS = ["robot", "cat", "fox", "panda", "owl", "rocket", "leaf", "star"];
+const AVATAR_EMOJI: Record<string, string> = {
+  robot: "🤖",
+  cat: "🐱",
+  fox: "🦊",
+  panda: "🐼",
+  owl: "🦉",
+  rocket: "🚀",
+  leaf: "🌿",
+  star: "⭐",
+};
+
 export default function SettingsPage() {
   const router = useRouter();
-  const { darkMode, username, setUsername, setSidebarOpen, showToast, logout } = useWorkspaceStore();
+  const { darkMode, username, setUsername, language, setLanguage, setSidebarOpen, showToast, logout } =
+    useWorkspaceStore();
 
   const [tab, setTab] = useState<Tab>("profile");
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [email, setEmail] = useState("");
+  const [nickname, setNickname] = useState("");
+  const [avatar, setAvatar] = useState("robot");
   const [emailError, setEmailError] = useState("");
   const [savingProfile, setSavingProfile] = useState(false);
+  const [sessions, setSessions] = useState<SessionInfo[]>([]);
+  const [sessionsLoading, setSessionsLoading] = useState(false);
+  const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
 
   const [oldPassword, setOldPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -42,11 +61,56 @@ export default function SettingsPage() {
       .then((p) => {
         setProfile(p);
         setEmail(p.email || "");
+        setNickname(p.nickname || p.username || "");
+        setAvatar(p.avatar || "robot");
       })
       .catch(() => {});
     loadKeys();
+    loadSessions();
+    loadMyAuditLogs();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  async function loadSessions() {
+    setSessionsLoading(true);
+    try {
+      const list = await api.sessions();
+      setSessions(Array.isArray(list) ? list : []);
+    } catch {
+      setSessions([]);
+    } finally {
+      setSessionsLoading(false);
+    }
+  }
+
+  async function loadMyAuditLogs() {
+    try {
+      const res = await api.myAuditLogs({ page: 1, size: 20 });
+      setAuditLogs(Array.isArray(res?.items) ? res.items : []);
+    } catch {
+      setAuditLogs([]);
+    }
+  }
+
+  async function handleRevokeSession(id: number) {
+    try {
+      await api.revokeSession(id);
+      await loadSessions();
+      showToast("该设备会话已注销", "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "注销会话失败");
+    }
+  }
+
+  async function handleRevokeOtherSessions() {
+    try {
+      const res = await api.revokeOtherSessions();
+      await loadSessions();
+      showToast(`已注销其他 ${res?.revoked ?? 0} 个设备会话`, "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "注销其他设备失败");
+    }
+  }
 
   async function loadKeys() {
     setKeysLoading(true);
@@ -69,11 +133,22 @@ export default function SettingsPage() {
     setEmailError("");
     setSavingProfile(true);
     try {
-      const res = await api.updateProfile(trimmed);
+      const res = await api.updateProfile({
+        email: trimmed,
+        nickname: nickname.trim(),
+        avatar,
+      });
       showToast("资料已更新", "success");
-      if (res?.email != null) {
-        setProfile((p) => (p ? { ...p, email: res.email } : p));
-      }
+      setProfile((p) =>
+        p
+          ? {
+              ...p,
+              email: res?.email ?? p.email,
+              nickname: res?.nickname ?? p.nickname,
+              avatar: res?.avatar ?? p.avatar,
+            }
+          : p
+      );
     } catch (err) {
       showToast(err instanceof Error ? err.message : "更新资料失败");
     } finally {
@@ -282,6 +357,61 @@ export default function SettingsPage() {
                   />
                   {emailError && <p className="text-[11px] text-[#DC2626]">{emailError}</p>}
                 </label>
+                <label className="text-xs space-y-1 block">
+                  <span className={subtleText}>昵称</span>
+                  <input
+                    id="profile-nickname"
+                    name="nickname"
+                    value={nickname}
+                    maxLength={32}
+                    onChange={(e) => setNickname(e.target.value)}
+                    placeholder="展示在侧边栏与团队成员列表"
+                    className={`w-full ${inputCls}`}
+                  />
+                </label>
+              </div>
+              <div className="space-y-1.5">
+                <span className={`text-xs ${subtleText}`}>头像</span>
+                <div className="flex flex-wrap gap-1.5">
+                  {AVATARS.map((a) => (
+                    <button
+                      key={a}
+                      type="button"
+                      onClick={() => setAvatar(a)}
+                      className={`w-9 h-9 rounded-xl border text-lg flex items-center justify-center transition-colors ${
+                        avatar === a
+                          ? "border-[#2563EB] bg-[#2563EB]/10"
+                          : "border-slate-300 dark:border-slate-700 hover:border-[#2563EB]/60"
+                      }`}
+                      aria-label={`选择头像 ${a}`}
+                      title={a}
+                    >
+                      {AVATAR_EMOJI[a]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <span className={`text-xs ${subtleText}`}>界面语言 / Language</span>
+                <div className="flex gap-1.5">
+                  {(["zh", "en"] as const).map((lang) => (
+                    <button
+                      key={lang}
+                      type="button"
+                      onClick={() => setLanguage(lang)}
+                      className={`px-3 py-1.5 rounded-lg border text-xs transition-colors ${
+                        language === lang
+                          ? "bg-[#2563EB] border-[#2563EB] text-white"
+                          : "border-slate-300 dark:border-slate-700 hover:border-[#2563EB]"
+                      }`}
+                    >
+                      {lang === "zh" ? "中文" : "English"}
+                    </button>
+                  ))}
+                </div>
+                <p className={`text-[11px] ${subtleText}`}>
+                  当前已覆盖导航与登录界面；业务页文案将逐步补全英文。
+                </p>
               </div>
               <div className="flex items-center justify-between">
                 <span className={`text-[11px] ${subtleText}`}>
@@ -364,6 +494,79 @@ export default function SettingsPage() {
                   {changingPassword ? "提交中..." : "修改密码"}
                 </button>
               </div>
+            </section>
+
+            <section className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold">登录设备</h2>
+                <button
+                  type="button"
+                  onClick={handleRevokeOtherSessions}
+                  className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] hover:border-[#DC2626] hover:text-[#DC2626] transition-colors"
+                >
+                  退出其他设备
+                </button>
+              </div>
+              {sessionsLoading ? (
+                <p className={`text-xs py-2 text-center ${subtleText}`}>加载中...</p>
+              ) : sessions.length === 0 ? (
+                <p className={`text-xs py-2 text-center ${subtleText}`}>暂无登录设备记录</p>
+              ) : (
+                <div className="space-y-2">
+                  {sessions.map((s) => (
+                    <div
+                      key={s.id}
+                      className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-3 ${
+                        darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate font-medium">
+                          {s.userAgent || "未知设备"}
+                          {s.current && (
+                            <span className="ml-1.5 px-1.5 py-0.5 rounded text-[10px] bg-[#059669]/15 text-[#059669]">
+                              当前设备
+                            </span>
+                          )}
+                        </div>
+                        <div className={`text-[11px] mt-0.5 tabular-nums ${subtleText}`}>
+                          IP {s.ip || "-"} · 最近活跃 {formatDateTime(s.lastSeenAt)} · 登录于 {formatDateTime(s.createdAt)}
+                        </div>
+                      </div>
+                      {!s.current && (
+                        <button
+                          type="button"
+                          onClick={() => handleRevokeSession(s.id)}
+                          className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[10px] hover:text-[#DC2626] shrink-0"
+                        >
+                          注销
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            <section className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
+              <h2 className="text-sm font-semibold">我的操作日志</h2>
+              {auditLogs.length === 0 ? (
+                <p className={`text-xs py-2 text-center ${subtleText}`}>暂无操作记录</p>
+              ) : (
+                <div className="space-y-1.5">
+                  {auditLogs.slice(0, 10).map((log) => (
+                    <div key={log.id} className="text-[11px] flex items-start justify-between gap-3">
+                      <span className="min-w-0">
+                        <span className="font-medium">{log.action}</span>
+                        <span className={`ml-1.5 ${subtleText}`}>{log.detail || "-"}</span>
+                      </span>
+                      <span className={`shrink-0 tabular-nums ${subtleText}`}>
+                        {formatDateTime(log.createdAt)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </section>
 
             <section className={`p-5 rounded-2xl border border-[#DC2626]/40 space-y-3 ${cardBg}`}>

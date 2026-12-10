@@ -15,10 +15,23 @@ import java.util.concurrent.ConcurrentLinkedDeque;
 @Component
 public class RateLimitFilter extends OncePerRequestFilter {
 
-    private static final int MAX_REQUESTS_PER_MINUTE = 30;
     private static final long WINDOW_MS = 60_000L;
 
     private final ConcurrentHashMap<Long, Deque<Long>> tenantWindows = new ConcurrentHashMap<>();
+    private final com.ragagent.config.RuntimeConfigService runtimeConfig;
+
+    public RateLimitFilter(com.ragagent.config.RuntimeConfigService runtimeConfig) {
+        this.runtimeConfig = runtimeConfig;
+    }
+
+    /** 单测/无 Spring 上下文时的默认构造：固定 30 次/分钟 */
+    public RateLimitFilter() {
+        this.runtimeConfig = null;
+    }
+
+    private int limitPerMinute() {
+        return runtimeConfig != null ? runtimeConfig.getRateLimitPerMinute() : 30;
+    }
 
     @Override
     protected void doFilterInternal(HttpServletRequest request,
@@ -46,7 +59,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
             while (!deque.isEmpty() && nowMs - deque.peekFirst() >= WINDOW_MS) {
                 deque.pollFirst();
             }
-            if (deque.size() >= MAX_REQUESTS_PER_MINUTE) {
+            if (deque.size() >= limitPerMinute()) {
                 return false;
             }
             deque.addLast(nowMs);

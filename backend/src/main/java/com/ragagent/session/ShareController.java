@@ -5,6 +5,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.Map;
@@ -21,7 +22,8 @@ public class ShareController {
     private final ConversationService conversationService;
 
     @GetMapping("/{token}")
-    public ApiResponse<Map<String, Object>> getShared(@PathVariable String token) {
-        return ApiResponse.ok(conversationService.getSharedConversation(token));
+    public ApiResponse<Map<String, Object>> getShared(@PathVariable String token,
+                                                      @RequestParam(required = false) String password) {
+        return ApiResponse.ok(conversationService.getSharedConversation(token, password));
     }
 }

@@ -7,9 +7,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ragagent.common.BizException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
 import java.security.SecureRandom;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -23,6 +26,7 @@ public class ConversationService {
     private final ConversationMapper conversationMapper;
     private final MessageMapper messageMapper;
     private final ObjectMapper objectMapper;
+    private final PasswordEncoder passwordEncoder;
 
     public Conversation createConversation(Long tenantId, Long userId, Long kbId, String title) {
         Conversation conversation = new Conversation();
@@ -149,17 +153,48 @@ public class ConversationService {
     }
 
     /** 生成 / 复用会话公开分享 token（分享只读链接） */
-    public String enableShare(Long conversationId, Long tenantId, Long userId) {
+    public Conversation enableShare(Long conversationId, Long tenantId, Long userId) {
+        return enableShare(conversationId, tenantId, userId, null, null);
+    }
+
+    /**
+     * 分享增强：可设置有效期与访问密码。
+     * 重复开启时保留原 token（已发出的链接继续有效），并更新有效期/密码。
+     */
+    public Conversation enableShare(Long conversationId, Long tenantId, Long userId,
+                                    Integer expiresInHours, String password) {
         Conversation conversation = getConversation(conversationId, tenantId, userId);
         String token = conversation.getShareToken();
         if (token == null || token.isBlank()) {
             token = randomToken();
-            Conversation update = new Conversation();
-            update.setId(conversationId);
-            update.setShareToken(token);
-            conversationMapper.updateById(update);
         }
-        return token;
+        Conversation update = new Conversation();
+        update.setId(conversationId);
+        update.setShareToken(token);
+        update.setShareExpiresAt(expiresInHours != null
+                ? LocalDateTime.now().plusHours(Math.min(Math.max(expiresInHours, 1), 24 * 365))
+                : null);
+        if (password != null && !password.isBlank()) {
+            if (password.length() < 4 || password.length() > 32) {
+                throw new BizException(400, "访问密码长度需在 4 到 32 个字符之间");
+            }
+            update.setSharePasswordHash(passwordEncoder.encode(password));
+        } else {
+            // 未填密码时沿用原密码；如需移除密码请先取消分享
+        }
+        conversationMapper.updateById(update);
+        conversation.setShareToken(token);
+        conversation.setShareExpiresAt(update.getShareExpiresAt());
+        return conversation;
+    }
+
+    /** 当前用户已开启分享的会话列表（含访问统计） */
+    public List<Conversation> listShares(Long tenantId, Long userId) {
+        return conversationMapper.selectList(new LambdaQueryWrapper<Conversation>()
+                .eq(Conversation::getTenantId, tenantId)
+                .eq(Conversation::getUserId, userId)
+                .isNotNull(Conversation::getShareToken)
+                .orderByDesc(Conversation::getId));
     }
 
     /** 取消分享：清空 token 后旧链接立即失效 */
@@ -169,11 +204,19 @@ public class ConversationService {
                 .eq(Conversation::getId, conversationId)
                 .eq(Conversation::getTenantId, tenantId)
                 .eq(Conversation::getUserId, userId)
-                .set(Conversation::getShareToken, null));
+                .set(Conversation::getShareToken, null)
+                .set(Conversation::getShareExpiresAt, null)
+                .set(Conversation::getSharePasswordHash, null)
+                .set(Conversation::getShareViewCount, 0)
+                .set(Conversation::getShareLastViewedAt, null));
     }
 
-    /** 公开分享内容：仅返回标题与消息，不暴露租户、用户与内部 ID */
+    /** 公开分享内容：校验有效期与访问密码，成功后累计访问次数；不暴露租户、用户与内部 ID */
     public Map<String, Object> getSharedConversation(String token) {
+        return getSharedConversation(token, null);
+    }
+
+    public Map<String, Object> getSharedConversation(String token, String password) {
         if (token == null || token.isBlank()) {
             throw new BizException(404, "分享链接无效或已取消");
         }
@@ -181,6 +224,18 @@ public class ConversationService {
                 .eq(Conversation::getShareToken, token));
         if (conversation == null) {
             throw new BizException(404, "分享链接无效或已取消");
+        }
+        if (conversation.getShareExpiresAt() != null
+                && conversation.getShareExpiresAt().isBefore(LocalDateTime.now())) {
+            throw new BizException(410, "分享链接已过期，请联系分享者重新生成");
+        }
+        if (conversation.getSharePasswordHash() != null && !conversation.getSharePasswordHash().isBlank()) {
+            if (password == null || password.isBlank()) {
+                throw new BizException(401, "该分享已设置访问密码");
+            }
+            if (!passwordEncoder.matches(password, conversation.getSharePasswordHash())) {
+                throw new BizException(401, "访问密码不正确");
+            }
         }
         List<Message> messages = messageMapper.selectList(new LambdaQueryWrapper<Message>()
                 .eq(Message::getConversationId, conversation.getId())
@@ -190,13 +245,21 @@ public class ConversationService {
             item.put("role", m.getRole());
             item.put("content", m.getContent());
             item.put("citations", parseJsonArray(m.getCitations()));
+            item.put("toolCalls", parseJsonArray(m.getToolCalls()));
             item.put("createdAt", m.getCreatedAt() != null ? m.getCreatedAt().toString() : null);
             return item;
         }).toList();
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("title", conversation.getTitle());
         data.put("createdAt", conversation.getCreatedAt() != null ? conversation.getCreatedAt().toString() : null);
+        data.put("expiresAt", conversation.getShareExpiresAt() != null
+                ? conversation.getShareExpiresAt().toString() : null);
         data.put("messages", items);
+        // 成功访问后累计统计（失败/未通过密码不计数）
+        conversationMapper.update(null, new LambdaUpdateWrapper<Conversation>()
+                .eq(Conversation::getId, conversation.getId())
+                .setSql("share_view_count = COALESCE(share_view_count, 0) + 1")
+                .set(Conversation::getShareLastViewedAt, LocalDateTime.now()));
         return data;
     }
 

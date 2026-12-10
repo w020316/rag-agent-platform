@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { api, Conversation, KnowledgeBase } from "../lib/api";
+import type { Language } from "../lib/i18n";
 
 /** 主题三态（B-6 / M-13）：light / dark / system（跟随系统） */
 export type ThemeMode = "light" | "dark" | "system";
@@ -18,6 +19,7 @@ interface WorkspaceState {
   themeMode: ThemeMode;
   /** 兼容旧代码：由 themeMode 解析出的布尔值 */
   darkMode: boolean;
+  language: Language;
   sidebarOpen: boolean;
 
   conversations: Conversation[];
@@ -32,6 +34,7 @@ interface WorkspaceState {
   setUsername: (username: string | null) => void;
   setRole: (role: string | null) => void;
   setThemeMode: (mode: ThemeMode) => void;
+  setLanguage: (language: Language) => void;
   /** 兼容旧代码：切换明暗两态 */
   toggleDarkMode: () => void;
   setSidebarOpen: (open: boolean) => void;
@@ -72,11 +75,17 @@ export function loadStoredTheme(): ThemeMode {
   return "system";
 }
 
+export function loadStoredLanguage(): Language {
+  if (typeof window === "undefined") return "zh";
+  return localStorage.getItem("nexusrag_lang") === "en" ? "en" : "zh";
+}
+
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   username: null,
   role: null,
   themeMode: "system",
   darkMode: true,
+  language: "zh",
   sidebarOpen: false,
 
   conversations: [],
@@ -95,6 +104,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       localStorage.setItem("nexusrag_theme", themeMode);
     }
     set({ themeMode, darkMode: resolveDark(themeMode) });
+  },
+  setLanguage: (language) => {
+    if (typeof window !== "undefined") {
+      localStorage.setItem("nexusrag_lang", language);
+    }
+    set({ language });
   },
   toggleDarkMode: () => {
     const next = get().darkMode ? "light" : "dark";

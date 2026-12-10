@@ -17,10 +17,13 @@ import {
   Share2,
   Sparkles,
   Square,
+  Trash2,
   Wrench,
   X,
 } from "lucide-react";
 import { api, Citation, friendlyModelMessage, streamChat, ToolCallEvent } from "../../../lib/api";
+import type { SharedConversationInfo, ShareListItem } from "../../../lib/api";
+import { formatDateTime } from "../../../lib/time";
 import { MarkdownView } from "../../../components/MarkdownView";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
 
@@ -104,7 +107,15 @@ export default function ChatPage() {
   const [previewCitation, setPreviewCitation] = useState<Citation | null>(null);
   const [shareOpen, setShareOpen] = useState(false);
   const [shareToken, setShareToken] = useState<string | null>(null);
+  const [shareInfo, setShareInfo] = useState<SharedConversationInfo | null>(null);
+  const [shareExpiry, setShareExpiry] = useState(0);
+  const [sharePassword, setSharePassword] = useState("");
+  const [shareList, setShareList] = useState<ShareListItem[]>([]);
   const [shareBusy, setShareBusy] = useState(false);
+  /** 引用阈值：0 表示展示全部引用；勾选「仅展示达标引用」时使用服务端阈值 */
+  const [citationThreshold, setCitationThreshold] = useState(0);
+  const [citationOnlyQualified, setCitationOnlyQualified] = useState(false);
+  const [retrievalMeta, setRetrievalMeta] = useState<{ minScore: number; mode: string; citedCount: number } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [kbDocCount, setKbDocCount] = useState<number | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -271,6 +282,7 @@ export default function ChatPage() {
               prev.map((m) => (m.id === assistantId ? { ...m, citations } : m))
             );
           },
+          onMeta: (meta) => setRetrievalMeta(meta),
           onToken: (text) => {
             clearTimeout(coldTimer);
             setColdStartHint(false);
@@ -359,8 +371,13 @@ export default function ChatPage() {
     setStreaming(false);
   }
 
-  function handleCitationBadgeClick(msgId: string, chunkId: number, citation?: Citation) {
-    const key = `${msgId}-${chunkId}`;
+  /** 按引用阈值过滤参考来源（0 表示展示全部） */
+  function filterCitations(citations: Citation[]): Citation[] {
+    if (citationThreshold <= 0) return citations;
+    return citations.filter((c) => c.score >= citationThreshold);
+  }
+
+  function handleCitationBadgeClick(msgId: string, chunkId: number, citation?: Citation) {    const key = `${msgId}-${chunkId}`;
     setExpandedCitations((prev) => ({ ...prev, [msgId]: true }));
     setActiveCitationKey((prev) => (prev === key ? null : key));
     if (citation) {
@@ -458,20 +475,65 @@ ${rows}
     }
     setShareBusy(true);
     try {
-      const res = await api.shareConversation(activeConversationId);
-      setShareToken(res.token);
+      const info = await api.shareConversation(activeConversationId, {
+        expiresInHours: shareExpiry > 0 ? shareExpiry : null,
+        password: sharePassword.trim() || null,
+      });
+      setShareInfo(info);
+      setShareToken(info.token);
       setShareOpen(true);
-      const url = `${window.location.origin}/share?token=${res.token}`;
+      const url = `${window.location.origin}/share?token=${info.token}`;
       try {
         await navigator.clipboard.writeText(url);
         showToast("分享链接已复制到剪贴板", "success");
       } catch {
         showToast("分享链接已生成，请手动复制", "info");
       }
+      loadShareList();
     } catch (err) {
       showToast(err instanceof Error ? err.message : "生成分享链接失败");
     } finally {
       setShareBusy(false);
+    }
+  }
+
+  async function loadShareList() {
+    try {
+      const list = await api.listShares();
+      const items = Array.isArray(list) ? list : [];
+      setShareList(items);
+      const current = items.find((s) => s.id === activeConversationId);
+      if (current) {
+        setShareToken(current.shareToken ?? null);
+        setShareInfo({
+          token: current.shareToken ?? "",
+          expiresAt: current.shareExpiresAt ?? null,
+          viewCount: current.shareViewCount ?? 0,
+          lastViewedAt: current.shareLastViewedAt ?? null,
+          hasPassword: current.hasPassword ?? false,
+        });
+      }
+    } catch {
+      setShareList([]);
+    }
+  }
+
+  function openSharePanel() {
+    setShareOpen(true);
+    loadShareList();
+  }
+
+  async function handleRevokeShareItem(id: number) {
+    try {
+      await api.unshareConversation(id);
+      setShareList((prev) => prev.filter((s) => s.id !== id));
+      if (activeConversationId === id) {
+        setShareToken(null);
+        setShareInfo(null);
+      }
+      showToast("已取消分享，旧链接立即失效", "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "取消分享失败");
     }
   }
 
@@ -481,6 +543,8 @@ ${rows}
     try {
       await api.unshareConversation(activeConversationId);
       setShareToken(null);
+      setShareInfo(null);
+      setShareList((prev) => prev.filter((s) => s.id !== activeConversationId));
       showToast("已取消分享，旧链接立即失效", "success");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "取消分享失败");
@@ -588,10 +652,10 @@ ${rows}
             </button>
             <button
               type="button"
-              onClick={handleCreateShare}
+              onClick={openSharePanel}
               disabled={shareBusy}
               className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-xs flex items-center gap-1 transition-colors disabled:opacity-50"
-              title="生成只读分享链接"
+              title="分享会话（有效期 / 访问密码）"
             >
               <Share2 className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">分享</span>
@@ -802,7 +866,12 @@ ${rows}
                             }
                             className={`inline-flex items-center gap-1 text-xs font-medium ${subtleText} hover:text-[#2563EB] py-0.5 mr-1`}
                           >
-                            <span>参考来源 ({msg.citations.length})</span>
+                            <span>参考来源 ({filterCitations(msg.citations).length})</span>
+                            {filterCitations(msg.citations).length < msg.citations.length && (
+                              <span className="text-[10px] opacity-70">
+                                已过滤 {msg.citations.length - filterCitations(msg.citations).length} 条低于阈值 {citationThreshold.toFixed(2)}
+                              </span>
+                            )}
                             {expandedCitations[msg.id] ? (
                               <ChevronUp className="w-3.5 h-3.5" />
                             ) : (
@@ -810,6 +879,7 @@ ${rows}
                             )}
                           </button>
                           {msg.citations.map((c, idx) => {
+                            if (citationThreshold > 0 && c.score < citationThreshold) return null;
                             const key = `${msg.id}-${c.chunkId}`;
                             const isActive = activeCitationKey === key;
                             return (
@@ -834,6 +904,7 @@ ${rows}
                         {expandedCitations[msg.id] && (
                           <div className="space-y-2">
                             {msg.citations.map((c, idx) => {
+                              if (citationThreshold > 0 && c.score < citationThreshold) return null;
                               const key = `${msg.id}-${c.chunkId}`;
                               const isActive = activeCitationKey === key;
                               return (
@@ -976,6 +1047,36 @@ ${rows}
                 />
                 多轮上下文
               </label>
+              <label
+                className={`flex items-center gap-1.5 text-xs cursor-pointer select-none ${subtleText}`}
+                title="仅展示达到服务端相关性阈值的引用来源"
+              >
+                <input
+                  type="checkbox"
+                  checked={citationOnlyQualified}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setCitationOnlyQualified(checked);
+                    setCitationThreshold(checked ? retrievalMeta?.minScore ?? 0.2 : 0);
+                  }}
+                  className="accent-[#2563EB]"
+                />
+                仅展示达标引用
+              </label>
+              {citationOnlyQualified && (
+                <span className={`text-[11px] tabular-nums ${subtleText}`}>
+                  阈值 {citationThreshold.toFixed(2)}
+                </span>
+              )}
+              {retrievalMeta && (
+                <span className={`text-[11px] ${retrievalMeta.mode === "overview" ? "text-[#D97706]" : subtleText}`}>
+                  {retrievalMeta.mode === "overview" ? "全库概览模式" : "混合检索"}
+                  {" · 服务端阈值 "}
+                  {retrievalMeta.minScore.toFixed(2)}
+                  {" · 命中 "}
+                  {retrievalMeta.citedCount}
+                </span>
+              )}
             </div>
             <span className={`text-[11px] ${subtleText}`}>
               Enter 发送 · Shift+Enter 换行
@@ -1018,7 +1119,7 @@ ${rows}
 
       {shareOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]">
-          <div className={`w-full max-w-md rounded-2xl border p-5 space-y-3 shadow-2xl ${cardBg}`}>
+          <div className={`w-full max-w-lg max-h-[85vh] overflow-y-auto rounded-2xl border p-5 space-y-4 shadow-2xl ${cardBg}`}>
             <div className="flex items-center justify-between border-b border-inherit pb-3">
               <h3 className="text-sm font-semibold flex items-center gap-1.5">
                 <Share2 className="w-4 h-4 text-[#2563EB]" />
@@ -1033,14 +1134,57 @@ ${rows}
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="text-xs space-y-1 block">
+                <span className={subtleText}>有效期</span>
+                <select
+                  value={shareExpiry}
+                  onChange={(e) => setShareExpiry(Number(e.target.value))}
+                  className="w-full px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+                >
+                  <option value={0}>永久有效</option>
+                  <option value={24}>1 天</option>
+                  <option value={168}>7 天</option>
+                  <option value={720}>30 天</option>
+                </select>
+              </label>
+              <label className="text-xs space-y-1 block">
+                <span className={subtleText}>访问密码（可选，4-32 位）</span>
+                <input
+                  value={sharePassword}
+                  onChange={(e) => setSharePassword(e.target.value)}
+                  placeholder="留空表示不设密码"
+                  className="w-full px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+                />
+              </label>
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={handleCreateShare}
+                disabled={shareBusy || !activeConversationId}
+                className="px-4 py-1.5 text-xs font-medium rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white disabled:opacity-50"
+              >
+                {shareBusy ? "处理中..." : shareToken ? "更新分享设置" : "生成分享链接"}
+              </button>
+            </div>
+
             {shareToken ? (
               <>
-                <p className={`text-xs ${subtleText}`}>
-                  任何获得链接的人都可以免登录查看该会话的标题与消息（只读，不包含租户与账号信息）。取消分享后链接立即失效。
-                </p>
                 <code className="block p-3 rounded-xl bg-[#2563EB]/10 border border-[#2563EB]/30 font-mono text-[11px] break-all select-all">
                   {typeof window !== "undefined" ? `${window.location.origin}/share?token=${shareToken}` : shareToken}
                 </code>
+                <div className={`flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] ${subtleText}`}>
+                  <span>访问 {shareInfo?.viewCount ?? 0} 次</span>
+                  <span>
+                    最近访问 {shareInfo?.lastViewedAt ? formatDateTime(shareInfo.lastViewedAt) : "暂无"}
+                  </span>
+                  <span>
+                    有效期 {shareInfo?.expiresAt ? formatDateTime(shareInfo.expiresAt) : "永久"}
+                  </span>
+                  <span>{shareInfo?.hasPassword ? "已设置访问密码" : "无访问密码"}</span>
+                </div>
                 <div className="flex flex-wrap justify-end gap-2">
                   <button
                     type="button"
@@ -1070,8 +1214,69 @@ ${rows}
                 </div>
               </>
             ) : (
-              <p className={`text-xs ${subtleText}`}>当前会话尚未开启分享。</p>
+              <p className={`text-xs ${subtleText}`}>当前会话尚未开启分享，设置有效期与密码后生成链接。</p>
             )}
+
+            {/* 分享列表统一管理 */}
+            <div className="pt-2 border-t border-inherit space-y-2">
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-semibold">我的分享（{shareList.length}）</h4>
+                <button
+                  type="button"
+                  onClick={loadShareList}
+                  className={`text-[11px] ${subtleText} hover:text-[#2563EB]`}
+                >
+                  刷新
+                </button>
+              </div>
+              {shareList.length === 0 ? (
+                <p className={`text-[11px] ${subtleText}`}>暂无已开启分享的会话。</p>
+              ) : (
+                <div className="space-y-1.5">
+                  {shareList.map((item) => (
+                    <div
+                      key={item.id}
+                      className={`p-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+                        darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="font-medium truncate">{item.title || `对话 #${item.id}`}</div>
+                        <div className={`text-[10px] mt-0.5 ${subtleText}`}>
+                          访问 {item.shareViewCount ?? 0} 次 · 最近{" "}
+                          {item.shareLastViewedAt ? formatDateTime(item.shareLastViewedAt) : "暂无"} ·{" "}
+                          {item.shareExpiresAt ? `到期 ${formatDateTime(item.shareExpiresAt)}` : "永久"}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const url = `${window.location.origin}/share?token=${item.shareToken}`;
+                            navigator.clipboard.writeText(url).then(
+                              () => showToast("分享链接已复制", "success"),
+                              () => showToast("复制失败，请手动复制", "error")
+                            );
+                          }}
+                          className={`px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[10px] ${subtleText} hover:text-[#2563EB]`}
+                        >
+                          复制
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRevokeShareItem(item.id)}
+                          className="p-1.5 rounded-lg hover:bg-[#DC2626]/15 text-slate-400 hover:text-[#DC2626]"
+                          aria-label={`取消分享 ${item.title}`}
+                          title="取消分享"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}

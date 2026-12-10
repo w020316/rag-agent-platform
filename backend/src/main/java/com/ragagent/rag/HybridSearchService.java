@@ -72,6 +72,57 @@ public class HybridSearchService {
         }
     }
 
+    /**
+     * 全库/文档概览检索：不依赖问题相似度，按文档均匀抽取代表性分块，
+     * 用于「总结知识库核心内容」「介绍某文档」等总结型问题。
+     */
+    public List<RetrievedChunk> overview(Long kbId, Long tenantId, String fileNameKeyword, int limit) {
+        StringBuilder sql = new StringBuilder(
+                "SELECT id, doc_id, chunk_index, content, file_name FROM ("
+                        + "SELECT c.id, c.doc_id, c.chunk_index, c.content, d.file_name, "
+                        + "ROW_NUMBER() OVER (PARTITION BY c.doc_id ORDER BY c.chunk_index ASC) AS rn "
+                        + "FROM kb_chunk c JOIN kb_document d ON d.id = c.doc_id "
+                        + "WHERE c.kb_id = ? AND c.tenant_id = ?");
+        List<Object> params = new ArrayList<>(List.of(kbId, tenantId));
+        if (fileNameKeyword != null && !fileNameKeyword.isBlank()) {
+            sql.append(" AND d.file_name ILIKE ?");
+            params.add("%" + fileNameKeyword + "%");
+        }
+        sql.append(") t WHERE rn <= 3 ORDER BY doc_id ASC, chunk_index ASC LIMIT ?");
+        params.add(Math.max(1, Math.min(limit, 60)));
+        return jdbcTemplate.query(sql.toString(), (rs, rowNum) -> {
+            RetrievedChunk chunk = new RetrievedChunk(
+                    rs.getLong("id"),
+                    rs.getLong("doc_id"),
+                    rs.getString("content"),
+                    1.0,
+                    null,
+                    null);
+            chunk.setChunkIndex(rs.getInt("chunk_index"));
+            chunk.setFileName(rs.getString("file_name"));
+            return chunk;
+        }, params.toArray());
+    }
+
+    /** 从问题中识别被明确提到的文档名（用于文档级总结） */
+    public String findMentionedFile(Long kbId, Long tenantId, String question) {
+        if (question == null || question.isBlank()) {
+            return null;
+        }
+        String lower = question.toLowerCase(Locale.ROOT);
+        List<String> names = jdbcTemplate.query(
+                "SELECT file_name FROM kb_document WHERE kb_id = ? AND tenant_id = ? AND status = 'READY'",
+                (rs, rowNum) -> rs.getString("file_name"), kbId, tenantId);
+        for (String name : names) {
+            if (name == null || name.isBlank()) continue;
+            String base = name.contains(".") ? name.substring(0, name.lastIndexOf('.')) : name;
+            if (lower.contains(name.toLowerCase(Locale.ROOT)) || lower.contains(base.toLowerCase(Locale.ROOT))) {
+                return name;
+            }
+        }
+        return null;
+    }
+
     public List<RetrievedChunk> search(Long kbId, Long tenantId, String query, int topK) {
         Embedding queryEmbedding = embedQueryWithRetry(query);
         String vectorLiteral = toPgVectorLiteral(queryEmbedding.vector());

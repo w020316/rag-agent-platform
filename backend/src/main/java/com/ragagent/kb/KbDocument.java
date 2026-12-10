@@ -22,6 +22,9 @@ public class KbDocument {
     private Integer totalChunks;
     private String errorMessage;
     private LocalDateTime createdAt;
+    /** 文档版本：同名词覆盖更新时递增 */
+    private Integer version;
+    private LocalDateTime updatedAt;
     /** 原始文件内容留档（重建索引用）：不参与默认查询与 JSON 序列化 */
     @com.baomidou.mybatisplus.annotation.TableField(select = false)
     private byte[] fileContent;

@@ -12,13 +12,20 @@ import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 @RestController
 @RequestMapping({"/api/kb", "/api/kbs"})
@@ -33,6 +40,7 @@ public class KnowledgeBaseController {
     private final RerankService rerankService;
     private final JdbcTemplate jdbcTemplate;
     private final com.ragagent.observability.AuditService auditService;
+    private final com.ragagent.config.RuntimeConfigService runtimeConfig;
 
     @Data
     public static class CreateKbReq {
@@ -150,7 +158,8 @@ public class KnowledgeBaseController {
 
     @PostMapping("/{kbId}/documents")
     public ApiResponse<KbDocument> upload(@PathVariable Long kbId,
-                                          @RequestParam("file") MultipartFile file) throws IOException {
+                                          @RequestParam("file") MultipartFile file,
+                                          @RequestParam(defaultValue = "false") boolean overwrite) throws IOException {
         Long tenantId = TenantContext.getTenantId();
         KnowledgeBase kb = kbMapper.selectOne(new LambdaQueryWrapper<KnowledgeBase>()
                 .eq(KnowledgeBase::getId, kbId)
@@ -173,13 +182,17 @@ public class KnowledgeBaseController {
         }
         byte[] fileBytes = file.getBytes();
 
-        // 同名文档校验（M-5）：重复分片会污染检索结果
-        Long sameNameCount = docMapper.selectCount(new LambdaQueryWrapper<KbDocument>()
+        // 同名文档：默认 409；overwrite=true 时覆盖为新版本（版本号递增，旧分块清理后重建）
+        KbDocument existing = docMapper.selectOne(new LambdaQueryWrapper<KbDocument>()
                 .eq(KbDocument::getKbId, kbId)
                 .eq(KbDocument::getTenantId, tenantId)
-                .eq(KbDocument::getFileName, originalName));
-        if (sameNameCount != null && sameNameCount > 0) {
-            throw new BizException(409, "知识库中已存在同名文档「" + originalName + "」，请先删除旧文档或重命名后再上传");
+                .eq(KbDocument::getFileName, originalName)
+                .last("LIMIT 1"));
+        if (existing != null) {
+            if (!overwrite) {
+                throw new BizException(409, "知识库中已存在同名文档「" + originalName + "」，请先删除旧文档、重命名后上传，或选择覆盖更新");
+            }
+            return ApiResponse.ok(overwriteDocument(existing, kbId, tenantId, fileBytes, ext, kb));
         }
 
         KbDocument doc = new KbDocument();
@@ -189,7 +202,10 @@ public class KnowledgeBaseController {
         doc.setFileType(originalName.contains(".") ? originalName.substring(originalName.lastIndexOf(".") + 1) : "txt");
         doc.setStatus("PENDING");
         doc.setChunkCount(0);
+        doc.setTotalChunks(0);
+        doc.setVersion(1);
         doc.setCreatedAt(java.time.LocalDateTime.now());
+        doc.setUpdatedAt(java.time.LocalDateTime.now());
         doc.setFileContent(fileBytes);
         docMapper.insert(doc);
 
@@ -198,6 +214,26 @@ public class KnowledgeBaseController {
         int chunkOverlap = kb.getChunkOverlap() != null ? kb.getChunkOverlap() : 80;
         ingestService.ingestAsync(doc.getId(), kbId, tenantId, fileBytes, originalName, chunkSize, chunkOverlap);
         return ApiResponse.ok(doc);
+    }
+
+    /** 覆盖更新：保留文档 ID 与文件名，版本 +1，清理旧分块后重建索引 */
+    private KbDocument overwriteDocument(KbDocument existing, Long kbId, Long tenantId,
+                                         byte[] fileBytes, String ext, KnowledgeBase kb) {
+        jdbcTemplate.update(
+                "UPDATE kb_document SET file_content = ?, file_type = ?, status = 'PENDING', chunk_count = 0, "
+                        + "total_chunks = 0, error_message = NULL, version = version + 1, updated_at = NOW() WHERE id = ?",
+                fileBytes, ext, existing.getId());
+        jdbcTemplate.update("DELETE FROM kb_chunk WHERE doc_id = ? AND tenant_id = ?", existing.getId(), tenantId);
+        int chunkSize = kb.getChunkSize() != null ? kb.getChunkSize() : 500;
+        int chunkOverlap = kb.getChunkOverlap() != null ? kb.getChunkOverlap() : 80;
+        ingestService.ingestAsync(existing.getId(), kbId, tenantId, fileBytes, existing.getFileName(), chunkSize, chunkOverlap);
+        KbDocument updated = docMapper.selectById(existing.getId());
+        if (updated != null) {
+            updated.setStatus("PENDING");
+            updated.setChunkCount(0);
+            updated.setTotalChunks(0);
+        }
+        return updated != null ? updated : existing;
     }
 
     /** 文档重命名（M-8） */
@@ -336,6 +372,369 @@ public class KnowledgeBaseController {
     }
 
     @Data
+    public static class BatchMoveReq {
+        private List<Long> docIds;
+        private Long targetKbId;
+    }
+
+    /** 批量移动文档到另一个知识库（分块同步迁移，向量无需重建） */
+    @PostMapping("/{kbId}/documents/batch-move")
+    public ApiResponse<Map<String, Object>> batchMoveDocuments(@PathVariable Long kbId,
+                                                               @RequestBody BatchMoveReq req) {
+        Long tenantId = TenantContext.getTenantId();
+        resolveKb(kbId, tenantId);
+        if (req == null || req.getTargetKbId() == null) {
+            throw new BizException(400, "请选择目标知识库");
+        }
+        if (req.getTargetKbId().equals(kbId)) {
+            throw new BizException(400, "目标知识库与当前知识库相同");
+        }
+        resolveKb(req.getTargetKbId(), tenantId);
+        List<Long> docIds = req.getDocIds() == null ? List.of()
+                : req.getDocIds().stream().filter(java.util.Objects::nonNull).distinct().toList();
+        if (docIds.isEmpty()) {
+            throw new BizException(400, "请选择要移动的文档");
+        }
+        Long owned = docMapper.selectCount(new LambdaQueryWrapper<KbDocument>()
+                .eq(KbDocument::getKbId, kbId)
+                .eq(KbDocument::getTenantId, tenantId)
+                .in(KbDocument::getId, docIds));
+        if (owned == null || owned != docIds.size()) {
+            throw new BizException(403, "包含不存在或无权移动的文档");
+        }
+        String placeholders = String.join(",", java.util.Collections.nCopies(docIds.size(), "?"));
+        Object[] args = new Object[docIds.size() + 1];
+        args[0] = req.getTargetKbId();
+        for (int i = 0; i < docIds.size(); i++) {
+            args[i + 1] = docIds.get(i);
+        }
+        jdbcTemplate.update("UPDATE kb_document SET kb_id = ? WHERE id IN (" + placeholders + ")", args);
+        jdbcTemplate.update("UPDATE kb_chunk SET kb_id = ? WHERE doc_id IN (" + placeholders + ")", args);
+        return ApiResponse.ok(Map.of("moved", docIds.size()));
+    }
+
+    @Data
+    public static class BatchDocsReq {
+        private List<Long> docIds;
+    }
+
+    /** 批量重建索引：按当前知识库分块参数重新解析、切片、向量化 */
+    @PostMapping("/{kbId}/documents/batch-reindex")
+    public ApiResponse<Map<String, Object>> batchReindex(@PathVariable Long kbId,
+                                                         @RequestBody BatchDocsReq req) {
+        Long tenantId = TenantContext.getTenantId();
+        KnowledgeBase kb = resolveKb(kbId, tenantId);
+        List<Long> docIds = req == null || req.getDocIds() == null ? List.of()
+                : req.getDocIds().stream().filter(java.util.Objects::nonNull).distinct().toList();
+        if (docIds.isEmpty()) {
+            throw new BizException(400, "请选择要重建索引的文档");
+        }
+        List<KbDocument> docs = docMapper.selectList(new LambdaQueryWrapper<KbDocument>()
+                .eq(KbDocument::getKbId, kbId)
+                .eq(KbDocument::getTenantId, tenantId)
+                .in(KbDocument::getId, docIds));
+        int chunkSize = kb.getChunkSize() != null ? kb.getChunkSize() : 500;
+        int chunkOverlap = kb.getChunkOverlap() != null ? kb.getChunkOverlap() : 80;
+        for (KbDocument doc : docs) {
+            KbDocument update = new KbDocument();
+            update.setId(doc.getId());
+            update.setStatus("PENDING");
+            update.setErrorMessage(null);
+            update.setChunkCount(0);
+            update.setUpdatedAt(java.time.LocalDateTime.now());
+            docMapper.updateById(update);
+            ingestService.reindexAsync(doc.getId(), kbId, tenantId, doc.getFileName(), chunkSize, chunkOverlap);
+        }
+        return ApiResponse.ok(Map.of("submitted", docs.size()));
+    }
+
+    /** 原文档预览/下载：inline 可直接在浏览器打开，download 触发下载 */
+    @GetMapping("/{kbId}/documents/{docId}/file")
+    public ResponseEntity<byte[]> downloadDocument(@PathVariable Long kbId,
+                                                   @PathVariable Long docId,
+                                                   @RequestParam(defaultValue = "false") boolean download) {
+        Long tenantId = TenantContext.getTenantId();
+        resolveKb(kbId, tenantId);
+        KbDocument doc = docMapper.selectOne(new LambdaQueryWrapper<KbDocument>()
+                .eq(KbDocument::getId, docId)
+                .eq(KbDocument::getKbId, kbId)
+                .eq(KbDocument::getTenantId, tenantId));
+        if (doc == null) {
+            throw new BizException(404, "文档不存在或无权限");
+        }
+        byte[] content;
+        try {
+            content = jdbcTemplate.queryForObject(
+                    "SELECT file_content FROM kb_document WHERE id = ? AND tenant_id = ?",
+                    byte[].class, docId, tenantId);
+        } catch (Exception e) {
+            content = null;
+        }
+        if (content == null || content.length == 0) {
+            throw new BizException(404, "该文档未留档原始内容，请重新上传");
+        }
+        String type = doc.getFileType() != null ? doc.getFileType().toLowerCase() : "";
+        MediaType mediaType = switch (type) {
+            case "pdf" -> MediaType.APPLICATION_PDF;
+            case "json" -> MediaType.APPLICATION_JSON;
+            case "csv" -> MediaType.parseMediaType("text/csv;charset=UTF-8");
+            case "docx" -> MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+            default -> MediaType.parseMediaType("text/plain;charset=UTF-8");
+        };
+        String encodedName = java.net.URLEncoder.encode(doc.getFileName(), StandardCharsets.UTF_8)
+                .replace("+", "%20");
+        return ResponseEntity.ok()
+                .contentType(mediaType)
+                .header(HttpHeaders.CONTENT_DISPOSITION,
+                        (download ? "attachment" : "inline") + "; filename*=UTF-8''" + encodedName)
+                .body(content);
+    }
+
+    /* ---------------- 大文件分片上传（断点续传） ---------------- */
+
+    private static final long MAX_CHUNKED_FILE_SIZE = 100L * 1024 * 1024;
+    private static final long MAX_PART_SIZE = 6L * 1024 * 1024;
+
+    @Data
+    public static class InitUploadReq {
+        private String fileName;
+        private Long fileSize;
+        private Integer totalParts;
+    }
+
+    @PostMapping("/{kbId}/uploads")
+    public ApiResponse<Map<String, Object>> initUpload(@PathVariable Long kbId,
+                                                      @RequestBody InitUploadReq req) {
+        Long tenantId = TenantContext.getTenantId();
+        resolveKb(kbId, tenantId);
+        if (req == null || req.getFileName() == null || req.getFileName().isBlank()
+                || req.getFileSize() == null || req.getTotalParts() == null) {
+            throw new BizException(400, "分片上传参数不完整");
+        }
+        String fileName = req.getFileName().trim();
+        String ext = fileName.contains(".") ? fileName.substring(fileName.lastIndexOf(".") + 1).toLowerCase() : "";
+        if (!List.of("pdf", "docx", "txt", "md", "csv", "json").contains(ext)) {
+            throw new BizException(400, "不支持的文件格式: ." + ext);
+        }
+        long size = req.getFileSize();
+        if (size <= 10L * 1024 * 1024) {
+            throw new BizException(400, "10MB 以内的文件请使用普通上传");
+        }
+        if (size > MAX_CHUNKED_FILE_SIZE) {
+            throw new BizException(400, "单文件大小不能超过 100MB");
+        }
+        int parts = req.getTotalParts();
+        if (parts < 1 || parts > 200 || size > parts * MAX_PART_SIZE) {
+            throw new BizException(400, "分片数量不合法");
+        }
+        String uploadId = UUID.randomUUID().toString().replace("-", "");
+        jdbcTemplate.update(
+                "INSERT INTO kb_upload_session (id, tenant_id, kb_id, user_id, file_name, file_size, total_parts) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                uploadId, tenantId, kbId, TenantContext.getUserId(), fileName, size, parts);
+        Map<String, Object> data = new java.util.LinkedHashMap<>();
+        data.put("uploadId", uploadId);
+        data.put("fileName", fileName);
+        data.put("totalParts", parts);
+        data.put("uploadedParts", List.of());
+        return ApiResponse.ok(data);
+    }
+
+    /** 断点续传：按文件名+大小查找当前用户未完成的上传会话 */
+    @GetMapping("/{kbId}/uploads/resume")
+    public ApiResponse<Map<String, Object>> resumeUpload(@PathVariable Long kbId,
+                                                         @RequestParam String fileName,
+                                                         @RequestParam Long fileSize) {
+        Long tenantId = TenantContext.getTenantId();
+        resolveKb(kbId, tenantId);
+        List<Map<String, Object>> rows = jdbcTemplate.query(
+                "SELECT id, total_parts FROM kb_upload_session "
+                        + "WHERE tenant_id = ? AND kb_id = ? AND user_id = ? AND file_name = ? AND file_size = ? "
+                        + "ORDER BY created_at DESC LIMIT 1",
+                (rs, rowNum) -> Map.of("id", rs.getString("id"), "totalParts", rs.getInt("total_parts")),
+                tenantId, kbId, TenantContext.getUserId(), fileName, fileSize);
+        if (rows.isEmpty()) {
+            return ApiResponse.ok(null);
+        }
+        String uploadId = String.valueOf(rows.get(0).get("id"));
+        int total = ((Number) rows.get(0).get("totalParts")).intValue();
+        Map<String, Object> data = new java.util.LinkedHashMap<>();
+        data.put("uploadId", uploadId);
+        data.put("fileName", fileName);
+        data.put("totalParts", total);
+        data.put("uploadedParts", uploadedPartIndexes(uploadId, total));
+        return ApiResponse.ok(data);
+    }
+
+    @GetMapping("/{kbId}/uploads/{uploadId}")
+    public ApiResponse<Map<String, Object>> uploadStatus(@PathVariable Long kbId,
+                                                         @PathVariable String uploadId) {
+        Map<String, Object> session = requireUploadSession(uploadId, kbId);
+        int total = ((Number) session.get("totalParts")).intValue();
+        Map<String, Object> data = new java.util.LinkedHashMap<>(session);
+        data.put("uploadedParts", uploadedPartIndexes(uploadId, total));
+        return ApiResponse.ok(data);
+    }
+
+    @PutMapping("/{kbId}/uploads/{uploadId}/parts/{index}")
+    public ApiResponse<Map<String, Object>> uploadPart(@PathVariable Long kbId,
+                                                       @PathVariable String uploadId,
+                                                       @PathVariable int index,
+                                                       @RequestParam("file") MultipartFile part) throws IOException {
+        Map<String, Object> session = requireUploadSession(uploadId, kbId);
+        int total = ((Number) session.get("totalParts")).intValue();
+        if (index < 0 || index >= total) {
+            throw new BizException(400, "分片序号超出范围");
+        }
+        if (part == null || part.isEmpty()) {
+            throw new BizException(400, "分片内容为空");
+        }
+        if (part.getSize() > MAX_PART_SIZE) {
+            throw new BizException(400, "单个分片不能超过 6MB");
+        }
+        Path dir = uploadDir(uploadId);
+        Files.createDirectories(dir);
+        Files.copy(part.getInputStream(), dir.resolve(partName(index)),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        Map<String, Object> data = new java.util.LinkedHashMap<>();
+        data.put("index", index);
+        data.put("uploadedParts", uploadedPartIndexes(uploadId, total));
+        return ApiResponse.ok(data);
+    }
+
+    @PostMapping("/{kbId}/uploads/{uploadId}/complete")
+    public ApiResponse<KbDocument> completeUpload(@PathVariable Long kbId,
+                                                  @PathVariable String uploadId,
+                                                  @RequestParam(defaultValue = "false") boolean overwrite) throws IOException {
+        Long tenantId = TenantContext.getTenantId();
+        KnowledgeBase kb = resolveKb(kbId, tenantId);
+        Map<String, Object> session = requireUploadSession(uploadId, kbId);
+        String fileName = String.valueOf(session.get("fileName"));
+        long fileSize = ((Number) session.get("fileSize")).longValue();
+        int total = ((Number) session.get("totalParts")).intValue();
+        List<Integer> uploaded = uploadedPartIndexes(uploadId, total);
+        if (uploaded.size() != total) {
+            throw new BizException(400, "分片尚未上传完整（" + uploaded.size() + "/" + total + "）");
+        }
+        Path dir = uploadDir(uploadId);
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        for (int i = 0; i < total; i++) {
+            try (java.io.InputStream in = Files.newInputStream(dir.resolve(partName(i)))) {
+                in.transferTo(out);
+            }
+        }
+        byte[] bytes = out.toByteArray();
+        if (bytes.length != fileSize) {
+            throw new BizException(400, "分片组装后的文件大小与声明不一致，请重新上传");
+        }
+        // 先判断同名，未确认覆盖时保留上传会话，前端确认后可用同一 uploadId 再次 complete
+        String ext = fileName.contains(".") ? fileName.substring(fileName.lastIndexOf(".") + 1).toLowerCase() : "txt";
+        KbDocument existing = docMapper.selectOne(new LambdaQueryWrapper<KbDocument>()
+                .eq(KbDocument::getKbId, kbId)
+                .eq(KbDocument::getTenantId, tenantId)
+                .eq(KbDocument::getFileName, fileName)
+                .last("LIMIT 1"));
+        if (existing != null && !overwrite) {
+            throw new BizException(409, "知识库中已存在同名文档「" + fileName + "」，请选择覆盖更新或重命名");
+        }
+        // 清理临时文件与会话
+        cleanupUpload(uploadId, dir);
+
+        if (existing != null) {
+            return ApiResponse.ok(overwriteDocument(existing, kbId, tenantId, bytes, ext, kb));
+        }
+        KbDocument doc = new KbDocument();
+        doc.setKbId(kbId);
+        doc.setTenantId(tenantId);
+        doc.setFileName(fileName);
+        doc.setFileType(ext);
+        doc.setStatus("PENDING");
+        doc.setChunkCount(0);
+        doc.setTotalChunks(0);
+        doc.setVersion(1);
+        doc.setCreatedAt(java.time.LocalDateTime.now());
+        doc.setUpdatedAt(java.time.LocalDateTime.now());
+        doc.setFileContent(bytes);
+        docMapper.insert(doc);
+        int chunkSize = kb.getChunkSize() != null ? kb.getChunkSize() : 500;
+        int chunkOverlap = kb.getChunkOverlap() != null ? kb.getChunkOverlap() : 80;
+        ingestService.ingestAsync(doc.getId(), kbId, tenantId, bytes, fileName, chunkSize, chunkOverlap);
+        return ApiResponse.ok(doc);
+    }
+
+    @DeleteMapping("/{kbId}/uploads/{uploadId}")
+    public ApiResponse<Void> cancelUpload(@PathVariable Long kbId, @PathVariable String uploadId) {
+        requireUploadSession(uploadId, kbId);
+        cleanupUpload(uploadId, uploadDir(uploadId));
+        return ApiResponse.ok(null);
+    }
+
+    private KnowledgeBase resolveKb(Long kbId, Long tenantId) {
+        KnowledgeBase kb = kbMapper.selectOne(new LambdaQueryWrapper<KnowledgeBase>()
+                .eq(KnowledgeBase::getId, kbId)
+                .eq(KnowledgeBase::getTenantId, tenantId));
+        if (kb == null) {
+            throw new BizException(404, "知识库不存在或无权限");
+        }
+        return kb;
+    }
+
+    private Map<String, Object> requireUploadSession(String uploadId, Long kbId) {
+        List<Map<String, Object>> rows = jdbcTemplate.query(
+                "SELECT id, file_name, file_size, total_parts FROM kb_upload_session "
+                        + "WHERE id = ? AND kb_id = ? AND tenant_id = ? AND user_id = ?",
+                (rs, rowNum) -> {
+                    Map<String, Object> m = new java.util.LinkedHashMap<>();
+                    m.put("uploadId", rs.getString("id"));
+                    m.put("fileName", rs.getString("file_name"));
+                    m.put("fileSize", rs.getLong("file_size"));
+                    m.put("totalParts", rs.getInt("total_parts"));
+                    return m;
+                }, uploadId, kbId, TenantContext.getTenantId(), TenantContext.getUserId());
+        if (rows.isEmpty()) {
+            throw new BizException(404, "上传会话不存在或已过期，请重新上传");
+        }
+        return rows.get(0);
+    }
+
+    private Path uploadDir(String uploadId) {
+        return Path.of(System.getProperty("java.io.tmpdir"), "nexusrag-uploads", uploadId);
+    }
+
+    private String partName(int index) {
+        return "part-" + index;
+    }
+
+    private List<Integer> uploadedPartIndexes(String uploadId, int total) {
+        Path dir = uploadDir(uploadId);
+        List<Integer> indexes = new ArrayList<>();
+        for (int i = 0; i < total; i++) {
+            if (Files.exists(dir.resolve(partName(i)))) {
+                indexes.add(i);
+            }
+        }
+        return indexes;
+    }
+
+    private void cleanupUpload(String uploadId, Path dir) {
+        jdbcTemplate.update("DELETE FROM kb_upload_session WHERE id = ?", uploadId);
+        try {
+            if (Files.exists(dir)) {
+                try (var stream = Files.list(dir)) {
+                    stream.forEach(p -> {
+                        try {
+                            Files.deleteIfExists(p);
+                        } catch (IOException ignored) {
+                        }
+                    });
+                }
+                Files.deleteIfExists(dir);
+            }
+        } catch (IOException ignored) {
+        }
+    }
+
+    @Data
     public static class SearchDebugReq {
         @NotBlank(message = "查询内容不能为空")
         private String query;
@@ -365,10 +764,7 @@ public class KnowledgeBaseController {
         private String rerankMode;
     }
 
-    /** 相关性阈值：与 ChatController 使用同一份配置，保证调试页与聊天页判定一致 */
-    @org.springframework.beans.factory.annotation.Value("${rag.retrieval.min-score:0.2}")
-    private double minRelevanceScore;
-
+    /** 相关性阈值：与聊天页使用同一份运行时配置，保证调试页与聊天页判定一致 */
     @Data
     @AllArgsConstructor
     public static class ChunkPreview {
@@ -393,7 +789,7 @@ public class KnowledgeBaseController {
         int k = req.getTopK() != null ? Math.min(Math.max(req.getTopK(), 1), 20) : 5;
         double scoreThreshold = req.getMinScore() != null
                 ? Math.max(0.0, Math.min(1.0, req.getMinScore()))
-                : minRelevanceScore;
+                : runtimeConfig.getMinScore();
         double vectorWeight = req.getVectorWeight() != null
                 ? Math.max(0.0, Math.min(1.0, req.getVectorWeight()))
                 : 0.5;

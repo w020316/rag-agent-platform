@@ -9,16 +9,20 @@ import {
   ChevronRight,
   Copy,
   Download,
+  Globe,
+  HeartPulse,
   History,
   KeyRound,
   Menu,
   RefreshCw,
+  Save,
   Search,
   ShieldCheck,
+  SlidersHorizontal,
   Trash2,
   Users,
 } from "lucide-react";
-import { api, AuditLogItem, TrendPoint } from "../../../lib/api";
+import { api, AdminHealth, AuditLogItem, TenantRow, TrendPoint } from "../../../lib/api";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
 
@@ -54,6 +58,8 @@ const ACTION_LABELS: Record<string, string> = {
   TENANT_INVITE_REVOKE: "撤销邀请码",
   TENANT_MEMBER_ROLE: "成员角色变更",
   TENANT_MEMBER_REMOVE: "移除成员",
+  USER_BATCH: "批量用户治理",
+  SYSTEM_CONFIG: "系统配置",
 };
 
 /** 后端时间戳为无时区的 UTC 字符串，展示时转为本地时间 */
@@ -97,6 +103,26 @@ export default function AdminPage() {
   const [auditTotal, setAuditTotal] = useState(0);
   const [auditPage, setAuditPage] = useState(1);
   const [auditLoading, setAuditLoading] = useState(true);
+  const [auditQuery, setAuditQuery] = useState("");
+  const [appliedAuditQuery, setAppliedAuditQuery] = useState("");
+  const [auditAction, setAuditAction] = useState("");
+
+  // 租户视图 / 健康 / 配置 / 批量治理
+  const [tenants, setTenants] = useState<TenantRow[]>([]);
+  const [tenantTotal, setTenantTotal] = useState(0);
+  const [tenantPage, setTenantPage] = useState(1);
+  const [tenantQuery, setTenantQuery] = useState("");
+  const [appliedTenantQuery, setAppliedTenantQuery] = useState("");
+  const [health, setHealth] = useState<AdminHealth | null>(null);
+  const [config, setConfig] = useState<{
+    minScore: number;
+    rateLimitPerMinute: number;
+    chatModel?: string;
+    embeddingModel?: string;
+  } | null>(null);
+  const [configSaving, setConfigSaving] = useState(false);
+  const [selectedUserIds, setSelectedUserIds] = useState<number[]>([]);
+  const [batchAction, setBatchAction] = useState<"disable" | "enable" | "delete" | null>(null);
 
   const [error, setError] = useState<string | null>(null);
   const [resetTarget, setResetTarget] = useState<AdminUser | null>(null);
@@ -155,7 +181,12 @@ export default function AdminPage() {
   async function loadAudits() {
     setAuditLoading(true);
     try {
-      const res = await api.adminAuditLogs({ page: auditPage, size: 20 });
+      const res = await api.adminAuditLogs({
+        page: auditPage,
+        size: 20,
+        q: appliedAuditQuery || undefined,
+        action: auditAction || undefined,
+      });
       setAudits(Array.isArray(res?.items) ? res.items : []);
       setAuditTotal(res?.total ?? 0);
     } catch {
@@ -163,6 +194,31 @@ export default function AdminPage() {
       setAuditTotal(0);
     } finally {
       setAuditLoading(false);
+    }
+  }
+
+  async function loadTenants() {
+    try {
+      const res = await api.adminTenants({
+        q: appliedTenantQuery || undefined,
+        page: tenantPage,
+        size: 20,
+      });
+      setTenants(Array.isArray(res?.items) ? res.items : []);
+      setTenantTotal(res?.total ?? 0);
+    } catch {
+      setTenants([]);
+      setTenantTotal(0);
+    }
+  }
+
+  async function loadHealthAndConfig() {
+    try {
+      const [h, c] = await Promise.all([api.adminHealth(), api.adminConfig()]);
+      setHealth(h);
+      setConfig(c);
+    } catch {
+      // 忽略健康数据加载失败
     }
   }
 
@@ -188,7 +244,23 @@ export default function AdminPage() {
     if (role !== "admin") return;
     loadAudits();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [role, auditPage]);
+  }, [role, auditPage, appliedAuditQuery, auditAction]);
+
+  useEffect(() => {
+    if (role !== "admin") return;
+    loadTenants();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [role, tenantPage, appliedTenantQuery]);
+
+  useEffect(() => {
+    if (role !== "admin") return;
+    loadHealthAndConfig();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [role]);
+
+  useEffect(() => {
+    setSelectedUserIds((prev) => prev.filter((id) => users.some((u) => u.id === id)));
+  }, [users]);
 
   function handleSearch(e?: React.FormEvent) {
     e?.preventDefault();
@@ -201,6 +273,84 @@ export default function AdminPage() {
     loadUsers();
     loadTrend();
     loadAudits();
+    loadTenants();
+    loadHealthAndConfig();
+  }
+
+  async function handleBatchUsers() {
+    if (!batchAction || selectedUserIds.length === 0) return;
+    const action = batchAction;
+    setBatchAction(null);
+    try {
+      const res = await api.adminBatchUsers(action, selectedUserIds);
+      showToast(`批量操作完成：成功 ${res.affected} 个`, res.skipped.length > 0 ? "info" : "success");
+      if (res.skipped.length > 0) {
+        showToast(`已跳过：${res.skipped.slice(0, 3).join("；")}${res.skipped.length > 3 ? " 等" : ""}`, "info");
+      }
+      setSelectedUserIds([]);
+      loadUsers();
+      loadStats();
+      loadTrend();
+      loadAudits();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "批量操作失败");
+    }
+  }
+
+  async function handleSaveConfig() {
+    if (!config) return;
+    setConfigSaving(true);
+    try {
+      const updated = await api.adminUpdateConfig({
+        minScore: config.minScore,
+        rateLimitPerMinute: config.rateLimitPerMinute,
+      });
+      setConfig(updated);
+      showToast("运行时配置已保存并立即生效", "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "保存配置失败");
+    } finally {
+      setConfigSaving(false);
+    }
+  }
+
+  async function handleExportAudits() {
+    try {
+      const res = await api.adminAuditLogs({
+        page: 1,
+        size: 500,
+        q: appliedAuditQuery || undefined,
+        action: auditAction || undefined,
+      });
+      const list = res.items ?? [];
+      if (list.length === 0) {
+        showToast("暂无可导出的审计记录", "error");
+        return;
+      }
+      const header = "time,actor,action,targetType,targetId,detail";
+      const rows = list.map((a) =>
+        [
+          a.createdAt ?? "",
+          `"${(a.actorName ?? "").replace(/"/g, '""')}"`,
+          a.action,
+          a.targetType ?? "",
+          a.targetId ?? "",
+          `"${(a.detail ?? "").replace(/"/g, '""')}"`,
+        ].join(",")
+      );
+      const blob = new Blob(["\uFEFF" + [header, ...rows].join("\n")], {
+        type: "text/csv;charset=utf-8",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `nexusrag-audit-logs-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast(`已导出 ${list.length} 条审计记录`, "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "导出失败");
+    }
   }
 
   async function handleConfirmReset() {
@@ -459,6 +609,92 @@ export default function AdminPage() {
           </div>
         </section>
 
+        {/* 系统健康与运行时配置 */}
+        <section className={`p-5 rounded-2xl border space-y-4 ${cardBg}`}>
+          <h2 className="text-sm font-semibold flex items-center gap-2">
+            <HeartPulse className="w-4 h-4 text-[#2563EB]" />
+            系统健康与运行时配置
+          </h2>
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
+            <div className={`p-3 rounded-xl border ${darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"}`}>
+              <div className={subtleText}>数据库</div>
+              <div className={`mt-0.5 font-semibold ${health?.dbUp ? "text-[#059669]" : "text-[#DC2626]"}`}>
+                {health ? (health.dbUp ? "正常" : "异常") : "-"}
+              </div>
+            </div>
+            <div className={`p-3 rounded-xl border ${darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"}`}>
+              <div className={subtleText}>进程运行</div>
+              <div className="mt-0.5 font-semibold tabular-nums">
+                {health ? `${Math.floor(health.uptimeSeconds / 60)} 分钟` : "-"}
+              </div>
+            </div>
+            <div className={`p-3 rounded-xl border ${darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"}`}>
+              <div className={subtleText}>请求 / 失败</div>
+              <div className="mt-0.5 font-semibold tabular-nums">
+                {health ? `${health.totalRequests} / ${health.failedRequests}` : "-"}
+              </div>
+            </div>
+            <div className={`p-3 rounded-xl border ${darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"}`}>
+              <div className={subtleText}>失败率</div>
+              <div className="mt-0.5 font-semibold tabular-nums">
+                {health ? `${(health.failureRate * 100).toFixed(2)}%` : "-"}
+              </div>
+            </div>
+            <div className={`p-3 rounded-xl border ${darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"}`}>
+              <div className={subtleText}>24h 平均检索耗时</div>
+              <div className="mt-0.5 font-semibold tabular-nums">
+                {health ? `${health.avgLatencyMs24h} ms` : "-"}
+              </div>
+            </div>
+          </div>
+          {health && Object.keys(health.failedByPath ?? {}).length > 0 && (
+            <div className={`text-[11px] ${subtleText}`}>
+              失败路径 Top：{Object.entries(health.failedByPath).slice(0, 3).map(([p, c]) => `${p}×${c}`).join(" · ")}
+            </div>
+          )}
+          {config && (
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+              <label className="text-[11px] space-y-1 block">
+                <span className={subtleText}>相关性阈值（0-1）</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={config.minScore}
+                  onChange={(e) => setConfig({ ...config, minScore: Number(e.target.value) })}
+                  className="w-full px-2 py-1.5 text-xs rounded-lg bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB] tabular-nums"
+                />
+              </label>
+              <label className="text-[11px] space-y-1 block">
+                <span className={subtleText}>每分钟请求上限</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={600}
+                  value={config.rateLimitPerMinute}
+                  onChange={(e) => setConfig({ ...config, rateLimitPerMinute: Number(e.target.value) })}
+                  className="w-full px-2 py-1.5 text-xs rounded-lg bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB] tabular-nums"
+                />
+              </label>
+              <div className="text-[11px] space-y-1">
+                <div className={subtleText}>模型（环境变量，只读）</div>
+                <div className="truncate">{config.chatModel || "-"}</div>
+                <div className={`truncate ${subtleText}`}>{config.embeddingModel || "-"}</div>
+              </div>
+              <button
+                type="button"
+                onClick={handleSaveConfig}
+                disabled={configSaving}
+                className="px-3 py-2 rounded-xl bg-[#2563EB] hover:bg-blue-500 text-white text-xs font-medium disabled:opacity-50 inline-flex items-center justify-center gap-1.5"
+              >
+                <Save className="w-3.5 h-3.5" />
+                {configSaving ? "保存中..." : "保存配置"}
+              </button>
+            </div>
+          )}
+        </section>
+
         {/* 用量趋势 */}
         <section className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -537,6 +773,91 @@ export default function AdminPage() {
           )}
         </section>
 
+        {/* 租户维度视图 */}
+        <section className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold flex items-center gap-2">
+              <Globe className="w-4 h-4 text-[#2563EB]" />
+              租户视图（共 {tenantTotal} 个）
+            </h2>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setTenantPage(1);
+                setAppliedTenantQuery(tenantQuery.trim());
+              }}
+              className="flex items-center gap-1.5"
+            >
+              <input
+                value={tenantQuery}
+                onChange={(e) => setTenantQuery(e.target.value)}
+                placeholder="租户 ID 或用户名"
+                className="w-36 px-2.5 py-1.5 rounded-lg text-xs bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+              />
+              <button
+                type="submit"
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] hover:border-[#2563EB]"
+              >
+                搜索
+              </button>
+            </form>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className={`border-b border-inherit ${subtleText}`}>
+                  <th className="py-2 pr-3 font-medium">租户 ID</th>
+                  <th className="py-2 pr-3 font-medium">所有者</th>
+                  <th className="py-2 pr-3 font-medium">成员</th>
+                  <th className="py-2 pr-3 font-medium">知识库</th>
+                  <th className="py-2 pr-3 font-medium">文档</th>
+                  <th className="py-2 pr-3 font-medium">会话</th>
+                  <th className="py-2 font-medium">最近活跃</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-inherit">
+                {tenants.map((t) => (
+                  <tr key={t.tenantId} className="hover:bg-slate-500/5 transition-colors">
+                    <td className="py-2 pr-3 tabular-nums">{t.tenantId}</td>
+                    <td className="py-2 pr-3">{t.ownerName || "-"}</td>
+                    <td className="py-2 pr-3 tabular-nums">{t.members}</td>
+                    <td className="py-2 pr-3 tabular-nums">{t.kbCount}</td>
+                    <td className="py-2 pr-3 tabular-nums">{t.docCount}</td>
+                    <td className="py-2 pr-3 tabular-nums">{t.conversationCount}</td>
+                    <td className={`py-2 whitespace-nowrap tabular-nums ${subtleText}`}>
+                      {formatTime(t.lastActiveAt)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {tenants.length === 0 && (
+            <p className={`text-xs py-3 text-center ${subtleText}`}>暂无租户数据</p>
+          )}
+          <div className="flex items-center justify-end gap-1.5 text-[11px]">
+            <span className={subtleText}>
+              第 {tenantPage} / {Math.max(1, Math.ceil(tenantTotal / 20))} 页
+            </span>
+            <button
+              type="button"
+              onClick={() => setTenantPage((p) => Math.max(1, p - 1))}
+              disabled={tenantPage <= 1}
+              className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 disabled:opacity-40"
+            >
+              上一页
+            </button>
+            <button
+              type="button"
+              onClick={() => setTenantPage((p) => Math.min(Math.max(1, Math.ceil(tenantTotal / 20)), p + 1))}
+              disabled={tenantPage >= Math.ceil(tenantTotal / 20)}
+              className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 disabled:opacity-40"
+            >
+              下一页
+            </button>
+          </div>
+        </section>
+
         {/* 用户管理 */}
         <section className={`p-5 rounded-2xl border space-y-4 ${cardBg}`}>
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -578,6 +899,40 @@ export default function AdminPage() {
             </div>
           </div>
 
+          {selectedUserIds.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 p-2 rounded-xl border border-[#2563EB]/40 bg-[#2563EB]/5 text-[11px]">
+              <span className="text-[#2563EB] font-medium">已选 {selectedUserIds.length} 人</span>
+              <button
+                type="button"
+                onClick={() => setBatchAction("disable")}
+                className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#D97706]"
+              >
+                批量禁用
+              </button>
+              <button
+                type="button"
+                onClick={() => setBatchAction("enable")}
+                className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#059669]"
+              >
+                批量启用
+              </button>
+              <button
+                type="button"
+                onClick={() => setBatchAction("delete")}
+                className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#DC2626] hover:text-[#DC2626]"
+              >
+                批量删除
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedUserIds([])}
+                className={`px-2 py-1 rounded-lg ${subtleText} hover:text-[#2563EB]`}
+              >
+                取消选择
+              </button>
+            </div>
+          )}
+
           {usersLoading ? (
             <p className={`text-xs py-4 text-center ${subtleText}`}>加载中...</p>
           ) : users.length === 0 ? (
@@ -590,6 +945,17 @@ export default function AdminPage() {
                 <table className="w-full text-left text-xs">
                   <thead>
                     <tr className={`border-b border-inherit ${subtleText}`}>
+                      <th className="py-2.5 pr-2 font-medium">
+                        <input
+                          type="checkbox"
+                          className="w-3.5 h-3.5 accent-[#2563EB]"
+                          checked={users.length > 0 && users.every((u) => selectedUserIds.includes(u.id))}
+                          onChange={(e) =>
+                            setSelectedUserIds(e.target.checked ? users.map((u) => u.id) : [])
+                          }
+                          aria-label="全选当前页用户"
+                        />
+                      </th>
                       <th className="py-2.5 pr-3 font-medium">ID</th>
                       <th className="py-2.5 pr-3 font-medium">用户名</th>
                       <th className="py-2.5 pr-3 font-medium">邮箱</th>
@@ -602,6 +968,19 @@ export default function AdminPage() {
                   <tbody className="divide-y divide-inherit">
                     {users.map((u) => (
                       <tr key={u.id} className="hover:bg-slate-500/5 transition-colors">
+                        <td className="py-2.5 pr-2">
+                          <input
+                            type="checkbox"
+                            className="w-3.5 h-3.5 accent-[#2563EB]"
+                            checked={selectedUserIds.includes(u.id)}
+                            onChange={() =>
+                              setSelectedUserIds((prev) =>
+                                prev.includes(u.id) ? prev.filter((x) => x !== u.id) : [...prev, u.id]
+                              )
+                            }
+                            aria-label={`选择用户 ${u.username}`}
+                          />
+                        </td>
                         <td className="py-2.5 pr-3 tabular-nums">{u.id}</td>
                         <td className="py-2.5 pr-3 font-medium">
                           {u.username}
@@ -719,15 +1098,62 @@ export default function AdminPage() {
               <History className="w-4 h-4 text-[#2563EB]" />
               操作审计日志（共 {auditTotal} 条）
             </h2>
-            <button
-              type="button"
-              onClick={loadAudits}
-              disabled={auditLoading}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-500/10 text-[11px] inline-flex items-center gap-1.5 disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${auditLoading ? "animate-spin" : ""}`} />
-              刷新
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setAuditPage(1);
+                  setAppliedAuditQuery(auditQuery.trim());
+                }}
+                className="flex items-center gap-1.5"
+              >
+                <input
+                  value={auditQuery}
+                  onChange={(e) => setAuditQuery(e.target.value)}
+                  placeholder="搜索操作人 / 详情"
+                  className="w-36 px-2.5 py-1.5 rounded-lg text-xs bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+                />
+                <button
+                  type="submit"
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] hover:border-[#2563EB]"
+                >
+                  搜索
+                </button>
+              </form>
+              <select
+                value={auditAction}
+                onChange={(e) => {
+                  setAuditPage(1);
+                  setAuditAction(e.target.value);
+                }}
+                className="px-2 py-1.5 rounded-lg text-xs bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+                aria-label="按动作筛选审计日志"
+              >
+                <option value="">全部动作</option>
+                {Object.entries(ACTION_LABELS).map(([key, label]) => (
+                  <option key={key} value={key}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={handleExportAudits}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-500/10 text-[11px] inline-flex items-center gap-1.5"
+              >
+                <Download className="w-3.5 h-3.5" />
+                导出
+              </button>
+              <button
+                type="button"
+                onClick={loadAudits}
+                disabled={auditLoading}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-500/10 text-[11px] inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${auditLoading ? "animate-spin" : ""}`} />
+                刷新
+              </button>
+            </div>
           </div>
           <p className={`text-[10px] ${subtleText}`}>
             记录重置密码、启停账号、角色变更、删除知识库/文档、团队邀请等关键操作。
@@ -798,6 +1224,29 @@ export default function AdminPage() {
           )}
         </section>
       </div>
+
+      {/* 二次确认：批量用户治理 */}
+      <ConfirmDialog
+        open={batchAction != null}
+        title={
+          batchAction === "delete"
+            ? "批量删除用户"
+            : batchAction === "disable"
+            ? "批量禁用用户"
+            : "批量启用用户"
+        }
+        description={`将对选中的 ${selectedUserIds.length} 个用户执行「${
+          batchAction === "delete" ? "删除" : batchAction === "disable" ? "禁用" : "启用"
+        }」操作。${
+          batchAction === "delete"
+            ? "删除后个人数据不可恢复；管理员、租户所有者与当前账号会被自动跳过。"
+            : "操作立即生效并写入审计日志。"
+        }`}
+        confirmLabel={batchAction === "delete" ? "确认删除" : "确认执行"}
+        danger={batchAction !== "enable"}
+        onConfirm={handleBatchUsers}
+        onCancel={() => setBatchAction(null)}
+      />
 
       {/* 二次确认：重置密码 */}
       <ConfirmDialog

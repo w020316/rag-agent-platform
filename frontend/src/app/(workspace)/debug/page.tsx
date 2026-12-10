@@ -1,8 +1,8 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Activity, Download, Menu, RefreshCw, Save, Search, Trash2 } from "lucide-react";
-import { api, EvalAnnotation, RagEval, RagTrace, SearchDebugChunk, SearchDebugResponse } from "../../../lib/api";
+import { Activity, Download, Menu, Play, RefreshCw, Save, Search, Trash2 } from "lucide-react";
+import { api, EvalAnnotation, EvalBatch, RagEval, RagTrace, SearchDebugChunk, SearchDebugResponse } from "../../../lib/api";
 import { formatDateTime } from "../../../lib/time";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
 
@@ -77,6 +77,21 @@ export default function DebugPage() {
   const [evals, setEvals] = useState<RagEval[]>([]);
   const [evalsLoading, setEvalsLoading] = useState(false);
 
+  // 批量回归评测
+  const [batches, setBatches] = useState<EvalBatch[]>([]);
+  const [batchName, setBatchName] = useState("");
+  const [batchInput, setBatchInput] = useState("");
+  const [batchRunning, setBatchRunning] = useState(false);
+  const [batchError, setBatchError] = useState<string | null>(null);
+  const [leftBatch, setLeftBatch] = useState<number | null>(null);
+  const [rightBatch, setRightBatch] = useState<number | null>(null);
+  const [compareResult, setCompareResult] = useState<{
+    left: EvalBatch;
+    right: EvalBatch;
+    precisionDelta: number;
+    mrrDelta: number;
+  } | null>(null);
+
   async function loadEvals() {
     setEvalsLoading(true);
     try {
@@ -91,7 +106,87 @@ export default function DebugPage() {
 
   useEffect(() => {
     loadEvals();
+    loadBatches();
   }, []);
+
+  async function loadBatches() {
+    try {
+      const list = await api.listEvalBatches();
+      setBatches(Array.isArray(list) ? list : []);
+    } catch {
+      setBatches([]);
+    }
+  }
+
+  async function handleRunBatch() {
+    if (!selectedKbId) {
+      setBatchError("请先选择知识库");
+      return;
+    }
+    const items = batchInput
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const [query, expected] = line.split("|");
+        const ids = (expected || "")
+          .split(/[,，\s]+/)
+          .map((v) => Number(v.trim()))
+          .filter((v) => Number.isFinite(v) && v > 0);
+        return { query: (query || "").trim(), expectedChunkIds: ids };
+      })
+      .filter((item) => item.query.length > 0);
+    if (items.length === 0) {
+      setBatchError("请每行输入一条问题，格式：问题|期望分块ID（逗号分隔，可留空）");
+      return;
+    }
+    if (items.length > 50) {
+      setBatchError("单批次最多 50 条问题");
+      return;
+    }
+    setBatchError(null);
+    setBatchRunning(true);
+    try {
+      await api.runEvalBatch({
+        name: batchName.trim() || `回归批次 ${new Date().toLocaleString("zh-CN")}`,
+        kbId: selectedKbId,
+        topK,
+        items,
+      });
+      setBatchName("");
+      await loadBatches();
+      showToast(`批量回归完成：${items.length} 条问题`, "success");
+    } catch (err) {
+      setBatchError(err instanceof Error ? err.message : "批量回归失败");
+    } finally {
+      setBatchRunning(false);
+    }
+  }
+
+  async function handleCompare() {
+    if (!leftBatch || !rightBatch) {
+      showToast("请选择两个批次进行对比", "error");
+      return;
+    }
+    try {
+      const res = await api.compareEvalBatches(leftBatch, rightBatch);
+      setCompareResult(res);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "批次对比失败");
+    }
+  }
+
+  async function handleDeleteBatch(id: number) {
+    try {
+      await api.deleteEvalBatch(id);
+      setBatches((prev) => prev.filter((b) => b.id !== id));
+      if (leftBatch === id) setLeftBatch(null);
+      if (rightBatch === id) setRightBatch(null);
+      showToast("评测批次已删除", "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "删除批次失败");
+    }
+  }
 
   async function loadTraces() {
     setTracesLoading(true);
@@ -629,6 +724,147 @@ export default function DebugPage() {
                   </button>
                 </div>
               ))}
+            </div>
+          )}
+        </section>
+        {/* 批量回归评测 */}
+        <section className={`p-5 rounded-2xl border space-y-4 ${cardBg}`}>
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold flex items-center gap-2">
+              <Play className="w-4 h-4 text-[#2563EB]" />
+              <span>批量回归评测</span>
+            </h2>
+            <button
+              type="button"
+              onClick={loadBatches}
+              className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs inline-flex items-center gap-1.5"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              刷新
+            </button>
+          </div>
+          <p className={`text-[11px] ${subtleText}`}>
+            每行一条问题，格式：<code className="font-mono">问题|期望分块ID</code>（分块 ID 用逗号分隔，可留空）。
+            系统会逐题执行检索并计算 Precision@K / MRR，用于版本间回归对比。
+          </p>
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+            <div className="lg:col-span-2 space-y-2">
+              <textarea
+                value={batchInput}
+                onChange={(e) => setBatchInput(e.target.value)}
+                rows={6}
+                placeholder={"差旅报销标准是多少？|101,102\n入职满一年有几天年假？|205\n总结知识库核心内容|"}
+                className="w-full px-3 py-2 text-xs rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB] font-mono leading-relaxed"
+              />
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  value={batchName}
+                  onChange={(e) => setBatchName(e.target.value)}
+                  placeholder="批次名称（可选）"
+                  className="flex-1 min-w-[160px] px-3 py-1.5 text-xs rounded-lg bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+                />
+                <button
+                  type="button"
+                  onClick={handleRunBatch}
+                  disabled={batchRunning || !selectedKbId}
+                  className="px-3.5 py-1.5 rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white text-xs font-medium disabled:opacity-50 inline-flex items-center gap-1.5"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  {batchRunning ? "运行中..." : "运行回归"}
+                </button>
+              </div>
+              {batchError && <p className="text-[11px] text-[#DC2626]">{batchError}</p>}
+            </div>
+            <div className={`p-3 rounded-xl border space-y-2 ${darkMode ? "bg-[#0F172A]/40 border-slate-800" : "bg-[#F8FAFC] border-slate-200"}`}>
+              <div className="text-[11px] font-medium">批次对比</div>
+              <select
+                value={leftBatch ?? ""}
+                onChange={(e) => setLeftBatch(e.target.value ? Number(e.target.value) : null)}
+                className="w-full px-2 py-1.5 text-[11px] rounded-lg bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+              >
+                <option value="">基线批次</option>
+                {batches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    #{b.id} {b.name}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={rightBatch ?? ""}
+                onChange={(e) => setRightBatch(e.target.value ? Number(e.target.value) : null)}
+                className="w-full px-2 py-1.5 text-[11px] rounded-lg bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+              >
+                <option value="">对比批次</option>
+                {batches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    #{b.id} {b.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={handleCompare}
+                className="w-full px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] hover:border-[#2563EB]"
+              >
+                生成对比
+              </button>
+              {compareResult && (
+                <div className="text-[11px] space-y-1 tabular-nums">
+                  <div>Precision 差值：{(compareResult.precisionDelta * 100).toFixed(1)}%</div>
+                  <div>MRR 差值：{compareResult.mrrDelta.toFixed(3)}</div>
+                  <div className={compareResult.precisionDelta >= 0 ? "text-[#059669]" : "text-[#DC2626]"}>
+                    {compareResult.precisionDelta >= 0 ? "效果提升" : "效果下降"}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {batches.length === 0 ? (
+            <p className={`text-xs py-3 text-center ${subtleText}`}>暂无回归批次，运行一次后在此查看趋势。</p>
+          ) : (
+            <div className="space-y-2">
+              <div className="flex items-end gap-1 h-20">
+                {batches
+                  .slice()
+                  .reverse()
+                  .map((b) => (
+                    <div
+                      key={b.id}
+                      className="flex-1 min-w-[6px] rounded-t bg-[#2563EB]/70"
+                      style={{ height: `${Math.max(4, (b.avgPrecision ?? 0) * 100)}%` }}
+                      title={`#${b.id} ${b.name}：Precision ${((b.avgPrecision ?? 0) * 100).toFixed(1)}% · MRR ${(b.avgMrr ?? 0).toFixed(2)}`}
+                    />
+                  ))}
+              </div>
+              <div className="space-y-1.5">
+                {batches.map((b) => (
+                  <div
+                    key={b.id}
+                    className={`p-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+                      darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="font-medium truncate">
+                        #{b.id} {b.name}
+                      </div>
+                      <div className={`text-[10px] mt-0.5 tabular-nums ${subtleText}`}>
+                        {b.itemCount} 题 · Precision {((b.avgPrecision ?? 0) * 100).toFixed(1)}% · MRR{" "}
+                        {(b.avgMrr ?? 0).toFixed(2)} · {formatDateTime(b.createdAt)}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteBatch(b.id)}
+                      className="p-1.5 rounded-lg hover:bg-[#DC2626]/15 text-slate-400 hover:text-[#DC2626] shrink-0"
+                      aria-label={`删除批次 ${b.name}`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
         </section>

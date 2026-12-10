@@ -223,3 +223,108 @@ CREATE TABLE IF NOT EXISTS api_key (
 );
 CREATE INDEX IF NOT EXISTS idx_api_key_hash ON api_key (key_hash);
 
+/* ========================= v1.9.0 扩展 ========================= */
+
+-- 用户资料：昵称与头像（头像使用内置预设标识，避免二进制存储）
+ALTER TABLE sys_user ADD COLUMN IF NOT EXISTS nickname VARCHAR(64);
+ALTER TABLE sys_user ADD COLUMN IF NOT EXISTS avatar VARCHAR(32);
+
+-- 登录设备/会话管理：JWT jti 对应一条会话记录，可单独吊销
+CREATE TABLE IF NOT EXISTS sys_session (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT NOT NULL,
+    jti VARCHAR(64) NOT NULL UNIQUE,
+    user_agent VARCHAR(255),
+    ip VARCHAR(64),
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_seen_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    revoked BOOLEAN NOT NULL DEFAULT FALSE
+);
+CREATE INDEX IF NOT EXISTS idx_sys_session_user ON sys_session (user_id, created_at DESC);
+
+-- 自助找回密码令牌（邮件服务未配置时仅管理员重置通道可用）
+CREATE TABLE IF NOT EXISTS password_reset_token (
+    id BIGSERIAL PRIMARY KEY,
+    user_id BIGINT NOT NULL,
+    token VARCHAR(64) NOT NULL UNIQUE,
+    expires_at TIMESTAMP NOT NULL,
+    used BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_password_reset_token ON password_reset_token (token);
+
+-- 运行时配置（管理员可在控制台调整阈值/限流，无需改环境变量重启）
+CREATE TABLE IF NOT EXISTS sys_config (
+    config_key VARCHAR(64) PRIMARY KEY,
+    config_value TEXT,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+INSERT INTO sys_config (config_key, config_value)
+VALUES ('rag.retrieval.min-score', '0.2'), ('rate.limit.per-minute', '30')
+ON CONFLICT (config_key) DO NOTHING;
+
+-- 文档版本（覆盖更新时递增）与更新时间
+ALTER TABLE kb_document ADD COLUMN IF NOT EXISTS version INT NOT NULL DEFAULT 1;
+ALTER TABLE kb_document ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP;
+
+-- 大文件分片上传会话（分片文件落盘，complete 时组装）
+CREATE TABLE IF NOT EXISTS kb_upload_session (
+    id VARCHAR(64) PRIMARY KEY,
+    tenant_id BIGINT NOT NULL,
+    kb_id BIGINT NOT NULL,
+    user_id BIGINT NOT NULL,
+    file_name VARCHAR(255) NOT NULL,
+    file_size BIGINT NOT NULL,
+    total_parts INT NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 会话文件夹与标签
+CREATE TABLE IF NOT EXISTS conversation_folder (
+    id BIGSERIAL PRIMARY KEY,
+    tenant_id BIGINT NOT NULL,
+    user_id BIGINT NOT NULL,
+    name VARCHAR(64) NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_conversation_folder_user ON conversation_folder (tenant_id, user_id);
+ALTER TABLE conversation ADD COLUMN IF NOT EXISTS folder_id BIGINT;
+ALTER TABLE conversation ADD COLUMN IF NOT EXISTS tag VARCHAR(32);
+
+-- 分享增强：有效期 / 访问密码 / 访问统计
+ALTER TABLE conversation ADD COLUMN IF NOT EXISTS share_expires_at TIMESTAMP;
+ALTER TABLE conversation ADD COLUMN IF NOT EXISTS share_password_hash VARCHAR(255);
+ALTER TABLE conversation ADD COLUMN IF NOT EXISTS share_view_count INT NOT NULL DEFAULT 0;
+ALTER TABLE conversation ADD COLUMN IF NOT EXISTS share_last_viewed_at TIMESTAMP;
+
+-- 邀请备注与部门
+ALTER TABLE tenant_invite ADD COLUMN IF NOT EXISTS note VARCHAR(255);
+ALTER TABLE tenant_invite ADD COLUMN IF NOT EXISTS department VARCHAR(64);
+
+-- 批量回归评测：批次与逐题结果
+CREATE TABLE IF NOT EXISTS rag_eval_batch (
+    id BIGSERIAL PRIMARY KEY,
+    tenant_id BIGINT NOT NULL,
+    user_id BIGINT NOT NULL,
+    kb_id BIGINT,
+    name VARCHAR(128) NOT NULL,
+    top_k INT NOT NULL DEFAULT 5,
+    item_count INT NOT NULL DEFAULT 0,
+    avg_precision DOUBLE PRECISION,
+    avg_mrr DOUBLE PRECISION,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_rag_eval_batch_tenant ON rag_eval_batch (tenant_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS rag_eval_batch_item (
+    id BIGSERIAL PRIMARY KEY,
+    batch_id BIGINT NOT NULL REFERENCES rag_eval_batch(id) ON DELETE CASCADE,
+    query TEXT NOT NULL,
+    expected_chunk_ids JSONB,
+    hit_chunk_ids JSONB,
+    precision_k DOUBLE PRECISION,
+    mrr DOUBLE PRECISION,
+    latency_ms BIGINT
+);
+
+

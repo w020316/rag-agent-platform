@@ -4,14 +4,31 @@ import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Sidebar } from "../../components/Sidebar";
 import {
+  loadStoredLanguage,
   loadStoredTheme,
   resolveDark,
   useWorkspaceStore,
 } from "../../stores/useWorkspaceStore";
 import { api } from "../../lib/api";
 
-const CHANGELOG_VERSION = "v1.8.0";
+const CHANGELOG_VERSION = "v1.9.0";
 const CHANGELOG_ITEMS = [
+  {
+    version: "v1.9.0",
+    date: "2026-12-10",
+    notes: [
+      "知识库：支持原文档预览/下载、同名文档覆盖更新（版本号递增）、批量移动/重建/导出 CSV",
+      "大文件上传升级：超过 10MB 自动分片续传，单文件最大 100MB，中断后可继续",
+      "问答：总结类问题支持全库/文档概览；新增「仅展示达标引用」与服务端阈值展示",
+      "会话：支持文件夹、标签、消息内容级搜索；新增 Ctrl/⌘+K、Ctrl/⌘+J 等快捷键",
+      "分享：支持有效期、访问密码、访问次数统计与统一管理；分享页展示工具调用",
+      "团队：成员用量与最后活跃、搜索分页、邀请备注/部门与邮件邀请",
+      "评测：新增批量回归评测、批次间效果对比与趋势图",
+      "管理台：租户视图、批量用户治理、审计日志筛选/导出、系统健康与运行时阈值配置",
+      "个人中心：昵称/头像、登录设备管理、个人操作日志与自助找回密码",
+      "导航与登录界面支持中英文切换；错误提示附带请求 ID 便于排障",
+    ],
+  },
   {
     version: "v1.8.0",
     date: "2026-12-10",
@@ -105,9 +122,11 @@ export default function WorkspaceLayout({
     username,
     themeMode,
     darkMode,
+    language,
     setThemeMode,
     setUsername,
     setRole,
+    setLanguage,
     showToast,
     loadKnowledgeBases,
     loadConversations,
@@ -146,10 +165,18 @@ export default function WorkspaceLayout({
     }
   }, [setThemeMode]);
 
+  useEffect(() => {
+    setLanguage(loadStoredLanguage());
+  }, [setLanguage]);
+
   // 同步到 <html> 的 class，供全局 CSS 变量使用
   useEffect(() => {
     document.documentElement.classList.toggle("dark", darkMode);
   }, [darkMode]);
+
+  useEffect(() => {
+    document.documentElement.lang = language === "en" ? "en" : "zh-CN";
+  }, [language]);
 
   useEffect(() => {
     const savedUser = localStorage.getItem("nexusrag_user");

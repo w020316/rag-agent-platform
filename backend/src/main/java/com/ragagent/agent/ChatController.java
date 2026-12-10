@@ -37,10 +37,9 @@ public class ChatController {
 
     /**
      * 相关性阈值：重排分数低于该值的分块不进入上下文与引用，避免「幻觉溯源」。
-     * 词法兜底重排已归一化（0.5*向量余弦 + 0.5*词法重叠，均 0~1），命中样本通常 ≥0.4，噪声样本 ≈0.15-0.25。
+     * 默认值可由管理台运行时配置覆盖（sys_config）。
      */
-    @org.springframework.beans.factory.annotation.Value("${rag.retrieval.min-score:0.2}")
-    private double minRelevanceScore;
+    private final com.ragagent.config.RuntimeConfigService runtimeConfig;
 
     private final StreamingChatLanguageModel streamingChatModel;
     private final HybridSearchService hybridSearchService;
@@ -54,8 +53,7 @@ public class ChatController {
     }
 
     @Data
-    public static class ChatReq {
-        private Long kbId;
+    public static class ChatReq {        private Long kbId;
         private Long conversationId;
         /** 兼容别名：前端或探测方传 convId 时等价于 conversationId */
         private Long convId;
@@ -115,27 +113,38 @@ public class ChatController {
         List<HybridSearchService.RetrievedChunk> rawChunks;
         List<RerankService.RerankResult> reranked;
         List<HybridSearchService.RetrievedChunk> chunks;
+        double minScore = runtimeConfig.getMinScore();
+        boolean overviewMode = false;
         try {
-            rawChunks = req.getKbId() != null
-                    ? hybridSearchService.search(req.getKbId(), tenantId, req.getQuestion(), topK * 2)
-                    : List.of();
-            List<RerankService.RerankResult> ranked = rawChunks.isEmpty()
-                    ? List.of()
-                    : rerankService.rerank(req.getQuestion(), rawChunks, topK);
-            // 相关性阈值过滤：未命中的问题不再塞入无关引用
-            reranked = ranked.stream()
-                    .filter(r -> r.getRerankScore() >= minRelevanceScore)
-                    .toList();
-            chunks = reranked.stream()
-                    .map(r -> {
-                        HybridSearchService.RetrievedChunk c = new HybridSearchService.RetrievedChunk(
-                                r.getChunkId(), r.getDocId(), r.getContent(),
-                                r.getRerankScore(), r.getVectorScore(), r.getFulltextScore());
-                        c.setChunkIndex(r.getChunkIndex());
-                        c.setFileName(r.getFileName());
-                        return c;
-                    })
-                    .toList();
+            if (req.getKbId() != null && isOverviewIntent(req.getQuestion())) {
+                // 总结型问题：按文档均匀抽样代表性分块，避免 Top-K 相似度检索必然未命中
+                overviewMode = true;
+                String mentionedFile = hybridSearchService.findMentionedFile(req.getKbId(), tenantId, req.getQuestion());
+                rawChunks = hybridSearchService.overview(req.getKbId(), tenantId, mentionedFile, 24);
+                reranked = List.of();
+                chunks = rawChunks;
+            } else {
+                rawChunks = req.getKbId() != null
+                        ? hybridSearchService.search(req.getKbId(), tenantId, req.getQuestion(), topK * 2)
+                        : List.of();
+                List<RerankService.RerankResult> ranked = rawChunks.isEmpty()
+                        ? List.of()
+                        : rerankService.rerank(req.getQuestion(), rawChunks, topK);
+                // 相关性阈值过滤：未命中的问题不再塞入无关引用
+                reranked = ranked.stream()
+                        .filter(r -> r.getRerankScore() >= minScore)
+                        .toList();
+                chunks = reranked.stream()
+                        .map(r -> {
+                            HybridSearchService.RetrievedChunk c = new HybridSearchService.RetrievedChunk(
+                                    r.getChunkId(), r.getDocId(), r.getContent(),
+                                    r.getRerankScore(), r.getVectorScore(), r.getFulltextScore());
+                            c.setChunkIndex(r.getChunkIndex());
+                            c.setFileName(r.getFileName());
+                            return c;
+                        })
+                        .toList();
+            }
         } catch (Exception e) {
             log.warn("Retrieval failed before streaming: {}", e.getMessage());
             try {
@@ -160,7 +169,7 @@ public class ChatController {
             retrievalRule = "### 检索状态：未选择知识库。\n"
                     + "回答要求：本次没有检索任何知识库，禁止使用「根据参考资料」「参考资料中没有」等措辞；"
                     + "应明确告知用户当前未选择知识库，并引导其先在界面选择知识库再提问。";
-        } else if (chunks.isEmpty()) {
+        } else if (chunks.isEmpty() && !overviewMode) {
             context = "（已选择知识库并完成检索，但未找到与问题相关的内容。）";
             retrievalRule = "### 检索状态：已检索知识库但未命中相关内容。\n"
                     + "回答要求：明确说明「未在当前知识库中检索到相关内容」，禁止使用「根据参考资料」等措辞，也不要编造答案。";
@@ -174,7 +183,12 @@ public class ChatController {
                         .append(i < chunks.size() - 1 ? "\n\n" : "");
             }
             context = sb.toString();
-            retrievalRule = "### 检索状态：命中 " + chunks.size() + " 条参考资料。\n"
+            retrievalRule = overviewMode
+                    ? "### 检索状态：全库/文档概览模式。\n"
+                    + "已从知识库中抽取 " + chunks.size() + " 条代表性分块（覆盖不同文档与段落），用于回答总结型问题。\n"
+                    + "回答要求：可据此做结构化总结（主题、要点、结论），并按要求标注引用编号；"
+                    + "不要声称「未检索到相关内容」。"
+                    : "### 检索状态：命中 " + chunks.size() + " 条参考资料。\n"
                     + "回答要求：可注明依据这 " + chunks.size() + " 条参考资料作答，并按要求标注引用编号。";
         }
 
@@ -204,6 +218,11 @@ public class ChatController {
 
         try {
             emitter.send(SseEmitter.event().name("citations").data(chunks));
+            Map<String, Object> meta = new java.util.LinkedHashMap<>();
+            meta.put("minScore", minScore);
+            meta.put("mode", overviewMode ? "overview" : "retrieval");
+            meta.put("citedCount", chunks.size());
+            emitter.send(SseEmitter.event().name("meta").data(meta));
         } catch (IOException e) {
             emitter.completeWithError(e);
             return emitter;
@@ -312,6 +331,13 @@ public class ChatController {
                 .start();
 
         return emitter;
+    }
+
+    /** 总结/概览型问题识别：这类问题用 Top-K 相似度检索通常必然未命中 */
+    private static boolean isOverviewIntent(String question) {
+        if (question == null || question.isBlank()) return false;
+        String q = question.toLowerCase();
+        return q.matches(".*(总结|概括|概述|摘要|核心内容|主要内容|讲了什么|说了什么|全库|全部文档|知识库.*(介绍|概览|内容)|overview|summary).*");
     }
 
     static class TenantScopedTools {

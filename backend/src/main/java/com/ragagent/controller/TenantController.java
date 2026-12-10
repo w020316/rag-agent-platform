@@ -46,28 +46,59 @@ public class TenantController {
         return principal;
     }
 
-    /** 当前租户成员列表 */
+    /** 当前租户成员列表：支持搜索与分页，并附带成员个人用量（会话数/消息数） */
     @GetMapping("/members")
-    public ApiResponse<List<Map<String, Object>>> members() {
+    public ApiResponse<Map<String, Object>> members(@RequestParam(required = false) String q,
+                                                    @RequestParam(required = false) Integer page,
+                                                    @RequestParam(required = false) Integer size) {
         Long tenantId = TenantContext.getTenantId();
+        int currentPage = page == null || page < 1 ? 1 : page;
+        int pageSize = size == null ? 20 : Math.min(Math.max(size, 1), 100);
+        String keyword = q != null ? q.trim() : "";
+        String where = " WHERE u.tenant_id = ?";
+        java.util.List<Object> countArgs = new java.util.ArrayList<>();
+        countArgs.add(tenantId);
+        if (!keyword.isEmpty()) {
+            where += " AND (u.username ILIKE ? OR u.email ILIKE ?)";
+            countArgs.add("%" + keyword + "%");
+            countArgs.add("%" + keyword + "%");
+        }
+        Long total = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM sys_user u" + where, Long.class, countArgs.toArray());
+        java.util.List<Object> args = new java.util.ArrayList<>(countArgs);
+        args.add(pageSize);
+        args.add((currentPage - 1) * pageSize);
         List<Map<String, Object>> members = jdbcTemplate.query(
-                "SELECT id, username, email, role, tenant_role, disabled, created_at, last_login_at "
-                        + "FROM sys_user WHERE tenant_id = ? ORDER BY id ASC",
+                "SELECT u.id, u.username, u.nickname, u.avatar, u.email, u.role, u.tenant_role, u.disabled, "
+                        + "u.created_at, u.last_login_at, "
+                        + "(SELECT COUNT(*) FROM conversation c WHERE c.user_id = u.id) AS conv_count, "
+                        + "(SELECT COUNT(*) FROM message m JOIN conversation c ON c.id = m.conversation_id "
+                        + " WHERE c.user_id = u.id) AS msg_count "
+                        + "FROM sys_user u" + where + " ORDER BY u.id ASC LIMIT ? OFFSET ?",
                 (rs, rowNum) -> {
                     Map<String, Object> m = new LinkedHashMap<>();
                     m.put("id", rs.getLong("id"));
                     m.put("username", rs.getString("username"));
+                    m.put("nickname", rs.getString("nickname"));
+                    m.put("avatar", rs.getString("avatar") != null ? rs.getString("avatar") : "robot");
                     m.put("email", rs.getString("email"));
                     m.put("role", rs.getString("role"));
                     m.put("tenantRole", rs.getString("tenant_role"));
                     m.put("disabled", rs.getBoolean("disabled"));
+                    m.put("conversationCount", rs.getLong("conv_count"));
+                    m.put("messageCount", rs.getLong("msg_count"));
                     m.put("createdAt", rs.getTimestamp("created_at") != null
                             ? rs.getTimestamp("created_at").toLocalDateTime().toString() : null);
                     m.put("lastLoginAt", rs.getTimestamp("last_login_at") != null
                             ? rs.getTimestamp("last_login_at").toLocalDateTime().toString() : null);
                     return m;
-                }, tenantId);
-        return ApiResponse.ok(members);
+                }, args.toArray());
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("items", members);
+        data.put("total", total != null ? total : 0L);
+        data.put("page", currentPage);
+        data.put("size", pageSize);
+        return ApiResponse.ok(data);
     }
 
     @Data
@@ -76,6 +107,9 @@ public class TenantController {
         private String role = "MEMBER";
         /** 有效期（小时），默认 24，最大 168 */
         private Integer expiresInHours = 24;
+        /** 邀请备注与部门（用于团队标识与入职引导） */
+        private String note;
+        private String department;
     }
 
     /** 生成邀请码（仅所有者/管理员） */
@@ -92,11 +126,15 @@ public class TenantController {
         int hours = req != null && req.getExpiresInHours() != null
                 ? Math.min(Math.max(req.getExpiresInHours(), 1), 168) : 24;
         String code = randomCode();
+        String note = req != null && req.getNote() != null ? req.getNote().trim() : null;
+        String department = req != null && req.getDepartment() != null ? req.getDepartment().trim() : null;
         Long id = jdbcTemplate.queryForObject(
-                "INSERT INTO tenant_invite (tenant_id, code, role, created_by, expires_at) "
-                        + "VALUES (?, ?, ?, ?, NOW() + (? || ' hours')::interval) RETURNING id",
+                "INSERT INTO tenant_invite (tenant_id, code, role, created_by, expires_at, note, department) "
+                        + "VALUES (?, ?, ?, ?, NOW() + (? || ' hours')::interval, ?, ?) RETURNING id",
                 Long.class,
-                TenantContext.getTenantId(), code, role, principal.getUserId(), String.valueOf(hours));
+                TenantContext.getTenantId(), code, role, principal.getUserId(), String.valueOf(hours),
+                note != null && !note.isEmpty() ? note : null,
+                department != null && !department.isEmpty() ? department : null);
         auditService.log("TENANT_INVITE_CREATE", "TENANT_INVITE", id,
                 "生成邀请码（角色 " + role + "，有效期 " + hours + " 小时）");
         Map<String, Object> data = new LinkedHashMap<>();
@@ -104,6 +142,8 @@ public class TenantController {
         data.put("code", code);
         data.put("role", role);
         data.put("expiresInHours", hours);
+        data.put("note", note);
+        data.put("department", department);
         return ApiResponse.ok(data);
     }
 
@@ -112,13 +152,15 @@ public class TenantController {
     public ApiResponse<List<Map<String, Object>>> invites() {
         requireManager();
         List<Map<String, Object>> invites = jdbcTemplate.query(
-                "SELECT id, code, role, created_at, expires_at FROM tenant_invite "
+                "SELECT id, code, role, created_at, expires_at, note, department FROM tenant_invite "
                         + "WHERE tenant_id = ? AND used_by IS NULL AND expires_at > NOW() ORDER BY id DESC",
                 (rs, rowNum) -> {
                     Map<String, Object> m = new LinkedHashMap<>();
                     m.put("id", rs.getLong("id"));
                     m.put("code", rs.getString("code"));
                     m.put("role", rs.getString("role"));
+                    m.put("note", rs.getString("note"));
+                    m.put("department", rs.getString("department"));
                     m.put("createdAt", rs.getTimestamp("created_at") != null
                             ? rs.getTimestamp("created_at").toLocalDateTime().toString() : null);
                     m.put("expiresAt", rs.getTimestamp("expires_at") != null

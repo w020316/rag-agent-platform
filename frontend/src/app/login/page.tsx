@@ -5,11 +5,12 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AlertCircle, CircleHelp, Sparkles } from "lucide-react";
 import { api } from "../../lib/api";
-import { useWorkspaceStore } from "../../stores/useWorkspaceStore";
+import { t } from "../../lib/i18n";
+import { useWorkspaceStore, loadStoredLanguage } from "../../stores/useWorkspaceStore";
 
 export default function LoginPage() {
   const router = useRouter();
-  const { setUsername } = useWorkspaceStore();
+  const { setUsername, language, setLanguage } = useWorkspaceStore();
   const containerRef = useRef<HTMLDivElement>(null);
 
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
@@ -30,6 +31,10 @@ export default function LoginPage() {
       setAuthMode("register");
     }
   }, []);
+
+  useEffect(() => {
+    setLanguage(loadStoredLanguage());
+  }, [setLanguage]);
 
   useEffect(() => {
     const token = localStorage.getItem("nexusrag_token");
@@ -156,6 +161,24 @@ export default function LoginPage() {
         } as React.CSSProperties
       }
     >
+      {/* Language switch */}
+      <div className="absolute top-4 right-4 z-20 flex items-center gap-1 text-[11px]">
+        {(["zh", "en"] as const).map((lang) => (
+          <button
+            key={lang}
+            type="button"
+            onClick={() => setLanguage(lang)}
+            className={`px-2 py-1 rounded-lg border transition-colors ${
+              language === lang
+                ? "bg-[#2563EB] border-[#2563EB] text-white"
+                : "border-slate-700 text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            {lang === "zh" ? "中文" : "EN"}
+          </button>
+        ))}
+      </div>
+
       {/* Interactive mouse-following spotlight */}
       <div
         aria-hidden="true"
@@ -203,7 +226,7 @@ export default function LoginPage() {
                 : "text-slate-400 hover:text-slate-200"
             }`}
           >
-            登录
+            {t(language, "login.title")}
           </button>
           <button
             type="button"
@@ -214,7 +237,7 @@ export default function LoginPage() {
                 : "text-slate-400 hover:text-slate-200"
             }`}
           >
-            注册
+            {t(language, "login.register")}
           </button>
         </div>
 
@@ -227,9 +250,8 @@ export default function LoginPage() {
         <form onSubmit={handleAuth} className="space-y-3.5" noValidate>
           <div className="space-y-1">
             <label htmlFor="auth-username" className="text-xs font-medium text-slate-300">
-              用户名
-            </label>
-            <input
+              {t(language, "login.username")}
+            </label>            <input
               id="auth-username"
               name="username"
               required
@@ -240,7 +262,7 @@ export default function LoginPage() {
                 setAuthForm({ ...authForm, username: e.target.value });
                 if (authError) setAuthError("", false);
               }}
-              placeholder="输入用户名（至少 2 个字符）"
+              placeholder={t(language, "login.usernamePlaceholder")}
               className={`w-full h-12 px-4 text-sm rounded-xl bg-[#090D16]/80 border transition-colors focus:outline-none ${
                 usernameInvalid
                   ? "border-[#DC2626] focus:border-[#DC2626]"
@@ -254,7 +276,7 @@ export default function LoginPage() {
 
           <div className="space-y-1">
             <label htmlFor="auth-password" className="text-xs font-medium text-slate-300">
-              密码
+              {t(language, "login.password")}
             </label>
             <input
               id="auth-password"
@@ -268,7 +290,7 @@ export default function LoginPage() {
                 setAuthForm({ ...authForm, password: e.target.value });
                 if (authError) setAuthError("", false);
               }}
-              placeholder={authMode === "login" ? "输入密码" : "输入密码（至少 6 位，含字母和数字）"}
+              placeholder={authMode === "login" ? t(language, "login.passwordPlaceholder") : t(language, "login.registerPasswordPlaceholder")}
               className={`w-full h-12 px-4 text-sm rounded-xl bg-[#090D16]/80 border transition-colors focus:outline-none ${
                 passwordInvalid
                   ? "border-[#DC2626] focus:border-[#DC2626]"
@@ -299,7 +321,7 @@ export default function LoginPage() {
           {authMode === "register" && (
             <div className="space-y-1">
               <label htmlFor="auth-confirm-password" className="text-xs font-medium text-slate-300">
-                确认密码
+                {t(language, "login.confirm")}
               </label>
               <input
                 id="auth-confirm-password"
@@ -313,7 +335,7 @@ export default function LoginPage() {
                   setAuthForm({ ...authForm, confirmPassword: e.target.value });
                   if (authError) setAuthError("", false);
                 }}
-                placeholder="再次输入密码"
+                placeholder={t(language, "login.confirmPlaceholder")}
                 className={`w-full h-12 px-4 text-sm rounded-xl bg-[#090D16]/80 border transition-colors focus:outline-none ${
                   confirmInvalid
                     ? "border-[#DC2626] focus:border-[#DC2626]"
@@ -361,8 +383,8 @@ export default function LoginPage() {
             {submitting
               ? "处理中..."
               : authMode === "login"
-              ? "登录工作台"
-              : "注册并进入"}
+              ? t(language, "login.submit")
+              : t(language, "login.registerSubmit")}
           </button>
 
           {/* M-3 忘记密码 + C-2 登录限流说明 */}
@@ -370,17 +392,17 @@ export default function LoginPage() {
             {authMode === "login" ? (
               <>
                 <Link
-                  href="/help#reset-password"
+                  href="/forgot"
                   className="text-slate-400 hover:text-[#2563EB] transition-colors underline-offset-2 hover:underline"
                 >
-                  忘记密码？查看找回方式
+                  {t(language, "login.forgot")}
                 </Link>
                 <Link
                   href="/help"
                   className="inline-flex items-center gap-1 text-slate-400 hover:text-[#2563EB] transition-colors"
                 >
                   <CircleHelp className="w-3.5 h-3.5" />
-                  帮助文档
+                  {t(language, "login.help")}
                 </Link>
               </>
             ) : (

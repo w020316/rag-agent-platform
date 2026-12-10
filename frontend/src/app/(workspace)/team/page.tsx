@@ -33,6 +33,11 @@ export default function TeamPage() {
 
   const [me, setMe] = useState<UserProfile | null>(null);
   const [members, setMembers] = useState<TenantMember[]>([]);
+  const [memberTotal, setMemberTotal] = useState(0);
+  const [memberPage, setMemberPage] = useState(1);
+  const [memberQuery, setMemberQuery] = useState("");
+  const [appliedMemberQuery, setAppliedMemberQuery] = useState("");
+  const memberPageSize = 10;
   const [invites, setInvites] = useState<TenantInvite[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -40,6 +45,8 @@ export default function TeamPage() {
   const [showInviteForm, setShowInviteForm] = useState(false);
   const [inviteRole, setInviteRole] = useState("MEMBER");
   const [inviteHours, setInviteHours] = useState(24);
+  const [inviteNote, setInviteNote] = useState("");
+  const [inviteDepartment, setInviteDepartment] = useState("");
   const [creatingInvite, setCreatingInvite] = useState(false);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
@@ -55,13 +62,18 @@ export default function TeamPage() {
     setLoading(true);
     setError(null);
     try {
-      const [profile, memberList, inviteList] = await Promise.all([
+      const [profile, memberPageRes, inviteList] = await Promise.all([
         api.me(),
-        api.tenantMembers(),
+        api.tenantMembers({
+          q: appliedMemberQuery || undefined,
+          page: memberPage,
+          size: memberPageSize,
+        }),
         api.tenantInvites().catch(() => []),
       ]);
       setMe(profile);
-      setMembers(Array.isArray(memberList) ? memberList : []);
+      setMembers(Array.isArray(memberPageRes?.items) ? memberPageRes.items : []);
+      setMemberTotal(memberPageRes?.total ?? 0);
       setInvites(Array.isArray(inviteList) ? inviteList : []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "加载团队成员失败");
@@ -72,18 +84,29 @@ export default function TeamPage() {
 
   useEffect(() => {
     loadAll();
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [appliedMemberQuery, memberPage]);
 
   async function handleCreateInvite(e: React.FormEvent) {
     e.preventDefault();
     setCreatingInvite(true);
     try {
-      const res = await api.createTenantInvite(inviteRole, inviteHours);
+      const res = await api.createTenantInvite(inviteRole, inviteHours, inviteNote.trim(), inviteDepartment.trim());
       setInvites((prev) => [
-        { id: res.id, code: res.code, role: res.role, expiresAt: null, createdAt: new Date().toISOString() },
+        {
+          id: res.id,
+          code: res.code,
+          role: res.role,
+          note: res.note ?? null,
+          department: res.department ?? null,
+          expiresAt: null,
+          createdAt: new Date().toISOString(),
+        },
         ...prev,
       ]);
       showToast(`邀请码已生成：${res.code}`, "success");
+      setInviteNote("");
+      setInviteDepartment("");
       loadAll();
     } catch (err) {
       showToast(err instanceof Error ? err.message : "生成邀请码失败");
@@ -241,6 +264,26 @@ export default function TeamPage() {
                   <option value={168} className="bg-slate-900 text-slate-100">7 天</option>
                 </select>
               </label>
+              <label className="text-[11px] space-y-1 block">
+                <span className={subtleText}>备注（可选）</span>
+                <input
+                  value={inviteNote}
+                  onChange={(e) => setInviteNote(e.target.value)}
+                  maxLength={120}
+                  placeholder="如：新同事入职"
+                  className="w-full px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+                />
+              </label>
+              <label className="text-[11px] space-y-1 block">
+                <span className={subtleText}>部门（可选）</span>
+                <input
+                  value={inviteDepartment}
+                  onChange={(e) => setInviteDepartment(e.target.value)}
+                  maxLength={32}
+                  placeholder="如：产品部"
+                  className="w-full px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+                />
+              </label>
             </div>
             <div className="flex justify-end gap-2">
               <button
@@ -263,7 +306,30 @@ export default function TeamPage() {
         )}
 
         <section className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
-          <h2 className="text-sm font-semibold">成员（{members.length}）</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold">成员（{memberTotal}）</h2>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setMemberPage(1);
+                setAppliedMemberQuery(memberQuery.trim());
+              }}
+              className="flex items-center gap-1.5"
+            >
+              <input
+                value={memberQuery}
+                onChange={(e) => setMemberQuery(e.target.value)}
+                placeholder="搜索用户名或邮箱"
+                className="w-40 px-2.5 py-1.5 rounded-lg text-xs bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+              />
+              <button
+                type="submit"
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-[11px]"
+              >
+                搜索
+              </button>
+            </form>
+          </div>
           {loading ? (
             <p className={`text-xs py-4 text-center ${subtleText}`}>加载中...</p>
           ) : (
@@ -275,6 +341,7 @@ export default function TeamPage() {
                     <th className="py-2.5 pr-4 font-medium">邮箱</th>
                     <th className="py-2.5 pr-4 font-medium">租户角色</th>
                     <th className="py-2.5 pr-4 font-medium">状态</th>
+                    <th className="py-2.5 pr-4 font-medium">用量</th>
                     <th className="py-2.5 pr-4 font-medium">最后登录</th>
                     <th className="py-2.5 font-medium">操作</th>
                   </tr>
@@ -322,6 +389,9 @@ export default function TeamPage() {
                         </span>
                       </td>
                       <td className={`py-2.5 pr-4 whitespace-nowrap tabular-nums ${subtleText}`}>
+                        {m.conversationCount ?? 0} 会话 / {m.messageCount ?? 0} 消息
+                      </td>
+                      <td className={`py-2.5 pr-4 whitespace-nowrap tabular-nums ${subtleText}`}>
                         {formatTime(m.lastLoginAt)}
                       </td>
                       <td className="py-2.5">
@@ -341,6 +411,35 @@ export default function TeamPage() {
                   ))}
                 </tbody>
               </table>
+            </div>
+          )}
+          {!loading && memberTotal > memberPageSize && (
+            <div className="flex items-center justify-between text-[11px]">
+              <span className={subtleText}>
+                第 {memberPage} / {Math.max(1, Math.ceil(memberTotal / memberPageSize))} 页 · 共 {memberTotal} 人
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setMemberPage((p) => Math.max(1, p - 1))}
+                  disabled={memberPage <= 1}
+                  className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 disabled:opacity-40"
+                >
+                  上一页
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setMemberPage((p) =>
+                      Math.min(Math.max(1, Math.ceil(memberTotal / memberPageSize)), p + 1)
+                    )
+                  }
+                  disabled={memberPage >= Math.ceil(memberTotal / memberPageSize)}
+                  className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 disabled:opacity-40"
+                >
+                  下一页
+                </button>
+              </div>
             </div>
           )}
         </section>
@@ -366,6 +465,8 @@ export default function TeamPage() {
                       <div className="font-mono font-medium">{inv.code}</div>
                       <div className={`text-[11px] mt-0.5 ${subtleText}`}>
                         角色：{ROLE_LABELS[inv.role] ?? inv.role} · 过期：{formatTime(inv.expiresAt)}
+                        {inv.department ? ` · 部门：${inv.department}` : ""}
+                        {inv.note ? ` · 备注：${inv.note}` : ""}
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
@@ -377,6 +478,15 @@ export default function TeamPage() {
                         {copiedCode === inv.code ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
                         {copiedCode === inv.code ? "已复制" : "复制链接"}
                       </button>
+                      <a
+                        href={`mailto:?subject=${encodeURIComponent("邀请加入 NexusRAG 团队")}&body=${encodeURIComponent(
+                          `你好，请通过以下链接注册并加入团队：${window.location.origin}/login?invite=${inv.code}`
+                        )}`}
+                        className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-[11px] inline-flex items-center gap-1"
+                        title="用本机邮件客户端发送邀请"
+                      >
+                        邮件邀请
+                      </a>
                       <button
                         type="button"
                         onClick={() => setRevokeTarget(inv)}

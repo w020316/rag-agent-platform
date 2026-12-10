@@ -24,12 +24,14 @@ class ConversationServiceTest {
     private ConversationMapper conversationMapper;
     @Mock
     private MessageMapper messageMapper;
+    @Mock
+    private org.springframework.security.crypto.password.PasswordEncoder passwordEncoder;
 
     private ConversationService conversationService;
 
     @BeforeEach
     void setUp() {
-        conversationService = new ConversationService(conversationMapper, messageMapper, new ObjectMapper());
+        conversationService = new ConversationService(conversationMapper, messageMapper, new ObjectMapper(), passwordEncoder);
     }
 
     @Test

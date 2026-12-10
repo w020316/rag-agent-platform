@@ -23,6 +23,7 @@ public class ConversationController {
 
     private final ConversationService conversationService;
     private final ObjectMapper objectMapper;
+    private final org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
 
     @Data
     public static class CreateConversationReq {
@@ -159,12 +160,52 @@ public class ConversationController {
         return ApiResponse.ok(null);
     }
 
-    /** 开启 / 获取会话分享链接（只读公开页） */
+    @Data
+    public static class ShareReq {
+        /** 有效期（小时），为空表示永久有效 */
+        private Integer expiresInHours;
+        /** 访问密码（4-32 位），为空表示不设密码 */
+        private String password;
+    }
+
+    /** 开启 / 更新会话分享（有效期、访问密码） */
     @PostMapping("/{id}/share")
-    public ApiResponse<Map<String, Object>> share(@PathVariable Long id) {
-        String token = conversationService.enableShare(
-                id, TenantContext.getTenantId(), TenantContext.getUserId());
-        return ApiResponse.ok(Map.of("token", token));
+    public ApiResponse<Map<String, Object>> share(@PathVariable Long id,
+                                                  @RequestBody(required = false) ShareReq req) {
+        Conversation conversation = conversationService.enableShare(
+                id, TenantContext.getTenantId(), TenantContext.getUserId(),
+                req != null ? req.getExpiresInHours() : null,
+                req != null ? req.getPassword() : null);
+        Map<String, Object> data = new java.util.LinkedHashMap<>();
+        data.put("token", conversation.getShareToken());
+        data.put("expiresAt", conversation.getShareExpiresAt() != null
+                ? conversation.getShareExpiresAt().toString() : null);
+        data.put("hasPassword", conversation.getSharePasswordHash() != null
+                && !conversation.getSharePasswordHash().isBlank());
+        data.put("viewCount", conversation.getShareViewCount() != null ? conversation.getShareViewCount() : 0);
+        data.put("lastViewedAt", conversation.getShareLastViewedAt() != null
+                ? conversation.getShareLastViewedAt().toString() : null);
+        return ApiResponse.ok(data);
+    }
+
+    /** 我的分享列表（含访问统计） */
+    @GetMapping("/shares")
+    public ApiResponse<List<Map<String, Object>>> shares() {
+        List<Conversation> list = conversationService.listShares(
+                TenantContext.getTenantId(), TenantContext.getUserId());
+        List<Map<String, Object>> items = list.stream().map(c -> {
+            Map<String, Object> m = new java.util.LinkedHashMap<>();
+            m.put("id", c.getId());
+            m.put("title", c.getTitle());
+            m.put("shareToken", c.getShareToken());
+            m.put("shareExpiresAt", c.getShareExpiresAt() != null ? c.getShareExpiresAt().toString() : null);
+            m.put("shareViewCount", c.getShareViewCount() != null ? c.getShareViewCount() : 0);
+            m.put("shareLastViewedAt", c.getShareLastViewedAt() != null ? c.getShareLastViewedAt().toString() : null);
+            m.put("hasPassword", c.getSharePasswordHash() != null && !c.getSharePasswordHash().isBlank());
+            m.put("createdAt", c.getCreatedAt() != null ? c.getCreatedAt().toString() : null);
+            return m;
+        }).toList();
+        return ApiResponse.ok(items);
     }
 
     /** 取消分享：旧分享链接立即失效 */
@@ -172,5 +213,157 @@ public class ConversationController {
     public ApiResponse<Void> unshare(@PathVariable Long id) {
         conversationService.disableShare(id, TenantContext.getTenantId(), TenantContext.getUserId());
         return ApiResponse.ok(null);
+    }
+
+    /* ---------------- 会话文件夹 / 标签 / 消息搜索 ---------------- */
+
+    @Data
+    public static class FolderReq {
+        private String name;
+    }
+
+    @GetMapping("/folders")
+    public ApiResponse<List<Map<String, Object>>> folders() {
+        List<Map<String, Object>> items = jdbcTemplate.query(
+                "SELECT f.id, f.name, f.created_at, "
+                        + "(SELECT COUNT(*) FROM conversation c WHERE c.folder_id = f.id AND c.user_id = f.user_id) AS cnt "
+                        + "FROM conversation_folder f WHERE f.tenant_id = ? AND f.user_id = ? ORDER BY f.id ASC",
+                (rs, rowNum) -> {
+                    Map<String, Object> m = new java.util.LinkedHashMap<>();
+                    m.put("id", rs.getLong("id"));
+                    m.put("name", rs.getString("name"));
+                    m.put("conversationCount", rs.getLong("cnt"));
+                    m.put("createdAt", rs.getTimestamp("created_at") != null
+                            ? rs.getTimestamp("created_at").toLocalDateTime().toString() : null);
+                    return m;
+                }, TenantContext.getTenantId(), TenantContext.getUserId());
+        return ApiResponse.ok(items);
+    }
+
+    @PostMapping("/folders")
+    public ApiResponse<Map<String, Object>> createFolder(@RequestBody FolderReq req) {
+        String name = req != null && req.getName() != null ? req.getName().trim() : "";
+        if (name.isEmpty() || name.length() > 32) {
+            throw new com.ragagent.common.BizException(400, "文件夹名称需为 1-32 个字符");
+        }
+        Long exists = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM conversation_folder WHERE tenant_id = ? AND user_id = ? AND LOWER(name) = LOWER(?)",
+                Long.class, TenantContext.getTenantId(), TenantContext.getUserId(), name);
+        if (exists != null && exists > 0) {
+            throw new com.ragagent.common.BizException(409, "已存在同名文件夹");
+        }
+        Long id = jdbcTemplate.queryForObject(
+                "INSERT INTO conversation_folder (tenant_id, user_id, name) VALUES (?, ?, ?) RETURNING id",
+                Long.class, TenantContext.getTenantId(), TenantContext.getUserId(), name);
+        return ApiResponse.ok(Map.of("id", id, "name", name, "conversationCount", 0));
+    }
+
+    @PatchMapping("/folders/{id}")
+    public ApiResponse<Map<String, Object>> renameFolder(@PathVariable Long id, @RequestBody FolderReq req) {
+        String name = req != null && req.getName() != null ? req.getName().trim() : "";
+        if (name.isEmpty() || name.length() > 32) {
+            throw new com.ragagent.common.BizException(400, "文件夹名称需为 1-32 个字符");
+        }
+        int updated = jdbcTemplate.update(
+                "UPDATE conversation_folder SET name = ? WHERE id = ? AND tenant_id = ? AND user_id = ?",
+                name, id, TenantContext.getTenantId(), TenantContext.getUserId());
+        if (updated == 0) {
+            throw new com.ragagent.common.BizException(404, "文件夹不存在");
+        }
+        return ApiResponse.ok(Map.of("id", id, "name", name));
+    }
+
+    @DeleteMapping("/folders/{id}")
+    public ApiResponse<Void> deleteFolder(@PathVariable Long id) {
+        int deleted = jdbcTemplate.update(
+                "DELETE FROM conversation_folder WHERE id = ? AND tenant_id = ? AND user_id = ?",
+                id, TenantContext.getTenantId(), TenantContext.getUserId());
+        if (deleted == 0) {
+            throw new com.ragagent.common.BizException(404, "文件夹不存在");
+        }
+        jdbcTemplate.update("UPDATE conversation SET folder_id = NULL WHERE folder_id = ? AND user_id = ?",
+                id, TenantContext.getUserId());
+        return ApiResponse.ok(null);
+    }
+
+    @Data
+    public static class FolderAssignReq {
+        private Long folderId;
+    }
+
+    /** 移动会话到文件夹；folderId 为空表示移出文件夹 */
+    @PatchMapping("/{id}/folder")
+    public ApiResponse<Conversation> moveToFolder(@PathVariable Long id, @RequestBody FolderAssignReq req) {
+        Conversation conversation = conversationService.getConversation(
+                id, TenantContext.getTenantId(), TenantContext.getUserId());
+        Long folderId = req != null ? req.getFolderId() : null;
+        if (folderId != null) {
+            Long exists = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM conversation_folder WHERE id = ? AND tenant_id = ? AND user_id = ?",
+                    Long.class, folderId, TenantContext.getTenantId(), TenantContext.getUserId());
+            if (exists == null || exists == 0) {
+                throw new com.ragagent.common.BizException(404, "文件夹不存在");
+            }
+        }
+        jdbcTemplate.update("UPDATE conversation SET folder_id = ? WHERE id = ? AND user_id = ?",
+                folderId, id, TenantContext.getUserId());
+        conversation.setFolderId(folderId);
+        return ApiResponse.ok(conversation);
+    }
+
+    @Data
+    public static class TagReq {
+        private String tag;
+    }
+
+    /** 设置会话标签（最多 16 个字符，空表示清除） */
+    @PatchMapping("/{id}/tag")
+    public ApiResponse<Conversation> setTag(@PathVariable Long id, @RequestBody TagReq req) {
+        Conversation conversation = conversationService.getConversation(
+                id, TenantContext.getTenantId(), TenantContext.getUserId());
+        String tag = req != null && req.getTag() != null ? req.getTag().trim() : "";
+        if (tag.length() > 16) {
+            throw new com.ragagent.common.BizException(400, "标签不能超过 16 个字符");
+        }
+        jdbcTemplate.update("UPDATE conversation SET tag = ? WHERE id = ? AND user_id = ?",
+                tag.isEmpty() ? null : tag, id, TenantContext.getUserId());
+        conversation.setTag(tag.isEmpty() ? null : tag);
+        return ApiResponse.ok(conversation);
+    }
+
+    /** 消息内容级全文搜索：返回命中的会话与上下文片段 */
+    @GetMapping("/search")
+    public ApiResponse<List<Map<String, Object>>> searchMessages(@RequestParam String q) {
+        String keyword = q == null ? "" : q.trim();
+        if (keyword.length() < 1) {
+            return ApiResponse.ok(List.of());
+        }
+        List<Map<String, Object>> rows = jdbcTemplate.query(
+                "SELECT m.id, m.conversation_id, c.title, m.content, m.created_at FROM message m "
+                        + "JOIN conversation c ON c.id = m.conversation_id "
+                        + "WHERE c.tenant_id = ? AND c.user_id = ? AND m.content ILIKE ? "
+                        + "ORDER BY m.id DESC LIMIT 50",
+                (rs, rowNum) -> {
+                    Map<String, Object> m = new java.util.LinkedHashMap<>();
+                    m.put("messageId", rs.getLong("id"));
+                    m.put("conversationId", rs.getLong("conversation_id"));
+                    m.put("title", rs.getString("title"));
+                    m.put("snippet", snippet(rs.getString("content"), keyword));
+                    m.put("createdAt", rs.getTimestamp("created_at") != null
+                            ? rs.getTimestamp("created_at").toLocalDateTime().toString() : null);
+                    return m;
+                }, TenantContext.getTenantId(), TenantContext.getUserId(), "%" + keyword + "%");
+        return ApiResponse.ok(rows);
+    }
+
+    private String snippet(String content, String keyword) {
+        if (content == null) return "";
+        int idx = content.toLowerCase().indexOf(keyword.toLowerCase());
+        if (idx < 0) {
+            return content.length() > 80 ? content.substring(0, 80) + "…" : content;
+        }
+        int start = Math.max(0, idx - 30);
+        int end = Math.min(content.length(), idx + keyword.length() + 50);
+        return (start > 0 ? "…" : "") + content.substring(start, end) + (end < content.length() ? "…" : "");
     }
 }

@@ -28,9 +28,16 @@ public class JwtTokenProvider {
     }
 
     public String generateToken(Long userId, Long tenantId, String username, String role, String tenantRole) {
+        return generateToken(userId, tenantId, username, role, tenantRole,
+                java.util.UUID.randomUUID().toString().replace("-", ""));
+    }
+
+    /** 指定 jti 生成 Token：jti 与 sys_session 记录对应，便于单设备吊销 */
+    public String generateToken(Long userId, Long tenantId, String username, String role, String tenantRole, String jti) {
         Date now = new Date();
         Date expiry = new Date(now.getTime() + expirationMs);
         return Jwts.builder()
+                .id(jti)
                 .subject(String.valueOf(userId))
                 .claim("tenantId", tenantId)
                 .claim("username", username)
@@ -47,6 +54,11 @@ public class JwtTokenProvider {
     }
 
     public TenantContext.UserPrincipal parseToken(String token) {
+        return parseTokenWithJti(token).principal();
+    }
+
+    /** 解析 Token 与 jti（旧 Token 可能没有 jti，返回 null） */
+    public ParsedToken parseTokenWithJti(String token) {
         Claims claims = Jwts.parser()
                 .verifyWith(key)
                 .build()
@@ -57,7 +69,10 @@ public class JwtTokenProvider {
         String username = claims.get("username", String.class);
         String role = claims.get("role", String.class);
         String tenantRole = claims.get("tenantRole", String.class);
-        return new TenantContext.UserPrincipal(userId, tenantId, username,
+        TenantContext.UserPrincipal principal = new TenantContext.UserPrincipal(userId, tenantId, username,
                 role != null ? role : "user", tenantRole != null ? tenantRole : "OWNER");
+        return new ParsedToken(principal, claims.getId());
     }
+
+    public record ParsedToken(TenantContext.UserPrincipal principal, String jti) {}
 }

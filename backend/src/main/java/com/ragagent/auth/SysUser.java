@@ -24,5 +24,8 @@ public class SysUser {
     private Boolean disabled;
     /** 最后登录时间（管理员用户管理展示） */
     private LocalDateTime lastLoginAt;
+    /** 昵称与头像（头像为内置预设标识，如 cat / robot） */
+    private String nickname;
+    private String avatar;
     private LocalDateTime createdAt;
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -9,6 +9,11 @@ import {
   Check,
   CircleHelp,
   Eraser,
+  Folder,
+  FolderInput,
+  FolderPlus,
+  Inbox,
+  Keyboard,
   LogOut,
   MessageSquare,
   Monitor,
@@ -27,7 +32,8 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import { api } from "../lib/api";
+import { api, Conversation, ConversationFolder, MessageSearchHit } from "../lib/api";
+import { t } from "../lib/i18n";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { useWorkspaceStore, type ThemeMode } from "../stores/useWorkspaceStore";
 
@@ -53,6 +59,8 @@ export function Sidebar() {
     setActiveConversationId,
     themeMode,
     setThemeMode,
+    language,
+    setLanguage,
     showToast,
     logout,
   } = useWorkspaceStore();
@@ -65,20 +73,146 @@ export function Sidebar() {
   const [clearAllOpen, setClearAllOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
 
+  // 文件夹 / 标签 / 消息搜索
+  const [folders, setFolders] = useState<ConversationFolder[]>([]);
+  const [activeFolder, setActiveFolder] = useState<"all" | "none" | number>("all");
+  const [folderFormOpen, setFolderFormOpen] = useState(false);
+  const [folderName, setFolderName] = useState("");
+  const [organizeTarget, setOrganizeTarget] = useState<Conversation | null>(null);
+  const [organizeFolder, setOrganizeFolder] = useState<number | null>(null);
+  const [organizeTag, setOrganizeTag] = useState("");
+  const [hits, setHits] = useState<MessageSearchHit[]>([]);
+  const [searchingHits, setSearchingHits] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
   const panelBg = darkMode
     ? "bg-[#111827] border-slate-800/80 text-slate-100"
     : "bg-white border-slate-200/80 text-slate-900";
   const subtleText = darkMode ? "text-slate-400" : "text-slate-500";
   const hoverItem = darkMode ? "hover:bg-slate-800/70" : "hover:bg-slate-100/80";
 
-  // M-9：对话搜索（前端过滤，标题匹配）
+  // M-9：对话搜索（标题过滤 + 文件夹筛选）
   const filteredConversations = useMemo(() => {
     const keyword = searchText.trim().toLowerCase();
-    if (!keyword) return conversations;
-    return conversations.filter(
-      (c) => (c.title || "").toLowerCase().includes(keyword) || String(c.id).includes(keyword)
-    );
-  }, [conversations, searchText]);
+    return conversations.filter((c) => {
+      const folderMatch =
+        activeFolder === "all" ||
+        (activeFolder === "none" && c.folderId == null) ||
+        c.folderId === activeFolder;
+      const keywordMatch =
+        !keyword ||
+        (c.title || "").toLowerCase().includes(keyword) ||
+        String(c.id).includes(keyword);
+      return folderMatch && keywordMatch;
+    });
+  }, [conversations, searchText, activeFolder]);
+
+  // 文件夹列表
+  useEffect(() => {
+    if (!username) return;
+    api.listFolders().then((list) => setFolders(Array.isArray(list) ? list : [])).catch(() => {});
+  }, [username]);
+
+  // 消息内容级搜索（防抖）
+  useEffect(() => {
+    const q = searchText.trim();
+    if (q.length < 2) {
+      setHits([]);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      setSearchingHits(true);
+      try {
+        const list = await api.searchMessages(q);
+        setHits(Array.isArray(list) ? list : []);
+      } catch {
+        setHits([]);
+      } finally {
+        setSearchingHits(false);
+      }
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [searchText]);
+
+  // 键盘快捷键：Ctrl/Cmd+K 搜索、Ctrl/Cmd+J 新建对话、Shift+? 快捷键说明
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const typing = target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA");
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "j") {
+        e.preventDefault();
+        handleNewChat();
+        return;
+      }
+      if (!typing && e.shiftKey && e.key === "?") {
+        e.preventDefault();
+        setShortcutsOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pathname]);
+
+  async function handleCreateFolder(e: React.FormEvent) {
+    e.preventDefault();
+    const name = folderName.trim();
+    if (!name) return;
+    try {
+      const folder = await api.createFolder(name);
+      setFolders((prev) => [...prev, { ...folder, conversationCount: 0 }]);
+      setFolderName("");
+      setFolderFormOpen(false);
+      setActiveFolder(folder.id);
+      showToast(`文件夹「${name}」已创建`, "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "创建文件夹失败");
+    }
+  }
+
+  async function handleDeleteFolder(folder: ConversationFolder) {
+    try {
+      await api.deleteFolder(folder.id);
+      setFolders((prev) => prev.filter((f) => f.id !== folder.id));
+      if (activeFolder === folder.id) setActiveFolder("all");
+      setConversations(conversations.map((c) => (c.folderId === folder.id ? { ...c, folderId: null } : c)));
+      showToast(`文件夹「${folder.name}」已删除，其中的会话已移出`, "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "删除文件夹失败");
+    }
+  }
+
+  function openOrganize(conv: Conversation) {
+    setOrganizeTarget(conv);
+    setOrganizeFolder(conv.folderId ?? null);
+    setOrganizeTag(conv.tag ?? "");
+  }
+
+  async function handleSaveOrganize() {
+    if (!organizeTarget) return;
+    const target = organizeTarget;
+    try {
+      await api.moveConversationToFolder(target.id, organizeFolder);
+      await api.setConversationTag(target.id, organizeTag.trim() || null);
+      setConversations(
+        conversations.map((c) =>
+          c.id === target.id
+            ? { ...c, folderId: organizeFolder, tag: organizeTag.trim() || null }
+            : c
+        )
+      );
+      setOrganizeTarget(null);
+      showToast("会话整理已保存", "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "保存失败");
+    }
+  }
 
   function handleNewChat() {
     setActiveConversationId(null);
@@ -109,18 +243,18 @@ export function Sidebar() {
   }
 
   const navItems = [
-    { href: "/chat", label: "智能问答", icon: MessageSquare },
-    { href: "/kb", label: "知识库管理", icon: BookOpen },
-    { href: "/team", label: "团队成员", icon: Users },
-    { href: "/debug", label: "检索调试", icon: Bug },
-    { href: "/tools", label: "MCP 工具", icon: Wrench },
+    { href: "/chat", label: t(language, "nav.chat"), icon: MessageSquare },
+    { href: "/kb", label: t(language, "nav.kb"), icon: BookOpen },
+    { href: "/team", label: t(language, "nav.team"), icon: Users },
+    { href: "/debug", label: t(language, "nav.debug"), icon: Bug },
+    { href: "/tools", label: t(language, "nav.tools"), icon: Wrench },
   ];
   const secondaryNav = [
-    { href: "/settings", label: "个人中心", icon: Settings },
-    { href: "/help", label: "帮助与文档", icon: CircleHelp },
+    { href: "/settings", label: t(language, "nav.settings"), icon: Settings },
+    { href: "/help", label: t(language, "nav.help"), icon: CircleHelp },
   ];
   if (role === "admin") {
-    secondaryNav.unshift({ href: "/admin", label: "管理控制台", icon: ShieldCheck });
+    secondaryNav.unshift({ href: "/admin", label: t(language, "nav.admin"), icon: ShieldCheck });
   }
 
   async function handleSaveRename(id: number) {
@@ -223,7 +357,7 @@ export function Sidebar() {
             className="w-full px-3 py-2 min-h-[48px] md:min-h-[36px] rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white text-xs font-medium flex items-center justify-center gap-1.5 transition-colors"
           >
             <Plus className="w-4 h-4" />
-            <span>新建对话</span>
+            <span>{t(language, "nav.newChat")}</span>
           </button>
 
           <nav className="space-y-0.5 pt-1">
@@ -252,8 +386,7 @@ export function Sidebar() {
         <div className="px-3 py-3 flex-1 overflow-y-auto">
           <div className="flex items-center justify-between px-2 mb-1.5">
             <div className={`text-[11px] font-medium uppercase tracking-wider ${subtleText}`}>
-              历史对话
-            </div>
+              {t(language, "nav.history")}            </div>
             {conversations.length > 0 && (
               <button
                 type="button"
@@ -271,19 +404,104 @@ export function Sidebar() {
             <div className="relative mb-1.5">
               <Search className={`w-3.5 h-3.5 absolute left-2 top-1/2 -translate-y-1/2 ${subtleText}`} />
               <input
+                ref={searchInputRef}
                 value={searchText}
                 onChange={(e) => setSearchText(e.target.value)}
-                placeholder="搜索对话..."
+                placeholder={t(language, "nav.search")}
                 className={`w-full pl-7 pr-2 py-1.5 rounded-lg text-xs bg-transparent border focus:outline-none focus:border-[#2563EB] ${
                   darkMode ? "border-slate-800" : "border-slate-200"
                 }`}
               />
             </div>
           )}
+          {/* 文件夹筛选与创建 */}
+          {(folders.length > 0 || conversations.length > 0) && (
+            <div className="mb-1.5 space-y-1">
+              <div className="flex flex-wrap items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setActiveFolder("all")}
+                  className={`px-1.5 py-0.5 rounded text-[10px] border transition-colors ${
+                    activeFolder === "all"
+                      ? "bg-[#2563EB] text-white border-[#2563EB]"
+                      : `border-slate-300 dark:border-slate-700 ${subtleText}`
+                  }`}
+                >
+                  <Inbox className="w-3 h-3 inline mr-0.5" />
+                  全部
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveFolder("none")}
+                  className={`px-1.5 py-0.5 rounded text-[10px] border transition-colors ${
+                    activeFolder === "none"
+                      ? "bg-[#2563EB] text-white border-[#2563EB]"
+                      : `border-slate-300 dark:border-slate-700 ${subtleText}`
+                  }`}
+                >
+                  未分组
+                </button>
+                {folders.map((f) => (
+                  <span key={f.id} className="inline-flex items-center">
+                    <button
+                      type="button"
+                      onClick={() => setActiveFolder(f.id)}
+                      className={`px-1.5 py-0.5 rounded-l text-[10px] border border-r-0 transition-colors ${
+                        activeFolder === f.id
+                          ? "bg-[#2563EB] text-white border-[#2563EB]"
+                          : `border-slate-300 dark:border-slate-700 ${subtleText}`
+                      }`}
+                      title={`${f.name}（${f.conversationCount}）`}
+                    >
+                      <Folder className="w-3 h-3 inline mr-0.5" />
+                      {f.name}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteFolder(f)}
+                      className={`px-1 py-0.5 rounded-r text-[10px] border border-slate-300 dark:border-slate-700 ${subtleText} hover:text-[#DC2626]`}
+                      aria-label={`删除文件夹 ${f.name}`}
+                      title="删除文件夹"
+                    >
+                      <X className="w-2.5 h-2.5" />
+                    </button>
+                  </span>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setFolderFormOpen((v) => !v)}
+                  className={`p-1 rounded border border-slate-300 dark:border-slate-700 ${subtleText} hover:text-[#2563EB]`}
+                  aria-label="新建文件夹"
+                  title="新建文件夹"
+                >
+                  <FolderPlus className="w-3 h-3" />
+                </button>
+              </div>
+              {folderFormOpen && (
+                <form onSubmit={handleCreateFolder} className="flex items-center gap-1">
+                  <input
+                    autoFocus
+                    value={folderName}
+                    onChange={(e) => setFolderName(e.target.value)}
+                    placeholder="文件夹名称"
+                    className={`flex-1 min-w-0 px-2 py-1 rounded text-[11px] bg-transparent border focus:outline-none focus:border-[#2563EB] ${
+                      darkMode ? "border-slate-700" : "border-slate-300"
+                    }`}
+                  />
+                  <button
+                    type="submit"
+                    className="px-1.5 py-1 rounded bg-[#2563EB] text-white text-[10px]"
+                  >
+                    创建
+                  </button>
+                </form>
+              )}
+            </div>
+          )}
           <div className="space-y-0.5">
             {filteredConversations.length === 0 ? (
               <p className={`px-2 text-xs py-2 ${subtleText}`}>
-                {searchText ? "没有匹配的对话" : "暂无历史对话"}
+                {searchText ? t(language, "nav.noMatch") : t(language, "nav.empty")}
               </p>
             ) : (
               filteredConversations.map((conv) => {
@@ -351,8 +569,25 @@ export function Sidebar() {
                           置顶
                         </span>
                       )}
+                      {conv.tag && (
+                        <span className="shrink-0 px-1 py-0.5 rounded text-[9px] bg-[#059669]/15 text-[#059669]">
+                          {conv.tag}
+                        </span>
+                      )}
                     </button>
                     <div className="flex items-center pr-1 opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100 transition-opacity shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openOrganize(conv);
+                        }}
+                        className="p-1 rounded hover:bg-slate-500/20 text-slate-400 hover:text-[#2563EB]"
+                        aria-label="整理会话（文件夹/标签）"
+                        title="整理：文件夹 / 标签"
+                      >
+                        <FolderInput className="w-3 h-3" />
+                      </button>
                       <button
                         type="button"
                         onClick={(e) => {
@@ -396,6 +631,33 @@ export function Sidebar() {
               })
             )}
           </div>
+          {/* 消息内容级搜索结果 */}
+          {(searchingHits || hits.length > 0) && (
+            <div className="mt-2 pt-2 border-t border-inherit space-y-1">
+              <div className={`text-[10px] uppercase tracking-wider ${subtleText}`}>
+                消息命中 {hits.length}
+              </div>
+              {searchingHits && <p className={`text-[10px] ${subtleText}`}>搜索中...</p>}
+              {hits.slice(0, 8).map((hit) => (
+                <button
+                  key={`hit-${hit.messageId}`}
+                  type="button"
+                  onClick={() => {
+                    handleSelectConversation(hit.conversationId);
+                    setSearchText("");
+                  }}
+                  className={`w-full text-left px-2 py-1.5 rounded-lg transition-colors ${hoverItem}`}
+                >
+                  <div className="truncate text-[11px] font-medium">
+                    {hit.title || `对话 #${hit.conversationId}`}
+                  </div>
+                  <div className={`text-[10px] leading-snug line-clamp-2 ${subtleText}`}>
+                    {hit.snippet}
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Compact User & Theme Footer */}
@@ -412,6 +674,14 @@ export function Sidebar() {
             <span className="truncate font-medium">{username || "未登录"}</span>
           </Link>
           <div className="flex items-center gap-0.5 shrink-0 relative">
+            <button
+              onClick={() => setShortcutsOpen(true)}
+              className={`min-w-[48px] min-h-[48px] lg:min-w-[36px] lg:min-h-[36px] rounded-xl flex items-center justify-center transition-colors ${hoverItem}`}
+              aria-label="键盘快捷键"
+              title="键盘快捷键（Shift+?）"
+            >
+              <Keyboard className="w-4 h-4" />
+            </button>
             <button
               onClick={() => setThemeMenuOpen((v) => !v)}
               className={`min-w-[48px] min-h-[48px] lg:min-w-[36px] lg:min-h-[36px] rounded-xl flex items-center justify-center transition-colors ${hoverItem}`}
@@ -456,6 +726,27 @@ export function Sidebar() {
                       <span>{label}</span>
                     </button>
                   ))}
+                  <div className="my-1 border-t border-inherit" />
+                  <div className={`px-2.5 py-1 text-[10px] ${subtleText}`}>{t(language, "nav.language")}</div>
+                  <div className="flex items-center gap-1 px-1 pb-1">
+                    {(["zh", "en"] as const).map((lang) => (
+                      <button
+                        key={lang}
+                        type="button"
+                        onClick={() => {
+                          setLanguage(lang);
+                          setThemeMenuOpen(false);
+                        }}
+                        className={`flex-1 px-2 py-1 rounded-lg text-[11px] transition-colors ${
+                          language === lang
+                            ? "bg-[#2563EB] text-white"
+                            : `${subtleText} hover:bg-slate-500/10`
+                        }`}
+                      >
+                        {lang === "zh" ? "中文" : "English"}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </>
             )}
@@ -484,6 +775,100 @@ export function Sidebar() {
           })}
         </div>
       </aside>
+
+      {/* 会话整理：文件夹与标签 */}
+      {organizeTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]">
+          <div className={`w-full max-w-sm rounded-2xl border p-5 space-y-3 shadow-2xl ${panelBg}`}>
+            <div className="flex items-center justify-between border-b border-inherit pb-2.5">
+              <h3 className="text-sm font-semibold truncate">
+                整理会话 · {organizeTarget.title || `对话 #${organizeTarget.id}`}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setOrganizeTarget(null)}
+                className="p-1 rounded-lg hover:bg-slate-500/10"
+                aria-label="关闭整理会话"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <label className="text-xs space-y-1 block">
+              <span className={subtleText}>文件夹</span>
+              <select
+                value={organizeFolder ?? ""}
+                onChange={(e) => setOrganizeFolder(e.target.value ? Number(e.target.value) : null)}
+                className="w-full px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+              >
+                <option value="">未分组</option>
+                {folders.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="text-xs space-y-1 block">
+              <span className={subtleText}>标签（可选，最多 16 字）</span>
+              <input
+                value={organizeTag}
+                maxLength={16}
+                onChange={(e) => setOrganizeTag(e.target.value)}
+                placeholder="如：报销、入职、产品"
+                className="w-full px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+              />
+            </label>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setOrganizeTarget(null)}
+                className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-500/10"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveOrganize}
+                className="px-4 py-1.5 text-xs font-medium rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white"
+              >
+                保存
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 快捷键说明 */}
+      {shortcutsOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]"
+          onClick={() => setShortcutsOpen(false)}
+        >
+          <div
+            className={`w-full max-w-sm rounded-2xl border p-5 space-y-3 shadow-2xl ${panelBg}`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-inherit pb-2.5">
+              <h3 className="text-sm font-semibold">键盘快捷键</h3>
+              <button
+                type="button"
+                onClick={() => setShortcutsOpen(false)}
+                className="p-1 rounded-lg hover:bg-slate-500/10"
+                aria-label="关闭快捷键说明"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <ul className="text-xs space-y-2">
+              <li className="flex items-center justify-between"><span>聚焦会话搜索</span><kbd className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 font-mono text-[10px]">Ctrl / ⌘ + K</kbd></li>
+              <li className="flex items-center justify-between"><span>新建对话</span><kbd className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 font-mono text-[10px]">Ctrl / ⌘ + J</kbd></li>
+              <li className="flex items-center justify-between"><span>发送消息</span><kbd className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 font-mono text-[10px]">Enter</kbd></li>
+              <li className="flex items-center justify-between"><span>输入框换行</span><kbd className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 font-mono text-[10px]">Shift + Enter</kbd></li>
+              <li className="flex items-center justify-between"><span>快捷键说明</span><kbd className="px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 font-mono text-[10px]">Shift + ?</kbd></li>
+            </ul>
+          </div>
+        </div>
+      )}
 
       {/* B-12：自定义确认框替代原生 confirm */}
       <ConfirmDialog

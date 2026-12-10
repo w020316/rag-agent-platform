@@ -21,6 +21,9 @@ export interface KbDocument {
   totalChunks?: number;
   errorMessage?: string;
   createdAt?: string;
+  /** 文档版本：同名词覆盖更新时递增 */
+  version?: number;
+  updatedAt?: string;
 }
 
 export interface Citation {
@@ -44,6 +47,8 @@ export interface Conversation {
   title: string;
   kbId: number | null;
   pinned?: boolean;
+  folderId?: number | null;
+  tag?: string | null;
   /** 分享 token（为空表示未分享） */
   shareToken?: string | null;
   createdAt: string;
@@ -146,11 +151,96 @@ export interface ApiKeyItem {
 
 export interface UserProfile {
   username: string;
+  nickname?: string;
+  avatar?: string;
   email: string;
   role: string;
   /** 租户内角色：OWNER / ADMIN / MEMBER / VIEWER */
   tenantRole?: string;
   tenantId: number;
+}
+
+export interface ConversationFolder {
+  id: number;
+  name: string;
+  conversationCount: number;
+  createdAt?: string | null;
+}
+
+export interface MessageSearchHit {
+  messageId: number;
+  conversationId: number;
+  title: string;
+  snippet: string;
+  createdAt?: string | null;
+}
+
+export interface SharedConversationInfo {
+  token: string;
+  expiresAt?: string | null;
+  hasPassword?: boolean;
+  viewCount?: number;
+  lastViewedAt?: string | null;
+}
+
+export interface ShareListItem extends Conversation {
+  shareExpiresAt?: string | null;
+  shareViewCount?: number;
+  shareLastViewedAt?: string | null;
+  hasPassword?: boolean;
+}
+
+export interface EvalBatchItem {
+  id: number;
+  query: string;
+  expectedChunkIds: number[];
+  hitChunkIds: number[];
+  precisionK?: number | null;
+  mrr?: number | null;
+  latencyMs?: number;
+}
+
+export interface EvalBatch {
+  id: number;
+  name: string;
+  kbId?: number | null;
+  topK: number;
+  itemCount: number;
+  avgPrecision?: number | null;
+  avgMrr?: number | null;
+  createdAt?: string | null;
+  items?: EvalBatchItem[];
+}
+
+export interface TenantRow {
+  tenantId: number;
+  ownerName?: string | null;
+  members: number;
+  kbCount: number;
+  docCount: number;
+  conversationCount: number;
+  lastActiveAt?: string | null;
+}
+
+export interface SessionInfo {
+  id: number;
+  userAgent?: string | null;
+  ip?: string | null;
+  createdAt?: string | null;
+  lastSeenAt?: string | null;
+  current: boolean;
+}
+
+export interface AdminHealth {
+  startedAt: string;
+  uptimeSeconds: number;
+  totalRequests: number;
+  failedRequests: number;
+  failureRate: number;
+  failedByPath: Record<string, number>;
+  dbUp: boolean;
+  traceCount24h: number;
+  avgLatencyMs24h: number;
 }
 
 export interface AuditLogItem {
@@ -176,10 +266,14 @@ export interface TrendPoint {
 export interface TenantMember {
   id: number;
   username: string;
+  nickname?: string | null;
+  avatar?: string | null;
   email?: string | null;
   role: string;
   tenantRole: string;
   disabled: boolean;
+  conversationCount?: number;
+  messageCount?: number;
   createdAt?: string | null;
   lastLoginAt?: string | null;
 }
@@ -188,6 +282,8 @@ export interface TenantInvite {
   id: number;
   code: string;
   role: string;
+  note?: string | null;
+  department?: string | null;
   createdAt?: string | null;
   expiresAt?: string | null;
 }
@@ -284,14 +380,16 @@ async function request<T>(path: string, options: RequestInit = {}, opts: { withA
       window.dispatchEvent(new Event("nexusrag:unauthorized"));
     }
     const text = await res.text();
+    const requestId = res.headers.get("X-Request-Id");
     let json: { code?: number; message?: string; data?: T };
     try {
       json = JSON.parse(text);
     } catch {
-      throw new Error(res.ok ? "响应格式异常" : `服务暂不可用 (${res.status})`);
+      throw new Error((res.ok ? "响应格式异常" : `服务暂不可用 (${res.status})`)
+        + (requestId ? `（请求 ID: ${requestId}）` : ""));
     }
     if (json.code !== 200) {
-      throw new Error(json.message || "请求失败");
+      throw new Error((json.message || "请求失败") + (requestId ? `（请求 ID: ${requestId}）` : ""));
     }
     return json.data as T;
   } finally {
@@ -384,10 +482,40 @@ export const api = {
       body: JSON.stringify({ oldPassword, newPassword }),
     }),
 
-  updateProfile: (email: string) =>
-    request<{ username: string; email: string }>("/api/auth/profile", {
+  updateProfile: (data: { email?: string; nickname?: string; avatar?: string }) =>
+    request<{ username: string; nickname?: string; avatar?: string; email: string }>("/api/auth/profile", {
       method: "PUT",
-      body: JSON.stringify({ email }),
+      body: JSON.stringify(data),
+    }),
+
+  sessions: () => request<SessionInfo[]>("/api/auth/sessions"),
+
+  myAuditLogs: (params: { page?: number; size?: number } = {}) => {
+    const search = new URLSearchParams();
+    if (params.page) search.set("page", String(params.page));
+    if (params.size) search.set("size", String(params.size));
+    const qs = search.toString();
+    return request<{ items: AuditLogItem[]; total: number; page: number; size: number }>(
+      `/api/auth/audit-logs${qs ? `?${qs}` : ""}`
+    );
+  },
+
+  revokeSession: (id: number) =>
+    request<void>(`/api/auth/sessions/${id}`, { method: "DELETE" }),
+
+  revokeOtherSessions: () =>
+    request<{ revoked: number }>("/api/auth/sessions", { method: "DELETE" }),
+
+  forgotPassword: (account: string) =>
+    request<{ mailConfigured: boolean; emailSent: boolean; message: string }>("/api/auth/forgot", {
+      method: "POST",
+      body: JSON.stringify({ account }),
+    }),
+
+  resetPassword: (token: string, newPassword: string) =>
+    request<void>("/api/auth/reset-password", {
+      method: "POST",
+      body: JSON.stringify({ token, newPassword }),
     }),
 
   deleteAccount: () => request<void>("/api/auth/account", { method: "DELETE" }),
@@ -418,16 +546,51 @@ export const api = {
   adminStats: (range: "all" | "7d" | "30d" = "all") =>
     request<Record<string, string | number>>(`/api/admin/stats?range=${range}`),
   adminTrend: (days: 7 | 30 = 7) => request<TrendPoint[]>(`/api/admin/stats/trend?days=${days}`),
-  adminAuditLogs: (params: { page?: number; size?: number; action?: string } = {}) => {
+  adminAuditLogs: (params: {
+    page?: number;
+    size?: number;
+    action?: string;
+    q?: string;
+    from?: string;
+    to?: string;
+  } = {}) => {
     const search = new URLSearchParams();
     if (params.page) search.set("page", String(params.page));
     if (params.size) search.set("size", String(params.size));
     if (params.action) search.set("action", params.action);
+    if (params.q) search.set("q", params.q);
+    if (params.from) search.set("from", params.from);
+    if (params.to) search.set("to", params.to);
     const qs = search.toString();
     return request<{ items: AuditLogItem[]; total: number; page: number; size: number }>(
       `/api/admin/audit-logs${qs ? `?${qs}` : ""}`
     );
   },
+  adminTenants: (params: { q?: string; page?: number; size?: number } = {}) => {
+    const search = new URLSearchParams();
+    if (params.q) search.set("q", params.q);
+    if (params.page) search.set("page", String(params.page));
+    if (params.size) search.set("size", String(params.size));
+    const qs = search.toString();
+    return request<{ items: TenantRow[]; total: number; page: number; size: number }>(
+      `/api/admin/tenants${qs ? `?${qs}` : ""}`
+    );
+  },
+  adminBatchUsers: (action: "disable" | "enable" | "delete", ids: number[]) =>
+    request<{ affected: number; skipped: string[] }>("/api/admin/users/batch", {
+      method: "POST",
+      body: JSON.stringify({ action, ids }),
+    }),
+  adminConfig: () =>
+    request<{ minScore: number; rateLimitPerMinute: number; chatModel?: string; embeddingModel?: string }>(
+      "/api/admin/config"
+    ),
+  adminUpdateConfig: (data: { minScore?: number; rateLimitPerMinute?: number }) =>
+    request<{ minScore: number; rateLimitPerMinute: number; chatModel?: string; embeddingModel?: string }>(
+      "/api/admin/config",
+      { method: "PUT", body: JSON.stringify(data) }
+    ),
+  adminHealth: () => request<AdminHealth>("/api/admin/health"),
   adminSetUserStatus: (userId: number, disabled: boolean) =>
     request<{ id: number; disabled: boolean }>(`/api/admin/users/${userId}/status`, {
       method: "PATCH",
@@ -472,14 +635,56 @@ export const api = {
       method: "DELETE",
     }),
 
-  uploadDoc: (kbId: number, file: File) => {
+  uploadDoc: (kbId: number, file: File, overwrite = false) => {
     const formData = new FormData();
     formData.append("file", file);
-    return request<KbDocument>(`/api/kb/${kbId}/documents`, {
+    return request<KbDocument>(`/api/kb/${kbId}/documents${overwrite ? "?overwrite=true" : ""}`, {
       method: "POST",
       body: formData,
     });
   },
+
+  batchMoveDocuments: (kbId: number, docIds: number[], targetKbId: number) =>
+    request<{ moved: number }>(`/api/kb/${kbId}/documents/batch-move`, {
+      method: "POST",
+      body: JSON.stringify({ docIds, targetKbId }),
+    }),
+
+  batchReindexDocuments: (kbId: number, docIds: number[]) =>
+    request<{ submitted: number }>(`/api/kb/${kbId}/documents/batch-reindex`, {
+      method: "POST",
+      body: JSON.stringify({ docIds }),
+    }),
+
+  /* ---------------- 大文件分片上传（断点续传） ---------------- */
+  initChunkedUpload: (kbId: number, fileName: string, fileSize: number, totalParts: number) =>
+    request<{ uploadId: string; fileName: string; totalParts: number; uploadedParts: number[] }>(
+      `/api/kb/${kbId}/uploads`,
+      { method: "POST", body: JSON.stringify({ fileName, fileSize, totalParts }) }
+    ),
+
+  resumeChunkedUpload: (kbId: number, fileName: string, fileSize: number) =>
+    request<{ uploadId: string; fileName: string; totalParts: number; uploadedParts: number[] } | null>(
+      `/api/kb/${kbId}/uploads/resume?fileName=${encodeURIComponent(fileName)}&fileSize=${fileSize}`
+    ),
+
+  uploadChunk: (kbId: number, uploadId: string, index: number, chunk: Blob) => {
+    const formData = new FormData();
+    formData.append("file", chunk, `part-${index}`);
+    return request<{ index: number; uploadedParts: number[] }>(
+      `/api/kb/${kbId}/uploads/${uploadId}/parts/${index}`,
+      { method: "PUT", body: formData }
+    );
+  },
+
+  completeChunkedUpload: (kbId: number, uploadId: string, overwrite = false) =>
+    request<KbDocument>(
+      `/api/kb/${kbId}/uploads/${uploadId}/complete${overwrite ? "?overwrite=true" : ""}`,
+      { method: "POST" }
+    ),
+
+  cancelChunkedUpload: (kbId: number, uploadId: string) =>
+    request<void>(`/api/kb/${kbId}/uploads/${uploadId}`, { method: "DELETE" }),
 
   renameDocument: (kbId: number, docId: number, fileName: string) =>
     request<KbDocument>(`/api/kb/${kbId}/documents/${docId}`, {
@@ -557,32 +762,93 @@ export const api = {
     }),
 
   /* ---------------- 会话分享（只读公开页） ---------------- */
-  shareConversation: (id: number) =>
-    request<{ token: string }>(`/api/conversations/${id}/share`, { method: "POST" }),
+  shareConversation: (id: number, options: { expiresInHours?: number | null; password?: string | null } = {}) =>
+    request<SharedConversationInfo>(`/api/conversations/${id}/share`, {
+      method: "POST",
+      body: JSON.stringify(options),
+    }),
 
   unshareConversation: (id: number) =>
     request<void>(`/api/conversations/${id}/share`, { method: "DELETE" }),
 
-  getSharedConversation: (token: string) =>
+  listShares: () => request<ShareListItem[]>("/api/conversations/shares"),
+
+  getSharedConversation: (token: string, password?: string) =>
     request<{
       title: string;
       createdAt?: string | null;
+      expiresAt?: string | null;
       messages: Array<{
         role: "user" | "assistant";
         content: string;
         citations?: Citation[];
+        toolCalls?: ToolCallEvent[];
         createdAt?: string | null;
       }>;
-    }>(`/api/share/${encodeURIComponent(token)}`, {}, { withAuth: false }),
+    }>(
+      `/api/share/${encodeURIComponent(token)}${password ? `?password=${encodeURIComponent(password)}` : ""}`,
+      {},
+      { withAuth: false }
+    ),
+
+  /* ---------------- 会话文件夹 / 标签 / 消息搜索 ---------------- */
+  listFolders: () => request<ConversationFolder[]>("/api/conversations/folders"),
+
+  createFolder: (name: string) =>
+    request<ConversationFolder>("/api/conversations/folders", {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    }),
+
+  renameFolder: (id: number, name: string) =>
+    request<ConversationFolder>(`/api/conversations/folders/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ name }),
+    }),
+
+  deleteFolder: (id: number) =>
+    request<void>(`/api/conversations/folders/${id}`, { method: "DELETE" }),
+
+  moveConversationToFolder: (id: number, folderId: number | null) =>
+    request<Conversation>(`/api/conversations/${id}/folder`, {
+      method: "PATCH",
+      body: JSON.stringify({ folderId }),
+    }),
+
+  setConversationTag: (id: number, tag: string | null) =>
+    request<Conversation>(`/api/conversations/${id}/tag`, {
+      method: "PATCH",
+      body: JSON.stringify({ tag }),
+    }),
+
+  searchMessages: (q: string) =>
+    request<MessageSearchHit[]>(`/api/conversations/search?q=${encodeURIComponent(q)}`),
 
   /* ---------------- 团队协作（租户成员与邀请） ---------------- */
-  tenantMembers: () => request<TenantMember[]>("/api/tenant/members"),
+  tenantMembers: (params: { q?: string; page?: number; size?: number } = {}) => {
+    const search = new URLSearchParams();
+    if (params.q) search.set("q", params.q);
+    if (params.page) search.set("page", String(params.page));
+    if (params.size) search.set("size", String(params.size));
+    const qs = search.toString();
+    return request<{ items: TenantMember[]; total: number; page: number; size: number }>(
+      `/api/tenant/members${qs ? `?${qs}` : ""}`
+    );
+  },
 
-  createTenantInvite: (role: string, expiresInHours: number) =>
-    request<{ id: number; code: string; role: string; expiresInHours: number }>("/api/tenant/invites", {
-      method: "POST",
-      body: JSON.stringify({ role, expiresInHours }),
-    }),
+  createTenantInvite: (
+    role: string,
+    expiresInHours: number,
+    note?: string,
+    department?: string
+  ) =>
+    request<{ id: number; code: string; role: string; expiresInHours: number; note?: string; department?: string }>(
+      "/api/tenant/invites",
+      {
+        method: "POST",
+        body: JSON.stringify({ role, expiresInHours, note, department }),
+      }
+    ),
 
   tenantInvites: () => request<TenantInvite[]>("/api/tenant/invites"),
 
@@ -667,6 +933,28 @@ export const api = {
 
   deleteEvaluation: (id: number) => request<void>(`/api/evaluations/${id}`, { method: "DELETE" }),
 
+  runEvalBatch: (data: {
+    name: string;
+    kbId: number;
+    topK: number;
+    items: Array<{ query: string; expectedChunkIds: number[] }>;
+  }) => request<EvalBatch>("/api/evaluations/batch", { method: "POST", body: JSON.stringify(data) }),
+
+  listEvalBatches: () => request<EvalBatch[]>("/api/evaluations/batches"),
+
+  getEvalBatch: (id: number) => request<EvalBatch>(`/api/evaluations/batches/${id}`),
+
+  deleteEvalBatch: (id: number) =>
+    request<void>(`/api/evaluations/batches/${id}`, { method: "DELETE" }),
+
+  compareEvalBatches: (left: number, right: number) =>
+    request<{
+      left: EvalBatch;
+      right: EvalBatch;
+      precisionDelta: number;
+      mrrDelta: number;
+    }>(`/api/evaluations/batches/compare?left=${left}&right=${right}`),
+
   /* ---------------- 开放 API Key（M-12） ---------------- */
   listApiKeys: () => request<ApiKeyItem[]>("/api/keys"),
 
@@ -679,6 +967,30 @@ export const api = {
   revokeApiKey: (id: number) => request<void>(`/api/keys/${id}`, { method: "DELETE" }),
 };
 
+/** 下载/预览原文档：携带鉴权头获取 Blob（header 模式下 <a href> 无法带 Token） */
+export async function fetchDocumentBlob(kbId: number, docId: number, download = false): Promise<Blob> {
+  const headers: Record<string, string> = {};
+  if (getAuthMode() === "header") {
+    const token = getLegacyToken();
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+  }
+  const res = await fetch(
+    `${API_BASE}/api/kb/${kbId}/documents/${docId}/file?download=${download ? "true" : "false"}`,
+    { headers, credentials: "include" }
+  );
+  if (!res.ok) {
+    let message = `获取原文档失败 (${res.status})`;
+    try {
+      const parsed = JSON.parse(await res.text());
+      if (parsed?.message) message = parsed.message;
+    } catch {
+      // keep fallback
+    }
+    throw new Error(message);
+  }
+  return res.blob();
+}
+
 export async function streamChat(
   kbId: number | null,
   question: string,
@@ -688,6 +1000,8 @@ export async function streamChat(
     onToolCall?: (toolCall: ToolCallEvent) => void;
     onDone: () => void;
     onError: (err: string) => void;
+    /** 检索元信息：阈值 / 概览模式 / 命中数 */
+    onMeta?: (meta: { minScore: number; mode: string; citedCount: number }) => void;
   },
   signal?: AbortSignal,
   conversationId?: number | null,
@@ -755,6 +1069,8 @@ export async function streamChat(
 
     if (eventName === "citations") {
       callbacks.onCitations(JSON.parse(dataStr));
+    } else if (eventName === "meta") {
+      callbacks.onMeta?.(JSON.parse(dataStr));
     } else if (eventName === "tool_call") {
       callbacks.onToolCall?.(JSON.parse(dataStr));
     } else if (eventName === "error") {
