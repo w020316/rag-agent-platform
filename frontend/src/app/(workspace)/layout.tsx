@@ -11,8 +11,20 @@ import {
 } from "../../stores/useWorkspaceStore";
 import { api } from "../../lib/api";
 
-const CHANGELOG_VERSION = "v1.9.0";
+const CHANGELOG_VERSION = "v2.1.0";
 const CHANGELOG_ITEMS = [
+  {
+    version: "v2.1.0",
+    date: "2026-12-10",
+    notes: [
+      "问答：TopK 新增 Top-3 / Top-5 档位；新增「高级」参数区，可按需调整本次提问的相关性阈值",
+      "个人中心：修改密码新增逐项行内校验（原密码 / 新密码规则 / 两次确认一致），不再静默无响应",
+      "知识库：创建时名称为空立即提示并红框标注",
+      "团队：邀请成员新增「使用步骤」说明；成员未填写邮箱时悬停给出补充指引",
+      "登录：密码规则提示统一，明确注册账号为 6 位以上字母+数字",
+      "帮助：新增 MCP 工具注册流程与检索参数调整说明",
+    ],
+  },
   {
     version: "v1.9.0",
     date: "2026-12-10",

@@ -237,6 +237,12 @@ export default function TeamPage() {
         {showInviteForm && canManage && (
           <form onSubmit={handleCreateInvite} className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
             <div className="text-xs font-semibold">生成邀请码</div>
+            {/* 缺失内容 #5：邀请使用步骤说明，明确「仅邀请链接、无邮件直发」 */}
+            <ol className={`text-[11px] leading-relaxed space-y-0.5 list-decimal list-inside ${subtleText}`}>
+              <li>选择角色与有效期后点击「生成邀请码」；</li>
+              <li>复制生成的邀请链接，通过任意渠道（微信 / 邮件等）发给同事（平台暂不支持站内邮件直发）；</li>
+              <li>同事打开链接进入注册页，邀请码自动带入，设置用户名密码后即自动加入团队并共享知识库与工具。</li>
+            </ol>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="text-[11px] space-y-1 block">
                 <span className={subtleText}>加入后的角色</span>
@@ -356,7 +362,12 @@ export default function TeamPage() {
                           <span className={`ml-1 text-[10px] ${subtleText}`}>（我）</span>
                         )}
                       </td>
-                      <td className={`py-2.5 pr-4 ${subtleText}`}>{m.email || "-"}</td>
+                      <td
+                        className={`py-2.5 pr-4 ${subtleText}`}
+                        title={m.email ? m.email : "该成员未填写邮箱，可在个人中心补充后展示"}
+                      >
+                        {m.email || "-"}
+                      </td>
                       <td className="py-2.5 pr-4">
                         {isOwner && me?.username !== m.username && m.tenantRole !== "OWNER" ? (
                           <select

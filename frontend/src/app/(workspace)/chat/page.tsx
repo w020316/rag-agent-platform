@@ -107,6 +107,9 @@ export default function ChatPage() {
   const [input, setInput] = useState("");
   const [topK, setTopK] = useState(4);
   const [carryHistory, setCarryHistory] = useState(true);
+  /** 高级参数折叠区（缺失内容 #10）：相关性阈值，null = 跟随服务端默认（当前 0.20） */
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [minScore, setMinScore] = useState<number | null>(null);
   const [coldStartHint, setColdStartHint] = useState(false);
   const [expandedCitations, setExpandedCitations] = useState<Record<string, boolean>>({});
   const [activeCitationKey, setActiveCitationKey] = useState<string | null>(null);
@@ -404,7 +407,9 @@ export default function ChatPage() {
         topK,
         carryHistory,
         // 重试/重新生成时不再重复落库用户消息（严重 #4）
-        opts?.isRetry ? false : undefined
+        opts?.isRetry ? false : undefined,
+        // 高级参数：本次请求的相关性阈值（缺失内容 #10），未设置时跟随服务端默认
+        minScore
       );
     } catch {
       clearTimeout(coldTimer);
@@ -1185,12 +1190,23 @@ ${rows}
                 title="TopK：每次检索召回的分块数量。召回后仍会按服务端相关性阈值（默认 0.20）过滤，低分块会被丢弃，因此实际引用数可能少于 TopK；可在「检索调试」页查看每个分块的得分"
                 className={`text-xs py-1 px-1.5 rounded-md bg-transparent focus:outline-none ${subtleText}`}
               >
-                {[1, 2, 4, 6, 8, 10, 12, 15, 20].map((k) => (
+                {[1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20].map((k) => (
                   <option key={k} value={k}>
                     Top-{k}
                   </option>
                 ))}
               </select>
+              {/* 缺失内容 #10：高级参数折叠区——相关性阈值与 TopK 档位说明 */}
+              <button
+                type="button"
+                onClick={() => setAdvancedOpen((v) => !v)}
+                aria-expanded={advancedOpen}
+                className={`text-xs inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md hover:bg-slate-500/10 transition-colors ${subtleText}`}
+                title="展开检索高级参数：相关性阈值"
+              >
+                高级 {advancedOpen ? "▾" : "▸"}
+                {minScore != null && <span className="text-[#2563EB]">·阈值 {minScore.toFixed(2)}</span>}
+              </button>
               <label
                 className={`flex items-center gap-1.5 text-xs cursor-pointer select-none ${subtleText}`}
                 title="开启后，Agent 携带最近多轮对话作为上下文；关闭则每次仅单轮问答"
@@ -1248,6 +1264,38 @@ ${rows}
               Enter 发送 · Shift+Enter 换行
             </span>
           </div>
+          {advancedOpen && (
+            <div className="flex flex-wrap items-center gap-3 px-2 pt-1 border-t border-inherit">
+              <label
+                className={`flex items-center gap-1.5 text-xs ${subtleText}`}
+                title="相关性阈值：低于该分数的检索分块不会进入回答。调低（如 0.05~0.15）更容易召回，调高（0.3 以上）更严格；可在「检索调试」页查看分块得分后决定"
+              >
+                相关性阈值
+                <select
+                  value={minScore ?? ""}
+                  onChange={(e) => setMinScore(e.target.value === "" ? null : Number(e.target.value))}
+                  aria-label="相关性阈值"
+                  className={`text-xs py-1 px-1.5 rounded-md bg-transparent focus:outline-none ${subtleText}`}
+                >
+                  <option value="">默认（服务端配置）</option>
+                  {[0.05, 0.1, 0.15, 0.3, 0.35, 0.5].map((v) => (
+                    <option key={v} value={v}>
+                      {v.toFixed(2)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {minScore != null && (
+                <button
+                  type="button"
+                  onClick={() => setMinScore(null)}
+                  className={`text-[11px] underline hover:no-underline ${subtleText}`}
+                >
+                  恢复默认
+                </button>
+              )}
+            </div>
+          )}
         </form>
       </div>
 

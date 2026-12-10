@@ -299,7 +299,9 @@ export default function LoginPage() {
             />
             {passwordInvalid && (
               <p className="text-[11px] text-red-400">
-                {authMode === "register" ? "密码至少需要 6 位" : "密码至少需要 4 位"}
+                {authMode === "register"
+                  ? "密码至少需要 6 位"
+                  : "密码至少需要 4 位（新注册账号为 6 位以上且含字母和数字）"}
               </p>
             )}
             {authMode === "register" && authForm.password.length > 0 && (

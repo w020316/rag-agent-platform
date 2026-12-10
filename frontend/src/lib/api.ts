@@ -1044,7 +1044,9 @@ export async function streamChat(
   topK?: number,
   carryHistory?: boolean,
   /** 重试/重新生成时传 false：后端不再重复落库用户消息（严重 #4） */
-  persistUserMessage?: boolean
+  persistUserMessage?: boolean,
+  /** 本次请求的相关性阈值（缺失内容 #10）：不传跟随服务端默认 */
+  minScore?: number | null
 ) {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -1066,6 +1068,7 @@ export async function streamChat(
       topK: topK ?? undefined,
       carryHistory: carryHistory ?? undefined,
       persistUserMessage: persistUserMessage === false ? false : undefined,
+      minScore: minScore ?? undefined,
     }),
     signal,
   });

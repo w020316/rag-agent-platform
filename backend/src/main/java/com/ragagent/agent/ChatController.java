@@ -58,6 +58,11 @@ public class ChatController {
         /** 兼容别名：前端或探测方传 convId 时等价于 conversationId */
         private Long convId;
         private Integer topK = 4;
+        /**
+         * 本次请求的相关性阈值（缺失内容 #10）：不传则跟随服务端运行时配置。
+         * 允许 0~1，前端「高级参数」折叠区可按需调低阈值以召回更多候选分块。
+         */
+        private Double minScore;
         /** 多轮上下文开关（M-9）：false 时不携带历史对话，仅单轮问答 */
         private Boolean carryHistory = true;
         /**
@@ -113,7 +118,10 @@ public class ChatController {
         List<HybridSearchService.RetrievedChunk> rawChunks;
         List<RerankService.RerankResult> reranked;
         List<HybridSearchService.RetrievedChunk> chunks;
-        double minScore = runtimeConfig.getMinScore();
+        // 请求级阈值优先（0~1 钳制），未传时跟随服务端运行时配置（缺失内容 #10）
+        double minScore = req.getMinScore() != null
+                ? Math.min(Math.max(req.getMinScore(), 0.0), 1.0)
+                : runtimeConfig.getMinScore();
         boolean overviewMode = false;
         try {
             if (req.getKbId() != null && isOverviewIntent(req.getQuestion())) {
