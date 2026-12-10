@@ -104,4 +104,19 @@ public class ApiKeyController {
         apiKeyMapper.updateById(update);
         return ApiResponse.ok(null);
     }
+
+    /** 永久删除已吊销的 Key（P2-19）：启用中的 Key 需先吊销，避免误删 */
+    @DeleteMapping("/{id}/purge")
+    public ApiResponse<Void> purge(@PathVariable Long id) {
+        ApiKey key = apiKeyMapper.selectById(id);
+        if (key == null || !key.getTenantId().equals(TenantContext.getTenantId())
+                || !key.getUserId().equals(TenantContext.getUserId())) {
+            throw new BizException(404, "API Key 不存在或无权限");
+        }
+        if (key.getRevoked() == null || !key.getRevoked()) {
+            throw new BizException(400, "请先吊销该 Key 再删除");
+        }
+        apiKeyMapper.deleteById(id);
+        return ApiResponse.ok(null);
+    }
 }

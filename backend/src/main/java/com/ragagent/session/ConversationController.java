@@ -157,6 +157,33 @@ public class ConversationController {
         ));
     }
 
+    @Data
+    public static class UpdateKbReq {
+        /** 会话绑定的知识库 ID；传 null 表示不使用知识库 */
+        private Long kbId;
+    }
+
+    /** 更新会话绑定的知识库（P0-1）：刷新/重进会话后选择器与实际检索口径保持一致 */
+    @PatchMapping("/{id}/kb")
+    public ApiResponse<Conversation> updateKb(@PathVariable Long id,
+                                              @RequestBody(required = false) UpdateKbReq req) {
+        Conversation conversation = conversationService.getConversation(
+                id, TenantContext.getTenantId(), TenantContext.getUserId());
+        Long kbId = req != null ? req.getKbId() : null;
+        if (kbId != null) {
+            Long exists = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM knowledge_base WHERE id = ? AND tenant_id = ?",
+                    Long.class, kbId, TenantContext.getTenantId());
+            if (exists == null || exists == 0) {
+                throw new com.ragagent.common.BizException(404, "知识库不存在或无权限");
+            }
+        }
+        jdbcTemplate.update("UPDATE conversation SET kb_id = ? WHERE id = ? AND user_id = ?",
+                kbId, id, TenantContext.getUserId());
+        conversation.setKbId(kbId);
+        return ApiResponse.ok(conversation);
+    }
+
     @DeleteMapping("/{id}")
     public ApiResponse<Void> delete(@PathVariable Long id) {
         conversationService.deleteConversation(

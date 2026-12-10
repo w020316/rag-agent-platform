@@ -93,6 +93,7 @@ export default function ChatPage() {
     knowledgeBases,
     selectedKbId,
     setSelectedKbId,
+    conversations,
     activeConversationId,
     setActiveConversationId,
     loadConversations,
@@ -212,6 +213,46 @@ export default function ChatPage() {
       cancelled = true;
     };
   }, [selectedKbId]);
+
+  // P0-1：会话绑定的知识库回填选择器。刷新/切换会话后选择器必须与实际检索口径一致，
+  // 否则追问会静默查错知识库。仅在会话列表中能找到该会话时同步，避免新建会话写入列表前的竞态。
+  useEffect(() => {
+    if (!activeConversationId) return;
+    const conv = conversations.find((c) => c.id === activeConversationId);
+    if (!conv) return;
+    const boundKbId = conv.kbId ?? null;
+    if (boundKbId !== selectedKbId) {
+      setSelectedKbId(boundKbId);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeConversationId, conversations]);
+
+  // 会话内切换知识库时同步持久化，保证刷新后选择器不跳回旧库
+  async function handleKbChange(value: string) {
+    const nextKbId = value ? Number(value) : null;
+    setSelectedKbId(nextKbId);
+    if (!activeConversationId) return;
+    try {
+      await api.updateConversationKb(activeConversationId, nextKbId);
+      loadConversations();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "同步会话知识库失败");
+    }
+  }
+
+  // 引用抽屉 / 分享面板支持 Esc 关闭（P1-9）
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key !== "Escape") return;
+      if (previewCitation) {
+        setPreviewCitation(null);
+      } else if (shareOpen && !shareBusy) {
+        setShareOpen(false);
+      }
+    }
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [previewCitation, shareOpen, shareBusy]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -549,12 +590,20 @@ ${rows}
       showToast("请先选择或创建会话后再分享", "error");
       return;
     }
+    // P1-4：访问密码 4-32 位，前端先校验并给出明确提示，避免 400 静默失败
+    const password = sharePassword.trim();
+    if (password && (password.length < 4 || password.length > 32)) {
+      const message = "访问密码需为 4-32 位字符";
+      setShareError(message);
+      showToast(message, "error");
+      return;
+    }
     setShareBusy(true);
     setShareError(null);
     try {
       const info = await api.shareConversation(activeConversationId, {
         expiresInHours: shareExpiry > 0 ? shareExpiry : null,
-        password: sharePassword.trim() || null,
+        password: password || null,
       });
       setShareInfo(info);
       setShareToken(info.token);
@@ -705,6 +754,10 @@ ${rows}
   const subtleText = darkMode ? "text-slate-400" : "text-slate-500";
   const currentKbName =
     knowledgeBases.find((k) => k.id === selectedKbId)?.name || "智能问答工作台";
+  const currentConversation = conversations.find((c) => c.id === activeConversationId);
+  const headerTitle = activeConversationId
+    ? currentConversation?.title || "新对话"
+    : "新对话";
   const selectedKbEmpty = selectedKbId != null && kbDocCount === 0;
 
   return (
@@ -725,9 +778,9 @@ ${rows}
             <Menu className="w-5 h-5" />
           </button>
           <div className="min-w-0">
-            <h1 className="text-sm font-semibold truncate">{currentKbName}</h1>
+            <h1 className="text-sm font-semibold truncate">{headerTitle}</h1>
             <p className={`text-[11px] truncate ${subtleText}`}>
-              混合检索 + 引用溯源 · SSE 实时流式输出
+              {currentKbName} · 混合检索 + 引用溯源 · SSE 实时流式输出
             </p>
           </div>
         </div>
@@ -991,6 +1044,11 @@ ${rows}
 
                     {msg.citations && msg.citations.length > 0 && (
                       <div className="space-y-2">
+                        {msg.toolCalls && msg.toolCalls.length > 0 && (
+                          <p className={`text-[10px] ${subtleText}`}>
+                            本轮由工具调用结果回答，下列引用来自同轮检索，仅供参考。
+                          </p>
+                        )}
                         <div className="flex flex-wrap items-center gap-1.5">
                           <button
                             type="button"
@@ -1062,9 +1120,9 @@ ${rows}
                                       Score {c.score.toFixed(4)}
                                     </span>
                                   </div>
-                                  <p className={`${subtleText} line-clamp-3 leading-relaxed`}>
-                                    {c.content}
-                                  </p>
+                                  <div className={`${subtleText} max-h-52 overflow-y-auto leading-relaxed`}>
+                                    <MarkdownView content={c.content} />
+                                  </div>
                                   <button
                                     type="button"
                                     onClick={() => setPreviewCitation(c)}
@@ -1143,9 +1201,7 @@ ${rows}
                 <Database className={`w-3.5 h-3.5 shrink-0 ${subtleText}`} />
                 <select
                   value={selectedKbId ?? ""}
-                  onChange={(e) =>
-                    setSelectedKbId(e.target.value ? Number(e.target.value) : null)
-                  }
+                  onChange={(e) => handleKbChange(e.target.value)}
                   aria-label="选择知识库"
                   title={
                     selectedKbId
@@ -1240,7 +1296,7 @@ ${rows}
                   阈值 {citationThreshold.toFixed(2)}
                 </span>
               )}
-              {retrievalMeta && (
+              {selectedKbId != null && retrievalMeta && (
                 <span className={`text-[11px] ${retrievalMeta.mode === "overview" ? "text-[#D97706]" : subtleText}`}>
                   {retrievalMeta.mode === "overview" ? "全库概览模式" : "混合检索"}
                   {" · 服务端阈值 "}
@@ -1301,7 +1357,12 @@ ${rows}
 
       {previewCitation && (
         <div className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-[1px]">
-          <div className={`w-full max-w-md h-full p-5 border-l flex flex-col gap-4 overflow-y-auto shadow-2xl ${cardBg}`}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="文档分块预览"
+            className={`w-full max-w-md h-full p-5 border-l flex flex-col gap-4 overflow-y-auto shadow-2xl ${cardBg}`}
+          >
             <div className="flex items-center justify-between border-b border-inherit pb-3">
               <div>
                 <h3 className="text-sm font-semibold">文档分块预览</h3>
@@ -1324,8 +1385,8 @@ ${rows}
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="text-xs leading-relaxed whitespace-pre-wrap flex-1">
-              {previewCitation.content}
+            <div className="text-xs leading-relaxed flex-1">
+              <MarkdownView content={previewCitation.content} />
             </div>
           </div>
         </div>
@@ -1333,7 +1394,12 @@ ${rows}
 
       {shareOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]">
-          <div className={`w-full max-w-lg max-h-[85vh] overflow-y-auto rounded-2xl border p-5 space-y-4 shadow-2xl ${cardBg}`}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="分享会话"
+            className={`w-full max-w-lg max-h-[85vh] overflow-y-auto rounded-2xl border p-5 space-y-4 shadow-2xl ${cardBg}`}
+          >
             <div className="flex items-center justify-between border-b border-inherit pb-3">
               <h3 className="text-sm font-semibold flex items-center gap-1.5">
                 <Share2 className="w-4 h-4 text-[#2563EB]" />
@@ -1368,6 +1434,7 @@ ${rows}
                 <input
                   value={sharePassword}
                   onChange={(e) => setSharePassword(e.target.value)}
+                  maxLength={32}
                   placeholder="留空表示不设密码"
                   className="w-full px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
                 />

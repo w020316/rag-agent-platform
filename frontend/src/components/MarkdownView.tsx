@@ -193,11 +193,11 @@ function renderInline(text: string, keyPrefix: string, ctx: InlineCtx): React.Re
               key={`${keyPrefix}-cit${idx++}`}
               type="button"
               onClick={() => ctx.onCitationClick?.(num)}
-              className="inline-block align-super mx-0.5 px-1.5 py-0 rounded-full text-[10px] font-semibold leading-none bg-[#2563EB]/15 text-[#2563EB] hover:bg-[#2563EB] hover:text-white transition-colors"
+              className="inline-flex align-super mx-0.5 px-1 py-0 rounded text-[9px] font-semibold leading-[1.35] border border-[#2563EB]/40 bg-[#2563EB]/10 text-[#2563EB] hover:bg-[#2563EB] hover:text-white transition-colors"
               aria-label={`查看引用来源 ${num}`}
               title={citation.fileName ? `${citation.fileName}（点击查看原文）` : "点击查看引用原文"}
             >
-              {num}
+              [{num}]
             </button>
           );
         } else {

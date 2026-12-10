@@ -229,7 +229,7 @@ export default function PublicHelpPage() {
             <li>如确认忘记密码，请联系团队所有者/管理员在「管理控制台 → 用户管理」中重置密码。</li>
             <li>重置后系统会生成一次性临时密码，请登录后立即在「个人中心」修改为自己的密码。</li>
             <li>无法联系管理员时，可发邮件至
-              <a href="mailto:1181264839@qq.com" className="text-[#2563EB] hover:underline mx-0.5">1181264839@qq.com</a>
+              <a href="mailto:support@nexusrag.app" className="text-[#2563EB] hover:underline mx-0.5">support@nexusrag.app</a>
               并附上用户名与注册时间。
             </li>
           </ol>
@@ -268,8 +268,8 @@ export default function PublicHelpPage() {
           <ul className="list-disc list-inside text-xs space-y-1">
             <li>
               邮件支持：
-              <a href="mailto:1181264839@qq.com" className="text-[#2563EB] hover:underline ml-1">
-                1181264839@qq.com
+              <a href="mailto:support@nexusrag.app" className="text-[#2563EB] hover:underline ml-1">
+                support@nexusrag.app
               </a>
             </li>
             <li className={subtleText}>平台功能问题请在反馈中附上：操作页面、时间点与问题截图，便于快速定位。</li>

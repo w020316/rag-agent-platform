@@ -581,7 +581,13 @@ export default function AdminPage() {
             {statItems.map(({ label, value }) => (
               <div key={label} className={`p-3 rounded-xl border ${darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"}`}>
                 <div className={`text-[11px] ${subtleText}`}>{label}</div>
-                <div className="text-lg font-semibold tabular-nums mt-0.5">{value ?? "-"}</div>
+                <div className="text-lg font-semibold tabular-nums mt-0.5">
+                  {statsLoading && !stats ? (
+                    <span className="inline-block h-5 w-10 align-middle rounded bg-slate-500/20 animate-pulse" aria-label="加载中" />
+                  ) : (
+                    value ?? "-"
+                  )}
+                </div>
               </div>
             ))}
           </div>
@@ -599,7 +605,13 @@ export default function AdminPage() {
               {rangeItems.map(({ label, value }) => (
                 <div key={label} className="px-2.5 py-2 rounded-lg border border-inherit">
                   <div className={`text-[10px] ${subtleText}`}>{label}</div>
-                  <div className="text-sm font-semibold tabular-nums">{value ?? "-"}</div>
+                  <div className="text-sm font-semibold tabular-nums">
+                    {statsLoading && !stats ? (
+                      <span className="inline-block h-4 w-8 align-middle rounded bg-slate-500/20 animate-pulse" aria-label="加载中" />
+                    ) : (
+                      value ?? "-"
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -745,31 +757,39 @@ export default function AdminPage() {
           ) : trend.length === 0 ? (
             <p className={`text-xs py-6 text-center ${subtleText}`}>暂无趋势数据</p>
           ) : (
-            <div className="overflow-x-auto">
-              <div className="flex items-end gap-1.5 h-36 min-w-full">
-                {trend.map((t, idx) => (
-                  <div
-                    key={t.date}
-                    className="flex flex-col items-center justify-end gap-0.5 min-w-[18px] flex-1"
-                    title={`${t.date}：消息 ${t.messages} · Traces ${t.traces} · 文档 ${t.docs} · 新增用户 ${t.users}`}
-                  >
-                    <div className="flex items-end gap-0.5 h-28">
-                      <div
-                        className="w-2 rounded-t bg-[#2563EB]/80"
-                        style={{ height: `${Math.max(2, (t.messages / trendMax) * 100)}%` }}
-                      />
-                      <div
-                        className="w-2 rounded-t bg-[#059669]/80"
-                        style={{ height: `${Math.max(2, (t.traces / trendMax) * 100)}%` }}
-                      />
+            <div className="flex gap-2">
+              {/* P2-20：补 Y 轴刻度，柱高有可读参照 */}
+              <div className={`h-28 flex flex-col justify-between text-[9px] tabular-nums text-right shrink-0 ${subtleText}`}>
+                <span>{trendMax}</span>
+                <span>{Math.round(trendMax / 2)}</span>
+                <span>0</span>
+              </div>
+              <div className="overflow-x-auto flex-1">
+                <div className="flex items-end gap-1.5 h-36 min-w-full">
+                  {trend.map((t, idx) => (
+                    <div
+                      key={t.date}
+                      className="flex flex-col items-center justify-end gap-0.5 min-w-[18px] flex-1"
+                      title={`${t.date}：消息 ${t.messages} · Traces ${t.traces} · 文档 ${t.docs} · 新增用户 ${t.users}`}
+                    >
+                      <div className="flex items-end gap-0.5 h-28">
+                        <div
+                          className="w-2 rounded-t bg-[#2563EB]/80"
+                          style={{ height: `${Math.max(2, (t.messages / trendMax) * 100)}%` }}
+                        />
+                        <div
+                          className="w-2 rounded-t bg-[#059669]/80"
+                          style={{ height: `${Math.max(2, (t.traces / trendMax) * 100)}%` }}
+                        />
+                      </div>
+                      {(trendDays === 7 || idx % 5 === 0) && (
+                        <span className={`text-[9px] tabular-nums ${subtleText}`}>
+                          {t.date.slice(5)}
+                        </span>
+                      )}
                     </div>
-                    {(trendDays === 7 || idx % 5 === 0) && (
-                      <span className={`text-[9px] tabular-nums ${subtleText}`}>
-                        {t.date.slice(5)}
-                      </span>
-                    )}
-                  </div>
-                ))}
+                  ))}
+                </div>
               </div>
             </div>
           )}

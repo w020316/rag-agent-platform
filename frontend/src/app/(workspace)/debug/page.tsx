@@ -415,7 +415,7 @@ export default function DebugPage() {
               </select>
             </div>
 
-            <div className="md:col-span-6">
+            <div className="md:col-span-5">
               <label htmlFor="debug-query" className={`block text-[11px] mb-1 ${subtleText}`}>
                 检索 Query
               </label>
@@ -428,7 +428,7 @@ export default function DebugPage() {
               />
             </div>
 
-            <div className="md:col-span-1">
+            <div className="md:col-span-2">
               <label htmlFor="debug-topk" className={`block text-[11px] mb-1 ${subtleText}`}>
                 TopK
               </label>
@@ -442,7 +442,7 @@ export default function DebugPage() {
                   setTopK(Math.max(1, Math.min(20, Number(e.target.value) || 5)))
                 }
                 aria-label="TopK：返回最相关的分块数量"
-                className="w-full px-2 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB] text-center tabular-nums"
+                className="w-full h-[38px] px-2 py-0 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB] text-center tabular-nums"
               />
             </div>
 
@@ -660,12 +660,12 @@ export default function DebugPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-inherit">
-                  {traces.map((t) => {
+                  {traces.map((t, traceIdx) => {
                     const tokens =
                       t.tokenUsage ??
                       ((t.promptTokens ?? 0) + (t.completionTokens ?? 0) || "-");
                     return (
-                      <tr key={t.id} className="hover:bg-slate-500/5 transition-colors">
+                      <tr key={`${t.id}-${traceIdx}`} className="hover:bg-slate-500/5 transition-colors">
                         <td className="py-2.5 pr-4 max-w-xs truncate font-medium">
                           {t.query}
                         </td>
@@ -689,7 +689,11 @@ export default function DebugPage() {
                             onClick={() => handleSaveEvalFromTrace(t)}
                             disabled={savingTraceId === t.id || !t.chunkIds || t.chunkIds.length === 0}
                             className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] hover:text-[#2563EB] disabled:opacity-40 text-[11px] inline-flex items-center gap-1 whitespace-nowrap"
-                            title="一键将该条问答沉淀为评估用例（命中分块默认标注为相关，可在评估历史中复核）"
+                            title={
+                              t.chunkIds && t.chunkIds.length > 0
+                                ? "一键将该条问答沉淀为评估用例（命中分块默认标注为相关，可在评估历史中复核）"
+                                : "该 Trace 未命中任何分块，无法沉淀为评估用例"
+                            }
                           >
                             <Save className="w-3 h-3" />
                             {savingTraceId === t.id ? "沉淀中..." : "沉淀"}
@@ -872,8 +876,8 @@ export default function DebugPage() {
                     <div
                       key={b.id}
                       className="flex-1 min-w-[6px] rounded-t bg-[#2563EB]/70"
-                      style={{ height: `${Math.max(4, (b.avgPrecision ?? 0) * 100)}%` }}
-                      title={`#${b.id} ${b.name}：Precision ${((b.avgPrecision ?? 0) * 100).toFixed(1)}% · MRR ${(b.avgMrr ?? 0).toFixed(2)}`}
+                      style={{ height: `${b.avgPrecision == null ? 2 : Math.max(4, b.avgPrecision * 100)}%` }}
+                      title={`#${b.id} ${b.name}：Precision ${b.avgPrecision != null ? `${(b.avgPrecision * 100).toFixed(1)}%` : "--（期望分块留空，未计入均值）"} · MRR ${b.avgMrr != null ? b.avgMrr.toFixed(2) : "--"}`}
                     />
                   ))}
               </div>
@@ -890,8 +894,9 @@ export default function DebugPage() {
                         #{b.id} {b.name}
                       </div>
                       <div className={`text-[10px] mt-0.5 tabular-nums ${subtleText}`}>
-                        {b.itemCount} 题 · Precision {((b.avgPrecision ?? 0) * 100).toFixed(1)}% · MRR{" "}
-                        {(b.avgMrr ?? 0).toFixed(2)} · {formatDateTime(b.createdAt)}
+                        {b.itemCount} 题 · Precision{" "}
+                        {b.avgPrecision != null ? `${(b.avgPrecision * 100).toFixed(1)}%` : "--"} · MRR{" "}
+                        {b.avgMrr != null ? b.avgMrr.toFixed(2) : "--"} · {formatDateTime(b.createdAt)}
                       </div>
                     </div>
                     <button

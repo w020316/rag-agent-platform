@@ -31,6 +31,7 @@ export default function KnowledgeBasePage() {
     setSelectedKbId,
     setSidebarOpen,
     showToast,
+    loadKnowledgeBases,
   } = useWorkspaceStore();
 
   const [docs, setDocs] = useState<KbDocument[]>([]);
@@ -98,12 +99,20 @@ export default function KnowledgeBasePage() {
   }, [previewDoc, originalPreview]);
 
   const docsLoadFailedRef = useRef(false);
+  /** 文档列表是否已完成一次加载：未完成时不要用 0 覆盖服务端统计 */
+  const [docsLoaded, setDocsLoaded] = useState(false);
+  /** 已加载文档列表对应的知识库 ID，避免切换 KB 时用旧列表覆盖新库统计 */
+  const [docsKbId, setDocsKbId] = useState<number | null>(null);
+  /** 分片上传取消标记 */
+  const uploadAbortRef = useRef(false);
 
   async function loadDocs(kbId: number) {
     try {
       const list = await api.listDocs(kbId);
       docsLoadFailedRef.current = false;
       setDocs(list);
+      setDocsLoaded(true);
+      setDocsKbId(kbId);
     } catch (err) {
       setDocs([]);
       // L-9：加载失败（可能为后端冷启动）给出统一可见提示；轮询期间只提示一次，避免 toast 刷屏
@@ -115,12 +124,25 @@ export default function KnowledgeBasePage() {
   }
 
   useEffect(() => {
+    setDocsLoaded(false);
+    setDocsKbId(null);
     if (selectedKbId) {
       loadDocs(selectedKbId);
     } else {
       setDocs([]);
     }
   }, [selectedKbId]);
+
+  // P1-3：文档列表是当前 KB 文档数的权威来源；同时回写知识库卡片，上传/删除后无需刷新
+  useEffect(() => {
+    if (!selectedKbId || !docsLoaded || docsKbId !== selectedKbId) return;
+    setKnowledgeBases(
+      knowledgeBases.map((kb) =>
+        kb.id === selectedKbId ? { ...kb, documentCount: docs.length } : kb
+      )
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [docs.length, docsLoaded, docsKbId, selectedKbId]);
 
   useEffect(() => {
     if (!selectedKbId) return;
@@ -163,16 +185,37 @@ export default function KnowledgeBasePage() {
       showToast(msg);
       return;
     }
+    // P1-10：分块参数显式校验，不再静默钳制后保存
+    if (!Number.isFinite(newKbChunkSize) || newKbChunkSize < 200 || newKbChunkSize > 2000) {
+      const msg = "分块大小需在 200–2000 字符之间";
+      setCreateKbError(msg);
+      showToast(msg, "error");
+      return;
+    }
+    if (
+      !Number.isFinite(newKbChunkOverlap) ||
+      newKbChunkOverlap < 0 ||
+      newKbChunkOverlap > Math.floor(newKbChunkSize / 2)
+    ) {
+      const msg = `分块重叠需在 0–${Math.floor(newKbChunkSize / 2)} 之间`;
+      setCreateKbError(msg);
+      showToast(msg, "error");
+      return;
+    }
     try {
       const kb = await api.createKb(newKbName.trim(), newKbDesc.trim(), newKbChunkSize, newKbChunkOverlap);
-      setKnowledgeBases([kb, ...knowledgeBases]);
+      setKnowledgeBases([{ ...kb, documentCount: 0 }, ...knowledgeBases]);
       setSelectedKbId(kb.id);
       setDocs([]);
+      setDocsLoaded(true);
+      setDocsKbId(kb.id);
       setNewKbName("");
       setNewKbDesc("");
       setShowNewKb(false);
       setShowAdvanced(false);
       showToast(`知识库「${kb.name}」创建成功`, "success");
+      // P1-2：与后端列表对齐，避免统计/列表停留在旧值
+      loadKnowledgeBases();
     } catch (err) {
       const message = err instanceof Error ? err.message : "创建知识库失败";
       setCreateKbError(message);
@@ -228,6 +271,7 @@ export default function KnowledgeBasePage() {
   async function uploadChunked(file: File, kbId: number): Promise<boolean> {
     const partSize = 4 * 1024 * 1024;
     const totalParts = Math.ceil(file.size / partSize);
+    uploadAbortRef.current = false;
     setChunkProgress(`准备上传「${file.name}」（${(file.size / 1024 / 1024).toFixed(1)}MB）...`);
     try {
       let session = await api.resumeChunkedUpload(kbId, file.name, file.size);
@@ -237,6 +281,10 @@ export default function KnowledgeBasePage() {
       const uploaded = new Set(session.uploadedParts ?? []);
       for (let i = 0; i < totalParts; i++) {
         if (uploaded.has(i)) continue;
+        if (uploadAbortRef.current) {
+          showToast(`已取消上传「${file.name}」`, "info");
+          return false;
+        }
         const chunk = file.slice(i * partSize, Math.min(file.size, (i + 1) * partSize));
         let lastError: unknown = null;
         for (let attempt = 1; attempt <= 3; attempt++) {
@@ -354,9 +402,18 @@ export default function KnowledgeBasePage() {
     setBatchBusy(true);
     try {
       const res = await api.batchReindexDocuments(selectedKbId, selectedDocIds);
+      const submitted = new Set(selectedDocIds);
+      // P1-5：立即回显排队状态，用户无需猜测是否生效
+      setDocs((prev) =>
+        prev.map((d) =>
+          submitted.has(d.id)
+            ? { ...d, status: "PENDING", errorMessage: undefined, chunkCount: 0, totalChunks: undefined }
+            : d
+        )
+      );
       setSelectedDocIds([]);
       await loadDocs(selectedKbId);
-      showToast(`已提交 ${res?.submitted ?? 0} 份文档重建索引`, "success");
+      showToast(`已提交 ${res?.submitted ?? submitted.size} 份文档重建索引，可在状态列查看进度`, "success");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "批量重建失败");
     } finally {
@@ -520,6 +577,19 @@ export default function KnowledgeBasePage() {
   /** P3-19：创建后仍可调整分块参数（仅影响后续上传与重建索引） */
   async function handleSaveChunkConfig() {
     if (!chunkEditKb) return;
+    // P1-10：越界参数明确报错，避免服务端静默钳制后用户误以为保存成功
+    if (!Number.isFinite(chunkEditSize) || chunkEditSize < 200 || chunkEditSize > 2000) {
+      showToast("分块大小需在 200–2000 字符之间", "error");
+      return;
+    }
+    if (
+      !Number.isFinite(chunkEditOverlap) ||
+      chunkEditOverlap < 0 ||
+      chunkEditOverlap > Math.floor(chunkEditSize / 2)
+    ) {
+      showToast(`分块重叠需在 0–${Math.floor(chunkEditSize / 2)} 之间`, "error");
+      return;
+    }
     setChunkSaving(true);
     try {
       const updated = await api.updateKb(chunkEditKb.id, {
@@ -647,7 +717,7 @@ export default function KnowledgeBasePage() {
   const subtleText = darkMode ? "text-slate-400" : "text-slate-500";
   const selectedKb = knowledgeBases.find((k) => k.id === selectedKbId);
   const selectedKbName = selectedKb?.name ?? "";
-  const selectedKbDocCount = selectedKb?.documentCount ?? docs.length;
+  const selectedKbDocCount = docsLoaded ? docs.length : selectedKb?.documentCount ?? 0;
 
   return (
     <div
@@ -699,7 +769,7 @@ export default function KnowledgeBasePage() {
           <div className={`p-4 rounded-2xl border ${cardBg}`}>
             <div className={`text-[11px] font-medium uppercase tracking-wider ${subtleText}`}>
               当前 KB 文档数
-              {selectedKbName ? ` · ${selectedKbName}` : ""}
+              {selectedKbName ? <span className="normal-case"> · {selectedKbName}</span> : ""}
             </div>
             <div className="text-xl font-semibold tabular-nums mt-1">
               {selectedKbDocCount}
@@ -957,7 +1027,18 @@ export default function KnowledgeBasePage() {
                   <span className="text-xs text-[#2563EB]">正在上传 {uploadingCount} 个文件...</span>
                 )}
                 {chunkProgress && (
-                  <span className="text-xs text-[#D97706]">{chunkProgress}</span>
+                  <span className="text-xs text-[#D97706] inline-flex items-center gap-2">
+                    {chunkProgress}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        uploadAbortRef.current = true;
+                      }}
+                      className="px-1.5 py-0.5 rounded border border-[#D97706]/40 text-[10px] hover:bg-[#D97706]/10"
+                    >
+                      取消上传
+                    </button>
+                  </span>
                 )}
               </div>
               {selectedKbId && docs.length > 0 && (
@@ -1171,7 +1252,7 @@ export default function KnowledgeBasePage() {
                               ? `已向量化 ${doc.chunkCount} 个分片`
                               : `${doc.chunkCount ?? 0} 个分片`}
                             {` · v${doc.version ?? 1}`}
-                            {(status as string) === "EMBEDDING" && (
+                            {(doc.status as string) === "EMBEDDING" && (
                               <span className="ml-1 opacity-90">· 向量化中，大文件可能需要数分钟</span>
                             )}
                             {doc.errorMessage ? ` · ${doc.errorMessage}` : ""}
@@ -1334,7 +1415,8 @@ export default function KnowledgeBasePage() {
               <div className="min-w-0">
                 <h3 className="text-sm font-semibold truncate">{previewDoc.fileName}</h3>
                 <p className={`text-xs tabular-nums ${subtleText}`}>
-                  共 {previewChunks.length} 个分片 · 点击空白遮罩或按 Esc 也可关闭
+                  {previewLoading ? "正在加载分片…" : `共 ${previewChunks.length} 个分片`}
+                  {" · 点击空白遮罩或按 Esc 也可关闭"}
                 </p>
               </div>
               <button
@@ -1350,7 +1432,20 @@ export default function KnowledgeBasePage() {
 
             <div className="flex-1 overflow-y-auto p-5 space-y-3">
               {previewLoading && (
-                <p className={`text-xs text-center py-8 ${subtleText}`}>加载分片中...</p>
+                <div className="space-y-3" aria-busy="true" aria-label="分片加载中">
+                  {[0, 1, 2].map((i) => (
+                    <div
+                      key={i}
+                      className={`p-3.5 rounded-xl border space-y-2 animate-pulse ${
+                        darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"
+                      }`}
+                    >
+                      <div className="h-3 w-24 rounded bg-slate-500/20" />
+                      <div className="h-2.5 w-full rounded bg-slate-500/15" />
+                      <div className="h-2.5 w-4/5 rounded bg-slate-500/15" />
+                    </div>
+                  ))}
+                </div>
               )}
               {previewError && (
                 <div className="p-3 rounded-xl bg-[#DC2626]/10 border border-[#DC2626]/30 text-xs text-[#DC2626]">
@@ -1368,7 +1463,7 @@ export default function KnowledgeBasePage() {
                   }`}
                 >
                   <div className="flex items-center justify-between font-medium text-[#2563EB] tabular-nums">
-                    <span>第 {chunk.chunkIndex ?? idx + 1} 块</span>
+                    <span>第 {(chunk.chunkIndex ?? idx) + 1} 块</span>
                     <span className={`text-[10px] font-normal ${subtleText}`}>
                       {chunk.content.length} 字符
                       {" · 约 "}
@@ -1498,9 +1593,7 @@ export default function KnowledgeBasePage() {
                   min={200}
                   max={2000}
                   value={chunkEditSize}
-                  onChange={(e) =>
-                    setChunkEditSize(Math.min(2000, Math.max(200, Number(e.target.value) || 500)))
-                  }
+                  onChange={(e) => setChunkEditSize(Number(e.target.value))}
                   className="w-full px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB] tabular-nums"
                 />
               </label>
@@ -1511,11 +1604,7 @@ export default function KnowledgeBasePage() {
                   min={0}
                   max={Math.floor(chunkEditSize / 2)}
                   value={chunkEditOverlap}
-                  onChange={(e) =>
-                    setChunkEditOverlap(
-                      Math.min(Math.floor(chunkEditSize / 2), Math.max(0, Number(e.target.value) || 0))
-                    )
-                  }
+                  onChange={(e) => setChunkEditOverlap(Number(e.target.value))}
                   className="w-full px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB] tabular-nums"
                 />
               </label>

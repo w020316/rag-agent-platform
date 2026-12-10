@@ -36,6 +36,8 @@ export default function SettingsPage() {
   const [savingProfile, setSavingProfile] = useState(false);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(false);
+  /** P2-21：登录设备默认折叠，避免十几条记录占满页面 */
+  const [sessionsExpanded, setSessionsExpanded] = useState(false);
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
 
   const [oldPassword, setOldPassword] = useState("");
@@ -48,9 +50,12 @@ export default function SettingsPage() {
   const [keysLoading, setKeysLoading] = useState(true);
   const [newKeyName, setNewKeyName] = useState("");
   const [creatingKey, setCreatingKey] = useState(false);
+  const [keyNameError, setKeyNameError] = useState("");
   const [plainKey, setPlainKey] = useState<string | null>(null);
   const [copiedPlain, setCopiedPlain] = useState(false);
   const [revokeTarget, setRevokeTarget] = useState<ApiKeyItem | null>(null);
+  /** 永久删除已吊销 Key */
+  const [purgeTarget, setPurgeTarget] = useState<ApiKeyItem | null>(null);
 
   const [deleteAccountOpen, setDeleteAccountOpen] = useState(false);
   const [confirmText, setConfirmText] = useState("");
@@ -217,6 +222,20 @@ export default function SettingsPage() {
     URL.revokeObjectURL(url);
   }
 
+  /** P2-21：把原始 User-Agent 归一为可读设备名 */
+  function deviceLabel(ua?: string | null): string {
+    if (!ua) return "未知设备";
+    const lower = ua.toLowerCase();
+    if (lower.includes("powershell")) return "命令行客户端（PowerShell）";
+    if (lower.includes("curl")) return "命令行客户端（curl）";
+    if (lower.includes("python")) return "Python 客户端";
+    if (lower.includes("edg/")) return "Microsoft Edge 浏览器";
+    if (lower.includes("chrome/")) return "Chrome 浏览器";
+    if (lower.includes("firefox/")) return "Firefox 浏览器";
+    if (lower.includes("safari/")) return "Safari 浏览器";
+    return ua.length > 48 ? `${ua.slice(0, 48)}…` : ua;
+  }
+
   /** 后端时间戳为无时区的 UTC 字符串，展示时转为本地时间 */
   function formatKeyTime(value?: string | null): string {
     if (!value) return "-";
@@ -236,9 +255,11 @@ export default function SettingsPage() {
 
   async function handleCreateKey() {
     if (!newKeyName.trim()) {
+      setKeyNameError("请填写密钥名称后再创建");
       showToast("请填写密钥名称", "error");
       return;
     }
+    setKeyNameError("");
     setCreatingKey(true);
     try {
       const res = await api.createApiKey(newKeyName.trim());
@@ -263,6 +284,20 @@ export default function SettingsPage() {
       showToast("API Key 已吊销", "success");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "吊销失败");
+    }
+  }
+
+  /** 永久删除已吊销的 Key */
+  async function handlePurgeKey() {
+    if (!purgeTarget) return;
+    const id = purgeTarget.id;
+    setPurgeTarget(null);
+    try {
+      await api.purgeApiKey(id);
+      await loadKeys();
+      showToast("API Key 已删除", "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "删除 API Key 失败");
     }
   }
 
@@ -513,7 +548,7 @@ export default function SettingsPage() {
                 <p className={`text-xs py-2 text-center ${subtleText}`}>暂无登录设备记录</p>
               ) : (
                 <div className="space-y-2">
-                  {sessions.map((s) => (
+                  {(sessionsExpanded ? sessions : sessions.slice(0, 5)).map((s) => (
                     <div
                       key={s.id}
                       className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-3 ${
@@ -521,8 +556,8 @@ export default function SettingsPage() {
                       }`}
                     >
                       <div className="min-w-0">
-                        <div className="truncate font-medium">
-                          {s.userAgent || "未知设备"}
+                        <div className="truncate font-medium" title={s.userAgent || undefined}>
+                          {deviceLabel(s.userAgent)}
                           {s.current && (
                             <span className="ml-1.5 px-1.5 py-0.5 rounded text-[10px] bg-[#059669]/15 text-[#059669]">
                               当前设备
@@ -544,6 +579,15 @@ export default function SettingsPage() {
                       )}
                     </div>
                   ))}
+                  {sessions.length > 5 && (
+                    <button
+                      type="button"
+                      onClick={() => setSessionsExpanded((v) => !v)}
+                      className={`w-full py-1.5 text-[11px] rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] ${subtleText}`}
+                    >
+                      {sessionsExpanded ? "收起" : `展开全部 ${sessions.length} 条设备记录`}
+                    </button>
+                  )}
                 </div>
               )}
             </section>
@@ -604,8 +648,12 @@ export default function SettingsPage() {
                   id="apikey-name"
                   name="apiKeyName"
                   value={newKeyName}
-                  onChange={(e) => setNewKeyName(e.target.value)}
+                  onChange={(e) => {
+                    setNewKeyName(e.target.value);
+                    if (keyNameError) setKeyNameError("");
+                  }}
                   placeholder="密钥名称（如 数据同步机器人）"
+                  aria-invalid={keyNameError ? true : undefined}
                   className={`flex-1 ${inputCls}`}
                 />
                 <button
@@ -618,6 +666,11 @@ export default function SettingsPage() {
                   {creatingKey ? "创建中..." : "创建"}
                 </button>
               </div>
+              {keyNameError && (
+                <p role="alert" className="text-[11px] text-[#DC2626]">
+                  {keyNameError}
+                </p>
+              )}
               {plainKey && (
                 <div className="p-3 rounded-xl bg-[#059669]/10 border border-[#059669]/30 text-xs space-y-2">
                   <div className="font-semibold text-[#059669]">密钥已创建，请立即复制保存（仅展示一次）：</div>
@@ -683,13 +736,23 @@ export default function SettingsPage() {
                           创建于 {formatKeyTime(k.createdAt)} · {k.lastUsedAt ? `最近使用 ${formatKeyTime(k.lastUsedAt)}` : "从未使用"}
                         </div>
                       </div>
-                      {!k.revoked && (
+                      {!k.revoked ? (
                         <button
                           type="button"
                           onClick={() => setRevokeTarget(k)}
-                          className="p-1.5 rounded-lg hover:bg-[#DC2626]/15 text-slate-400 hover:text-[#DC2626] transition-colors shrink-0"
+                          className="px-2 py-1 rounded-lg border border-[#DC2626]/40 text-[#DC2626] text-[10px] hover:bg-[#DC2626]/10 transition-colors shrink-0"
                           aria-label={`吊销 ${k.name}`}
-                          title="吊销该 Key"
+                          title="吊销该 Key（吊销后接入立即失效）"
+                        >
+                          吊销
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setPurgeTarget(k)}
+                          className="p-1.5 rounded-lg hover:bg-[#DC2626]/15 text-slate-400 hover:text-[#DC2626] transition-colors shrink-0"
+                          aria-label={`删除已吊销的 Key ${k.name}`}
+                          title="删除这条已吊销的 Key 记录"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -721,6 +784,15 @@ export default function SettingsPage() {
         danger
         onConfirm={handleRevokeKey}
         onCancel={() => setRevokeTarget(null)}
+      />
+      <ConfirmDialog
+        open={purgeTarget != null}
+        title="删除 API Key"
+        description={`确定要永久删除已吊销的「${purgeTarget?.name ?? ""}」吗？仅删除记录，不影响其他 Key。`}
+        confirmLabel="删除"
+        danger
+        onConfirm={handlePurgeKey}
+        onCancel={() => setPurgeTarget(null)}
       />
       {/* confirmText 用于未来扩展（当前由 requireText 承担） */}
       <span className="hidden">{confirmText}</span>

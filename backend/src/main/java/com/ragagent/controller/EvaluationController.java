@@ -158,7 +158,9 @@ public class EvaluationController {
 
         double precisionSum = 0;
         double mrrSum = 0;
-        int count = 0;
+        // itemCount 为实际执行的题目数；assessed 仅统计有期望分块的题目（留空题不参与 Precision/MRR 均值）
+        int itemCount = 0;
+        int assessed = 0;
         for (BatchItemReq item : req.getItems()) {
             if (item == null || item.getQuery() == null || item.getQuery().isBlank()) {
                 continue;
@@ -177,18 +179,25 @@ public class EvaluationController {
             long latency = System.currentTimeMillis() - start;
             java.util.Set<Long> expected = item.getExpectedChunkIds() == null
                     ? java.util.Set.of() : new java.util.HashSet<>(item.getExpectedChunkIds());
+            boolean assessedItem = !expected.isEmpty();
             long matched = hitIds.stream().filter(expected::contains).count();
-            double precision = topK > 0 ? (double) matched / topK : 0;
-            double mrr = 0;
-            for (int i = 0; i < hitIds.size(); i++) {
-                if (expected.contains(hitIds.get(i))) {
-                    mrr = 1.0 / (i + 1);
-                    break;
+            // P2-15：期望分块留空时不计算指标（显示 --），与单点评估口径一致
+            Double precision = assessedItem ? (topK > 0 ? (double) matched / topK : 0.0) : null;
+            Double mrr = null;
+            if (assessedItem) {
+                double mrrValue = 0;
+                for (int i = 0; i < hitIds.size(); i++) {
+                    if (expected.contains(hitIds.get(i))) {
+                        mrrValue = 1.0 / (i + 1);
+                        break;
+                    }
                 }
+                mrr = mrrValue;
+                precisionSum += precision;
+                mrrSum += mrrValue;
+                assessed++;
             }
-            precisionSum += precision;
-            mrrSum += mrr;
-            count++;
+            itemCount++;
             String expectedJson;
             String hitJson;
             try {
@@ -202,17 +211,23 @@ public class EvaluationController {
             jdbcTemplate.update(
                     "INSERT INTO rag_eval_batch_item (batch_id, query, expected_chunk_ids, hit_chunk_ids, "
                             + "precision_k, mrr, latency_ms) VALUES (?, ?, ?::jsonb, ?::jsonb, ?, ?, ?)",
-                    batchId, item.getQuery().trim(), expectedJson, hitJson, precision, mrr, latency);
+                    new Object[]{batchId, item.getQuery().trim(), expectedJson, hitJson, precision, mrr, latency},
+                    new int[]{java.sql.Types.BIGINT, java.sql.Types.VARCHAR, java.sql.Types.VARCHAR,
+                            java.sql.Types.VARCHAR, java.sql.Types.DOUBLE, java.sql.Types.DOUBLE,
+                            java.sql.Types.BIGINT});
         }
-        double avgPrecision = count > 0 ? precisionSum / count : 0;
-        double avgMrr = count > 0 ? mrrSum / count : 0;
+        Double avgPrecision = assessed > 0 ? precisionSum / assessed : null;
+        Double avgMrr = assessed > 0 ? mrrSum / assessed : null;
         jdbcTemplate.update(
                 "UPDATE rag_eval_batch SET item_count = ?, avg_precision = ?, avg_mrr = ? WHERE id = ?",
-                count, avgPrecision, avgMrr, batchId);
+                new Object[]{itemCount, avgPrecision, avgMrr, batchId},
+                new int[]{java.sql.Types.INTEGER, java.sql.Types.DOUBLE, java.sql.Types.DOUBLE,
+                        java.sql.Types.BIGINT});
         Map<String, Object> data = new java.util.LinkedHashMap<>();
         data.put("id", batchId);
         data.put("name", name);
-        data.put("itemCount", count);
+        data.put("itemCount", itemCount);
+        data.put("assessedCount", assessed);
         data.put("avgPrecision", avgPrecision);
         data.put("avgMrr", avgMrr);
         return ApiResponse.ok(data);
@@ -307,10 +322,14 @@ public class EvaluationController {
         Map<String, Object> data = new java.util.LinkedHashMap<>();
         data.put("left", l);
         data.put("right", r);
-        data.put("precisionDelta", ((Number) r.get("avgPrecision")).doubleValue()
-                - ((Number) l.get("avgPrecision")).doubleValue());
-        data.put("mrrDelta", ((Number) r.get("avgMrr")).doubleValue()
-                - ((Number) l.get("avgMrr")).doubleValue());
+        Object lp = l.get("avgPrecision");
+        Object rp = r.get("avgPrecision");
+        Object lm = l.get("avgMrr");
+        Object rm = r.get("avgMrr");
+        data.put("precisionDelta", (rp instanceof Number rn ? rn.doubleValue() : 0.0)
+                - (lp instanceof Number ln ? ln.doubleValue() : 0.0));
+        data.put("mrrDelta", (rm instanceof Number rn2 ? rn2.doubleValue() : 0.0)
+                - (lm instanceof Number ln2 ? ln2.doubleValue() : 0.0));
         return ApiResponse.ok(data);
     }
 

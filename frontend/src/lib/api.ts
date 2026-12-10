@@ -773,6 +773,13 @@ export const api = {
       body: JSON.stringify({ title }),
     }),
 
+  /** 更新会话绑定的知识库（P0-1）：null 表示不使用知识库 */
+  updateConversationKb: (id: number, kbId: number | null) =>
+    request<Conversation>(`/api/conversations/${id}/kb`, {
+      method: "PATCH",
+      body: JSON.stringify({ kbId }),
+    }),
+
   pinConversation: (id: number, pinned: boolean) =>
     request<Conversation>(`/api/conversations/${id}/pin`, {
       method: "PATCH",
@@ -1012,6 +1019,9 @@ export const api = {
     }),
 
   revokeApiKey: (id: number) => request<void>(`/api/keys/${id}`, { method: "DELETE" }),
+
+  /** 永久删除已吊销的 Key（P2-19） */
+  purgeApiKey: (id: number) => request<void>(`/api/keys/${id}/purge`, { method: "DELETE" }),
 };
 
 /** 下载/预览原文档：携带鉴权头获取 Blob（header 模式下 <a href> 无法带 Token） */

@@ -61,7 +61,7 @@ const EN: Dict = {
   "nav.logout": "Log out",
   "nav.theme": "Theme",
   "nav.shortcuts": "Keyboard shortcuts",
-  "nav.language": "语言 / Language",
+  "nav.language": "Language",
   "login.title": "Sign in",
   "login.register": "Sign up",
   "login.username": "Username",

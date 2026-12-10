@@ -22,6 +22,10 @@ const SORTED_KEYS = Object.keys(ZH_EN)
   .filter((k) => zhCharRe.test(k))
   .sort((a, b) => b.length - a.length);
 
+/** 记录原始中文文案，切回中文时还原（否则 DOM 只能刷新后才恢复） */
+const textOriginals = new WeakMap<Text, string>();
+const attrOriginals = new WeakMap<Element, Record<string, string>>();
+
 function replaceZh(value: string): string {
   if (!zhCharRe.test(value)) return value;
   let out = value;
@@ -37,6 +41,14 @@ function translateElementAttributes(el: Element) {
   for (const attr of ATTRS) {
     const v = el.getAttribute(attr);
     if (v && zhCharRe.test(v)) {
+      let record = attrOriginals.get(el);
+      if (!record) {
+        record = {};
+        attrOriginals.set(el, record);
+      }
+      if (record[attr] === undefined || (record[attr] !== v && zhCharRe.test(v))) {
+        record[attr] = v;
+      }
       const translated = replaceZh(v);
       if (translated !== v) el.setAttribute(attr, translated);
     }
@@ -65,9 +77,38 @@ function walkText(root: Node) {
   for (const textNode of toTranslate) {
     const parent = textNode.parentElement;
     if (!parent || shouldSkip(parent)) continue;
-    const translated = replaceZh(textNode.nodeValue ?? "");
+    const current = textNode.nodeValue ?? "";
+    // 记录/更新原始中文（React 重新渲染写入新中文时同步更新，避免还原成旧文案）
+    if (!textOriginals.has(textNode) || (textOriginals.get(textNode) !== current && zhCharRe.test(current))) {
+      textOriginals.set(textNode, current);
+    }
+    const translated = replaceZh(current);
     if (translated !== textNode.nodeValue) {
       textNode.nodeValue = translated;
+    }
+  }
+}
+
+/** 切回中文：把翻译过的文本节点与属性还原为原始中文 */
+function restoreOriginals(root: Node) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let node = walker.nextNode();
+  while (node) {
+    const text = node as Text;
+    const original = textOriginals.get(text);
+    if (original !== undefined && text.nodeValue !== original) {
+      text.nodeValue = original;
+    }
+    node = walker.nextNode();
+  }
+  if (root instanceof Element) {
+    const els: Element[] = [root, ...Array.from(root.querySelectorAll("*"))];
+    for (const el of els) {
+      const record = attrOriginals.get(el);
+      if (!record) continue;
+      for (const attr of ATTRS) {
+        if (record[attr] !== undefined) el.setAttribute(attr, record[attr]);
+      }
     }
   }
 }
@@ -92,7 +133,13 @@ export function AutoTranslate() {
   }, [storeLanguage]);
 
   useEffect(() => {
-    if (language !== "en" || typeof window === "undefined") return;
+    if (typeof window === "undefined") return;
+    if (language !== "en") {
+      // 切回中文：还原被替换的 DOM 文案，无需刷新页面
+      restoreOriginals(document.body);
+      document.documentElement.removeAttribute("data-lang");
+      return;
+    }
 
     // 首次全量翻译
     walkText(document.body);
@@ -110,8 +157,16 @@ export function AutoTranslate() {
         if (node.nodeType === Node.TEXT_NODE) {
           const parent = (node as Text).parentElement;
           if (parent && !shouldSkip(parent)) {
-            const translated = replaceZh(node.nodeValue ?? "");
-            if (translated !== node.nodeValue) (node as Text).nodeValue = translated;
+            const text = node as Text;
+            const current = text.nodeValue ?? "";
+            if (
+              !textOriginals.has(text) ||
+              (textOriginals.get(text) !== current && zhCharRe.test(current))
+            ) {
+              textOriginals.set(text, current);
+            }
+            const translated = replaceZh(current);
+            if (translated !== current) text.nodeValue = translated;
           }
           continue;
         }

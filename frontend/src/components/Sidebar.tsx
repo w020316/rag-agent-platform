@@ -57,6 +57,7 @@ export function Sidebar() {
     setSidebarOpen,
     setConversations,
     setActiveConversationId,
+    setSelectedKbId,
     themeMode,
     setThemeMode,
     language,
@@ -174,10 +175,30 @@ export function Sidebar() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pathname]);
 
+  // P1-9：快捷键说明与整理会话弹窗支持 Esc 关闭
+  useEffect(() => {
+    if (!shortcutsOpen && !organizeTarget) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        setShortcutsOpen(false);
+        setOrganizeTarget(null);
+      }
+    }
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [shortcutsOpen, organizeTarget]);
+
   async function handleCreateFolder(e: React.FormEvent) {
     e.preventDefault();
     const name = folderName.trim();
-    if (!name) return;
+    if (!name) {
+      showToast("请输入文件夹名称", "error");
+      return;
+    }
+    if (name.length > 32) {
+      showToast("文件夹名称不能超过 32 个字符", "error");
+      return;
+    }
     try {
       const folder = await api.createFolder(name);
       setFolders((prev) => [...prev, { ...folder, conversationCount: 0 }]);
@@ -237,6 +258,11 @@ export function Sidebar() {
   }
 
   function handleSelectConversation(id: number) {
+    // P0-1：切换会话时同步该会话绑定的知识库，避免选择器与实际检索口径不一致
+    const target = conversations.find((c) => c.id === id);
+    if (target) {
+      setSelectedKbId(target.kbId ?? null);
+    }
     setActiveConversationId(id);
     setSidebarOpen(false);
     if (pathname !== "/chat") {
@@ -564,7 +590,7 @@ export function Sidebar() {
                     className={`group w-full rounded-lg text-xs flex items-center transition-colors ${
                       active
                         ? "bg-[#2563EB]/12 text-[#2563EB] font-medium"
-                        : hoverItem
+                        : `${hoverItem} ${darkMode ? "text-slate-200" : "text-slate-700"}`
                     }`}
                   >
                     <button
@@ -577,7 +603,7 @@ export function Sidebar() {
                       ) : (
                         <MessageSquare className="w-3.5 h-3.5 shrink-0 opacity-70" />
                       )}
-                      <span className="truncate">{conv.title || `对话 #${conv.id}`}</span>
+                      <span className="truncate min-w-0 flex-1">{conv.title || `对话 #${conv.id}`}</span>
                       {conv.pinned && (
                         <span className="shrink-0 px-1 py-0.5 rounded text-[9px] font-semibold bg-[#2563EB]/15 text-[#2563EB]">
                           置顶
@@ -796,7 +822,12 @@ export function Sidebar() {
       {/* 会话整理：文件夹与标签 */}
       {organizeTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]">
-          <div className={`w-full max-w-sm rounded-2xl border p-5 space-y-3 shadow-2xl ${panelBg}`}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="整理会话"
+            className={`w-full max-w-sm rounded-2xl border p-5 space-y-3 shadow-2xl ${panelBg}`}
+          >
             <div className="flex items-center justify-between border-b border-inherit pb-2.5">
               <h3 className="text-sm font-semibold truncate">
                 整理会话 · {organizeTarget.title || `对话 #${organizeTarget.id}`}
@@ -862,6 +893,9 @@ export function Sidebar() {
           onClick={() => setShortcutsOpen(false)}
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="键盘快捷键"
             className={`w-full max-w-sm rounded-2xl border p-5 space-y-3 shadow-2xl ${panelBg}`}
             onClick={(e) => e.stopPropagation()}
           >

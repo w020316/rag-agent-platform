@@ -4,6 +4,7 @@ services:
     name: nexusrag-app
     runtime: static
     rootDir: frontend
+    autoDeploy: true
     buildCommand: npm ci && STATIC_EXPORT=true npm run build
     staticPublishPath: ./out
     pullRequestPreviewsEnabled: false

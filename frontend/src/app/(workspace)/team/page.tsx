@@ -50,6 +50,8 @@ export default function TeamPage() {
   /** 缺失功能 #1：可选邮箱直发邀请 */
   const [inviteEmail, setInviteEmail] = useState("");
   const [creatingInvite, setCreatingInvite] = useState(false);
+  /** 最近生成的邀请码：在表单下方给出「复制链接」的直接引导 */
+  const [latestInviteCode, setLatestInviteCode] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
   const [roleBusyId, setRoleBusyId] = useState<number | null>(null);
@@ -129,6 +131,7 @@ export default function TeamPage() {
       setInviteNote("");
       setInviteDepartment("");
       setInviteEmail("");
+      setLatestInviteCode(res.code);
       loadAll();
     } catch (err) {
       showToast(err instanceof Error ? err.message : "生成邀请码失败");
@@ -346,6 +349,38 @@ export default function TeamPage() {
           </form>
         )}
 
+        {/* P2-18：邀请生成后的直接复制引导（不依赖弹窗是否关闭） */}
+        {latestInviteCode && (
+          <div className={`p-4 rounded-2xl border space-y-2 ${cardBg}`}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#059669]">邀请码已生成</span>
+              <button
+                type="button"
+                onClick={() => setLatestInviteCode(null)}
+                className={`text-[11px] ${subtleText} hover:text-[#DC2626]`}
+                aria-label="收起邀请码提示"
+              >
+                收起
+              </button>
+            </div>
+            <code className="block px-3 py-2 rounded-lg bg-[#059669]/10 border border-[#059669]/30 font-mono text-xs select-all break-all">
+              {`${typeof window !== "undefined" ? window.location.origin : ""}/login?invite=${latestInviteCode}`}
+            </code>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleCopyInvite(latestInviteCode)}
+                className="px-3 py-1.5 rounded-lg bg-[#059669] hover:bg-emerald-500 text-white text-[11px] font-medium"
+              >
+                {copiedCode === latestInviteCode ? "已复制" : "复制链接"}
+              </button>
+              <span className={`text-[11px] ${subtleText}`}>
+                邀请码一次性使用，过期后需重新生成。
+              </span>
+            </div>
+          </div>
+        )}
+
         <section className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold">成员（{memberTotal}）</h2>
@@ -388,6 +423,28 @@ export default function TeamPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-inherit">
+                  {members.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className={`py-6 text-center ${subtleText}`}>
+                        <div className="space-y-1.5">
+                          <div>{appliedMemberQuery ? `未找到与「${appliedMemberQuery}」匹配的成员` : "暂无成员"}</div>
+                          {appliedMemberQuery && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMemberQuery("");
+                                setAppliedMemberQuery("");
+                                setMemberPage(1);
+                              }}
+                              className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] hover:border-[#2563EB] hover:text-[#2563EB]"
+                            >
+                              清除搜索
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  )}
                   {members.map((m) => (
                     <tr key={m.id} className="hover:bg-slate-500/5 transition-colors">
                       <td className="py-2.5 pr-4 font-medium">
