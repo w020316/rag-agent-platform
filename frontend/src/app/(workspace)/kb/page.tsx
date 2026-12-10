@@ -54,6 +54,13 @@ export default function KnowledgeBasePage() {
   const [deleteKbTarget, setDeleteKbTarget] = useState<{ id: number; name: string } | null>(null);
   const [deleteDocTarget, setDeleteDocTarget] = useState<{ id: number; name: string } | null>(null);
 
+  // 文档筛选与批量操作（运维治理）
+  const [docFilter, setDocFilter] = useState<"ALL" | "PROCESSING" | "READY" | "FAILED">("ALL");
+  const [docKeyword, setDocKeyword] = useState("");
+  const [selectedDocIds, setSelectedDocIds] = useState<number[]>([]);
+  const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
+  const [batchDeleting, setBatchDeleting] = useState(false);
+
   const docsLoadFailedRef = useRef(false);
 
   async function loadDocs(kbId: number) {
@@ -95,6 +102,14 @@ export default function KnowledgeBasePage() {
     }, 3000);
     return () => clearInterval(timer);
   }, [selectedKbId, docs]);
+
+  // 文档列表刷新后清理已不存在的选中项，避免批量删除误操作
+  useEffect(() => {
+    setSelectedDocIds((prev) => {
+      const next = prev.filter((id) => docs.some((d) => d.id === id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [docs]);
 
   async function handleCreateKb(e: React.FormEvent) {
     e.preventDefault();
@@ -299,6 +314,64 @@ export default function KnowledgeBasePage() {
     (status as string) === "PARSING" ||
     (status as string) === "CHUNKING" ||
     (status as string) === "EMBEDDING";
+
+  const filteredDocs = docs.filter((doc) => {
+    const statusMatch =
+      docFilter === "ALL" ||
+      (docFilter === "PROCESSING" && isProcessingStatus(doc.status)) ||
+      (docFilter === "READY" && doc.status === "READY") ||
+      (docFilter === "FAILED" && doc.status === "FAILED");
+    const keywordMatch = !docKeyword.trim() || doc.fileName.toLowerCase().includes(docKeyword.trim().toLowerCase());
+    return statusMatch && keywordMatch;
+  });
+  const selectedDocs = docs.filter((d) => selectedDocIds.includes(d.id));
+
+  function toggleDocSelection(id: number) {
+    setSelectedDocIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  }
+
+  function toggleSelectAll() {
+    const visibleIds = filteredDocs.map((d) => d.id);
+    const allSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedDocIds.includes(id));
+    setSelectedDocIds(allSelected
+      ? selectedDocIds.filter((id) => !visibleIds.includes(id))
+      : Array.from(new Set([...selectedDocIds, ...visibleIds])));
+  }
+
+  async function handleBatchDelete() {
+    if (!selectedKbId || selectedDocIds.length === 0) return;
+    setBatchDeleting(true);
+    try {
+      const res = await api.batchDeleteDocuments(selectedKbId, selectedDocIds);
+      setDocs((prev) => prev.filter((d) => !selectedDocIds.includes(d.id)));
+      setSelectedDocIds([]);
+      setBatchDeleteOpen(false);
+      showToast(`已删除 ${res?.deleted ?? selectedDocIds.length} 份文档`, "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "批量删除失败");
+    } finally {
+      setBatchDeleting(false);
+    }
+  }
+
+  /** 处理进度与预计剩余（基于已用时间与已完成分片数估算） */
+  function docProgress(doc: KbDocument) {
+    const total = doc.totalChunks ?? 0;
+    const done = doc.chunkCount ?? 0;
+    if (total <= 0) return null;
+    const pct = Math.min(100, Math.round((done / total) * 100));
+    let etaText = "";
+    if (done > 0 && done < total && doc.createdAt) {
+      const started = new Date(`${doc.createdAt.replace(" ", "T")}Z`).getTime();
+      const elapsedSec = Math.max(1, (Date.now() - started) / 1000);
+      const speed = done / elapsedSec;
+      if (speed > 0) {
+        const remaining = Math.ceil((total - done) / speed);
+        if (remaining > 0 && remaining < 3600) etaText = ` · 预计剩余约 ${remaining}s`;
+      }
+    }
+    return { pct, done, total, etaText };
+  }
 
   const headerBg = darkMode
     ? "bg-[#0F172A]/90 border-slate-800"
@@ -552,12 +625,75 @@ export default function KnowledgeBasePage() {
 
           {/* Upload Zone + Document List */}
           <div className="md:col-span-2 space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className={`text-[11px] font-semibold uppercase tracking-wider ${subtleText}`}>
-                {selectedKb ? `${selectedKb.name} · 文档列表` : "文档列表"}
-              </h2>
-              {uploadingCount > 0 && (
-                <span className="text-xs text-[#2563EB]">正在上传 {uploadingCount} 个文件...</span>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <h2 className={`text-[11px] font-semibold uppercase tracking-wider ${subtleText}`}>
+                  {selectedKb ? `${selectedKb.name} · 文档列表` : "文档列表"}
+                  {docs.length > 0 && `（${docs.length}）`}
+                </h2>
+                {uploadingCount > 0 && (
+                  <span className="text-xs text-[#2563EB]">正在上传 {uploadingCount} 个文件...</span>
+                )}
+              </div>
+              {selectedKbId && docs.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { key: "ALL", label: "全部" },
+                      { key: "PROCESSING", label: "处理中" },
+                      { key: "READY", label: "已就绪" },
+                      { key: "FAILED", label: "失败" },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.key}
+                      type="button"
+                      onClick={() => setDocFilter(f.key)}
+                      className={`px-2 py-1 rounded-lg text-[11px] border transition-colors ${
+                        docFilter === f.key
+                          ? "bg-[#2563EB] text-white border-[#2563EB]"
+                          : `border-slate-300 dark:border-slate-700 ${subtleText} hover:border-[#2563EB]`
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                  <input
+                    value={docKeyword}
+                    onChange={(e) => setDocKeyword(e.target.value)}
+                    placeholder="搜索文档名"
+                    className="w-32 px-2 py-1 rounded-lg text-[11px] bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+                  />
+                  <button
+                    type="button"
+                    onClick={toggleSelectAll}
+                    className={`px-2 py-1 rounded-lg text-[11px] border border-slate-300 dark:border-slate-700 ${subtleText} hover:border-[#2563EB] transition-colors`}
+                  >
+                    全选当前
+                  </button>
+                  {selectedDocIds.length > 0 && (
+                    <>
+                      <span className="text-[11px] text-[#2563EB] tabular-nums">
+                        已选 {selectedDocIds.length} 项
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setBatchDeleteOpen(true)}
+                        className="px-2 py-1 rounded-lg text-[11px] bg-[#DC2626] hover:bg-red-500 text-white inline-flex items-center gap-1 transition-colors"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        批量删除
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedDocIds([])}
+                        className={`px-2 py-1 rounded-lg text-[11px] ${subtleText} hover:text-[#2563EB] transition-colors`}
+                      >
+                        取消选择
+                      </button>
+                    </>
+                  )}
+                </div>
               )}
             </div>
 
@@ -600,10 +736,15 @@ export default function KnowledgeBasePage() {
               <div className={`p-6 rounded-2xl border text-xs text-center ${cardBg} ${subtleText}`}>
                 暂无文档，上传后将自动切片并构建向量索引
               </div>
+            ) : filteredDocs.length === 0 ? (
+              <div className={`p-6 rounded-2xl border text-xs text-center ${cardBg} ${subtleText}`}>
+                没有符合筛选条件的文档
+              </div>
             ) : (
               <div className="space-y-2">
-                {docs.map((doc) => {
+                {filteredDocs.map((doc) => {
                   const isEditingDoc = editingDocId === doc.id;
+                  const progress = docProgress(doc);
                   return (
                     <div
                       key={doc.id}
@@ -615,6 +756,14 @@ export default function KnowledgeBasePage() {
                       }`}
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={selectedDocIds.includes(doc.id)}
+                          onChange={() => toggleDocSelection(doc.id)}
+                          onClick={(e) => e.stopPropagation()}
+                          className="w-3.5 h-3.5 shrink-0 accent-[#2563EB]"
+                          aria-label={`选择文档 ${doc.fileName}`}
+                        />
                         <FileText className={`w-4 h-4 shrink-0 ${subtleText}`} />
                         <div className="min-w-0">
                           {isEditingDoc ? (
@@ -642,6 +791,19 @@ export default function KnowledgeBasePage() {
                             )}
                             {doc.errorMessage ? ` · ${doc.errorMessage}` : ""}
                           </div>
+                          {progress && isProcessingStatus(doc.status) && (
+                            <div className="mt-1.5 space-y-1 max-w-xs">
+                              <div className="h-1 rounded-full bg-slate-500/20 overflow-hidden">
+                                <div
+                                  className="h-full rounded-full bg-[#2563EB] transition-all duration-500"
+                                  style={{ width: `${Math.max(2, progress.pct)}%` }}
+                                />
+                              </div>
+                              <div className={`text-[10px] tabular-nums ${subtleText}`}>
+                                {progress.done}/{progress.total} 个分片（{progress.pct}%）{progress.etaText}
+                              </div>
+                            </div>
+                          )}
                         </div>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
@@ -833,6 +995,19 @@ export default function KnowledgeBasePage() {
         danger
         onConfirm={handleConfirmDeleteDoc}
         onCancel={() => setDeleteDocTarget(null)}
+      />
+      <ConfirmDialog
+        open={batchDeleteOpen}
+        title="批量删除文档"
+        description={`将删除选中的 ${selectedDocIds.length} 份文档及其分块与向量索引：${
+          selectedDocs.slice(0, 3).map((d) => d.fileName).join("、")
+        }${selectedDocs.length > 3 ? " 等" : ""}。此操作不可恢复。`}
+        confirmLabel={batchDeleting ? "删除中..." : "批量删除"}
+        danger
+        onConfirm={handleBatchDelete}
+        onCancel={() => {
+          if (!batchDeleting) setBatchDeleteOpen(false);
+        }}
       />
     </div>
   );

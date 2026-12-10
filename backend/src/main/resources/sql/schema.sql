@@ -16,6 +16,38 @@ ALTER TABLE sys_user ADD COLUMN IF NOT EXISTS role VARCHAR(16) NOT NULL DEFAULT 
 UPDATE sys_user SET role = 'admin' WHERE username = 'xwtx' AND role <> 'admin';
 -- 最后登录时间（管理员用户管理展示，P1-N2）
 ALTER TABLE sys_user ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMP;
+-- 账号启停（运维治理）：禁用后禁止登录且现有 Token 失效
+ALTER TABLE sys_user ADD COLUMN IF NOT EXISTS disabled BOOLEAN NOT NULL DEFAULT FALSE;
+-- 租户内角色（团队协作）：OWNER / ADMIN / MEMBER / VIEWER；存量用户默认为各自租户的所有者
+ALTER TABLE sys_user ADD COLUMN IF NOT EXISTS tenant_role VARCHAR(16) NOT NULL DEFAULT 'OWNER';
+
+-- 操作审计日志（运维治理）：记录管理员与租户管理者的关键操作
+CREATE TABLE IF NOT EXISTS audit_log (
+    id BIGSERIAL PRIMARY KEY,
+    tenant_id BIGINT NOT NULL,
+    actor_id BIGINT,
+    actor_name VARCHAR(64),
+    action VARCHAR(64) NOT NULL,
+    target_type VARCHAR(32),
+    target_id VARCHAR(64),
+    detail TEXT,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_audit_log_tenant_created ON audit_log (tenant_id, created_at DESC);
+
+-- 租户邀请码（团队协作）：注册时凭邀请码加入已有租户
+CREATE TABLE IF NOT EXISTS tenant_invite (
+    id BIGSERIAL PRIMARY KEY,
+    tenant_id BIGINT NOT NULL,
+    code VARCHAR(32) NOT NULL UNIQUE,
+    role VARCHAR(16) NOT NULL DEFAULT 'MEMBER',
+    created_by BIGINT,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at TIMESTAMP NOT NULL,
+    used_by BIGINT,
+    used_at TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_tenant_invite_tenant ON tenant_invite (tenant_id, created_at DESC);
 
 -- Knowledge Base
 CREATE TABLE IF NOT EXISTS knowledge_base (
@@ -46,6 +78,8 @@ CREATE TABLE IF NOT EXISTS kb_document (
 
 -- 文档原始内容留档（M-6）：支撑失败重试与重建索引
 ALTER TABLE kb_document ADD COLUMN IF NOT EXISTS file_content BYTEA;
+-- 总切片数（进度条与预计剩余）：切片完成后回写，chunk_count 为已完成数
+ALTER TABLE kb_document ADD COLUMN IF NOT EXISTS total_chunks INT NOT NULL DEFAULT 0;
 
 -- Document Chunks with pgvector (1024 dims for BAAI/bge-m3) + tsvector for hybrid search
 CREATE TABLE IF NOT EXISTS kb_chunk (
@@ -98,6 +132,9 @@ CREATE INDEX IF NOT EXISTS idx_conversation_tenant_user ON conversation (tenant_
 
 -- 对话置顶（M-9）
 ALTER TABLE conversation ADD COLUMN IF NOT EXISTS pinned BOOLEAN NOT NULL DEFAULT FALSE;
+-- 会话公开分享（分享只读链接）：token 为空表示未分享
+ALTER TABLE conversation ADD COLUMN IF NOT EXISTS share_token VARCHAR(64);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_conversation_share_token ON conversation (share_token) WHERE share_token IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS message (
     id BIGSERIAL PRIMARY KEY,

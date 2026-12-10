@@ -9,9 +9,12 @@ import {
   Copy,
   Database,
   Download,
+  ExternalLink,
   Menu,
+  Printer,
   RotateCcw,
   Send,
+  Share2,
   Sparkles,
   Square,
   Wrench,
@@ -99,6 +102,9 @@ export default function ChatPage() {
   const [expandedCitations, setExpandedCitations] = useState<Record<string, boolean>>({});
   const [activeCitationKey, setActiveCitationKey] = useState<string | null>(null);
   const [previewCitation, setPreviewCitation] = useState<Citation | null>(null);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shareToken, setShareToken] = useState<string | null>(null);
+  const [shareBusy, setShareBusy] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [kbDocCount, setKbDocCount] = useState<number | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -376,6 +382,97 @@ export default function ChatPage() {
     showToast(`已导出 ${format.toUpperCase()} 文件（${filename}）`, "success");
   }
 
+  /** 导出 PDF：生成打印视图后调用浏览器打印（可另存为 PDF），无需引入第三方库 */
+  function handleExportPdf() {
+    if (messages.length === 0) return;
+    const escapeHtml = (text: string) =>
+      text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const win = window.open("", "_blank", "width=900,height=760");
+    if (!win) {
+      showToast("浏览器拦截了打印窗口，请允许弹窗后重试", "error");
+      return;
+    }
+    const rows = messages
+      .map((m) => {
+        const cites = m.citations && m.citations.length > 0
+          ? `<div class="cites"><strong>参考来源</strong><ol>${m.citations
+              .map((c) => `<li>文档 #${c.docId} · 分块 #${c.chunkId} · 相关度 ${c.score.toFixed(4)}<br/>${escapeHtml(c.content)}</li>`)
+              .join("")}</ol></div>`
+          : "";
+        return `<section class="msg ${m.role}"><div class="role">${m.role === "user" ? "用户" : "Nexus 助手"}</div><div class="content">${escapeHtml(m.content)}</div>${cites}</section>`;
+      })
+      .join("");
+    win.document.write(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/>
+<title>${escapeHtml(currentKbName)} - NexusRAG 对话导出</title>
+<style>
+body{font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;color:#111827;margin:32px;line-height:1.6}
+h1{font-size:18px;margin:0 0 4px}.meta{font-size:11px;color:#6b7280;margin-bottom:20px}
+.msg{border:1px solid #e5e7eb;border-radius:10px;padding:12px 14px;margin-bottom:12px;page-break-inside:avoid}
+.msg.user{background:#f8fafc}.role{font-size:11px;font-weight:600;color:#2563eb;margin-bottom:6px}
+.content{white-space:pre-wrap;font-size:12px}.cites{margin-top:8px;font-size:10px;color:#4b5563}
+.cites ol{margin:4px 0 0 16px;padding:0}.cites li{margin-bottom:4px}
+@media print{body{margin:12mm}.msg{border-color:#ddd}}
+</style></head><body>
+<h1>${escapeHtml(currentKbName)}</h1>
+<div class="meta">导出时间：${new Date().toLocaleString("zh-CN", { hour12: false })} · 对话 ${messages.length} 条消息 · NexusRAG</div>
+${rows}
+</body></html>`);
+    win.document.close();
+    win.focus();
+    setTimeout(() => win.print(), 350);
+    showToast("已打开打印视图，可选择「另存为 PDF」", "success");
+  }
+
+  /** 开启会话分享：生成/复用只读链接并复制到剪贴板 */
+  async function handleCreateShare() {
+    if (!activeConversationId) {
+      showToast("请先选择或创建会话后再分享", "error");
+      return;
+    }
+    setShareBusy(true);
+    try {
+      const res = await api.shareConversation(activeConversationId);
+      setShareToken(res.token);
+      setShareOpen(true);
+      const url = `${window.location.origin}/share?token=${res.token}`;
+      try {
+        await navigator.clipboard.writeText(url);
+        showToast("分享链接已复制到剪贴板", "success");
+      } catch {
+        showToast("分享链接已生成，请手动复制", "info");
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "生成分享链接失败");
+    } finally {
+      setShareBusy(false);
+    }
+  }
+
+  async function handleRevokeShare() {
+    if (!activeConversationId) return;
+    setShareBusy(true);
+    try {
+      await api.unshareConversation(activeConversationId);
+      setShareToken(null);
+      showToast("已取消分享，旧链接立即失效", "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "取消分享失败");
+    } finally {
+      setShareBusy(false);
+    }
+  }
+
+  async function handleCopyShareLink() {
+    if (!shareToken) return;
+    const url = `${window.location.origin}/share?token=${shareToken}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast("分享链接已复制", "success");
+    } catch {
+      showToast("复制失败，请手动选中链接复制", "error");
+    }
+  }
+
   async function handleCopy(msgId: string, content: string) {
     try {
       await navigator.clipboard.writeText(content);
@@ -452,6 +549,25 @@ export default function ChatPage() {
             >
               <Download className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">JSON</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleExportPdf}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-xs flex items-center gap-1 transition-colors"
+              title="导出 PDF（打印视图）"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">PDF</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleCreateShare}
+              disabled={shareBusy}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-xs flex items-center gap-1 transition-colors disabled:opacity-50"
+              title="生成只读分享链接"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">分享</span>
             </button>
           </div>
         )}
@@ -869,6 +985,66 @@ export default function ChatPage() {
             <div className="text-xs leading-relaxed whitespace-pre-wrap flex-1">
               {previewCitation.content}
             </div>
+          </div>
+        </div>
+      )}
+
+      {shareOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]">
+          <div className={`w-full max-w-md rounded-2xl border p-5 space-y-3 shadow-2xl ${cardBg}`}>
+            <div className="flex items-center justify-between border-b border-inherit pb-3">
+              <h3 className="text-sm font-semibold flex items-center gap-1.5">
+                <Share2 className="w-4 h-4 text-[#2563EB]" />
+                分享会话
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShareOpen(false)}
+                className="p-1 rounded-lg hover:bg-slate-500/10"
+                aria-label="关闭分享"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {shareToken ? (
+              <>
+                <p className={`text-xs ${subtleText}`}>
+                  任何获得链接的人都可以免登录查看该会话的标题与消息（只读，不包含租户与账号信息）。取消分享后链接立即失效。
+                </p>
+                <code className="block p-3 rounded-xl bg-[#2563EB]/10 border border-[#2563EB]/30 font-mono text-[11px] break-all select-all">
+                  {typeof window !== "undefined" ? `${window.location.origin}/share?token=${shareToken}` : shareToken}
+                </code>
+                <div className="flex flex-wrap justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={handleCopyShareLink}
+                    className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-500/10 inline-flex items-center gap-1.5"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    复制链接
+                  </button>
+                  <a
+                    href={`/share?token=${shareToken}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-500/10 inline-flex items-center gap-1.5"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    打开
+                  </a>
+                  <button
+                    type="button"
+                    onClick={handleRevokeShare}
+                    disabled={shareBusy}
+                    className="px-3 py-1.5 text-xs rounded-lg bg-[#DC2626] hover:bg-red-500 text-white disabled:opacity-50"
+                  >
+                    取消分享
+                  </button>
+                </div>
+              </>
+            ) : (
+              <p className={`text-xs ${subtleText}`}>当前会话尚未开启分享。</p>
+            )}
           </div>
         </div>
       )}

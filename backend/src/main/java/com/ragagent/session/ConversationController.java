@@ -158,4 +158,19 @@ public class ConversationController {
         );
         return ApiResponse.ok(null);
     }
+
+    /** 开启 / 获取会话分享链接（只读公开页） */
+    @PostMapping("/{id}/share")
+    public ApiResponse<Map<String, Object>> share(@PathVariable Long id) {
+        String token = conversationService.enableShare(
+                id, TenantContext.getTenantId(), TenantContext.getUserId());
+        return ApiResponse.ok(Map.of("token", token));
+    }
+
+    /** 取消分享：旧分享链接立即失效 */
+    @DeleteMapping("/{id}/share")
+    public ApiResponse<Void> unshare(@PathVariable Long id) {
+        conversationService.disableShare(id, TenantContext.getTenantId(), TenantContext.getUserId());
+        return ApiResponse.ok(null);
+    }
 }

@@ -24,6 +24,10 @@ public class JwtTokenProvider {
     }
 
     public String generateToken(Long userId, Long tenantId, String username, String role) {
+        return generateToken(userId, tenantId, username, role, "OWNER");
+    }
+
+    public String generateToken(Long userId, Long tenantId, String username, String role, String tenantRole) {
         Date now = new Date();
         Date expiry = new Date(now.getTime() + expirationMs);
         return Jwts.builder()
@@ -31,6 +35,7 @@ public class JwtTokenProvider {
                 .claim("tenantId", tenantId)
                 .claim("username", username)
                 .claim("role", role != null ? role : "user")
+                .claim("tenantRole", tenantRole != null ? tenantRole : "MEMBER")
                 .issuedAt(now)
                 .expiration(expiry)
                 .signWith(key)
@@ -51,6 +56,8 @@ public class JwtTokenProvider {
         Long tenantId = claims.get("tenantId", Long.class);
         String username = claims.get("username", String.class);
         String role = claims.get("role", String.class);
-        return new TenantContext.UserPrincipal(userId, tenantId, username, role != null ? role : "user");
+        String tenantRole = claims.get("tenantRole", String.class);
+        return new TenantContext.UserPrincipal(userId, tenantId, username,
+                role != null ? role : "user", tenantRole != null ? tenantRole : "OWNER");
     }
 }

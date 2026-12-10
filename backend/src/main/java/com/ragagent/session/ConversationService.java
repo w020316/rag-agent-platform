@@ -1,6 +1,7 @@
 package com.ragagent.session;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ragagent.common.BizException;
@@ -8,8 +9,11 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
+import java.security.SecureRandom;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 @Slf4j
 @Service
@@ -142,6 +146,78 @@ public class ConversationService {
         conversation.setTitle(title.trim());
         conversationMapper.updateById(conversation);
         return conversation;
+    }
+
+    /** 生成 / 复用会话公开分享 token（分享只读链接） */
+    public String enableShare(Long conversationId, Long tenantId, Long userId) {
+        Conversation conversation = getConversation(conversationId, tenantId, userId);
+        String token = conversation.getShareToken();
+        if (token == null || token.isBlank()) {
+            token = randomToken();
+            Conversation update = new Conversation();
+            update.setId(conversationId);
+            update.setShareToken(token);
+            conversationMapper.updateById(update);
+        }
+        return token;
+    }
+
+    /** 取消分享：清空 token 后旧链接立即失效 */
+    public void disableShare(Long conversationId, Long tenantId, Long userId) {
+        getConversation(conversationId, tenantId, userId);
+        conversationMapper.update(null, new LambdaUpdateWrapper<Conversation>()
+                .eq(Conversation::getId, conversationId)
+                .eq(Conversation::getTenantId, tenantId)
+                .eq(Conversation::getUserId, userId)
+                .set(Conversation::getShareToken, null));
+    }
+
+    /** 公开分享内容：仅返回标题与消息，不暴露租户、用户与内部 ID */
+    public Map<String, Object> getSharedConversation(String token) {
+        if (token == null || token.isBlank()) {
+            throw new BizException(404, "分享链接无效或已取消");
+        }
+        Conversation conversation = conversationMapper.selectOne(new LambdaQueryWrapper<Conversation>()
+                .eq(Conversation::getShareToken, token));
+        if (conversation == null) {
+            throw new BizException(404, "分享链接无效或已取消");
+        }
+        List<Message> messages = messageMapper.selectList(new LambdaQueryWrapper<Message>()
+                .eq(Message::getConversationId, conversation.getId())
+                .orderByAsc(Message::getId));
+        List<Map<String, Object>> items = messages.stream().map(m -> {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("role", m.getRole());
+            item.put("content", m.getContent());
+            item.put("citations", parseJsonArray(m.getCitations()));
+            item.put("createdAt", m.getCreatedAt() != null ? m.getCreatedAt().toString() : null);
+            return item;
+        }).toList();
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("title", conversation.getTitle());
+        data.put("createdAt", conversation.getCreatedAt() != null ? conversation.getCreatedAt().toString() : null);
+        data.put("messages", items);
+        return data;
+    }
+
+    private List<Object> parseJsonArray(String json) {
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            return objectMapper.readValue(json, new com.fasterxml.jackson.core.type.TypeReference<>() {});
+        } catch (Exception e) {
+            return List.of();
+        }
+    }
+
+    private String randomToken() {
+        SecureRandom random = new SecureRandom();
+        StringBuilder sb = new StringBuilder(32);
+        for (int i = 0; i < 32; i++) {
+            sb.append("0123456789abcdef".charAt(random.nextInt(16)));
+        }
+        return sb.toString();
     }
 
     public void deleteConversation(Long conversationId, Long tenantId, Long userId) {

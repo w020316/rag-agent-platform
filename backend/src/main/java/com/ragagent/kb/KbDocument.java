@@ -18,6 +18,8 @@ public class KbDocument {
     private String fileType;
     private String status;
     private Integer chunkCount;
+    /** 总切片数（切片完成后回写，用于进度条与预计剩余） */
+    private Integer totalChunks;
     private String errorMessage;
     private LocalDateTime createdAt;
     /** 原始文件内容留档（重建索引用）：不参与默认查询与 JSON 序列化 */

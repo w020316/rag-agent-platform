@@ -1,0 +1,409 @@
+"use client";
+
+import React, { useEffect, useState } from "react";
+import { Check, Copy, Menu, Plus, ShieldCheck, Trash2, UserPlus, Users } from "lucide-react";
+import { api, TenantInvite, TenantMember, UserProfile } from "../../../lib/api";
+import { ConfirmDialog } from "../../../components/ConfirmDialog";
+import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
+
+const ROLE_LABELS: Record<string, string> = {
+  OWNER: "所有者",
+  ADMIN: "管理员",
+  MEMBER: "成员",
+  VIEWER: "只读成员",
+};
+
+function formatTime(value?: string | null): string {
+  if (!value) return "-";
+  const hasZone = /Z$|[+-]\d{2}:?\d{2}$/.test(value);
+  const d = new Date(hasZone ? value : `${value.replace(" ", "T")}Z`);
+  if (Number.isNaN(d.getTime())) return value.replace("T", " ").slice(0, 19);
+  return d.toLocaleString("zh-CN", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+}
+
+export default function TeamPage() {
+  const { darkMode, setSidebarOpen, showToast } = useWorkspaceStore();
+
+  const [me, setMe] = useState<UserProfile | null>(null);
+  const [members, setMembers] = useState<TenantMember[]>([]);
+  const [invites, setInvites] = useState<TenantInvite[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const [showInviteForm, setShowInviteForm] = useState(false);
+  const [inviteRole, setInviteRole] = useState("MEMBER");
+  const [inviteHours, setInviteHours] = useState(24);
+  const [creatingInvite, setCreatingInvite] = useState(false);
+  const [copiedCode, setCopiedCode] = useState<string | null>(null);
+
+  const [roleBusyId, setRoleBusyId] = useState<number | null>(null);
+  const [removeTarget, setRemoveTarget] = useState<TenantMember | null>(null);
+  const [revokeTarget, setRevokeTarget] = useState<TenantInvite | null>(null);
+
+  const canManage = me != null && (me.role === "admin" || ["OWNER", "ADMIN"].includes(me.tenantRole ?? ""));
+  const isOwner = me != null && (me.role === "admin" || me.tenantRole === "OWNER");
+
+  async function loadAll() {
+    setLoading(true);
+    setError(null);
+    try {
+      const [profile, memberList, inviteList] = await Promise.all([
+        api.me(),
+        api.tenantMembers(),
+        api.tenantInvites().catch(() => []),
+      ]);
+      setMe(profile);
+      setMembers(Array.isArray(memberList) ? memberList : []);
+      setInvites(Array.isArray(inviteList) ? inviteList : []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "加载团队成员失败");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    loadAll();
+  }, []);
+
+  async function handleCreateInvite(e: React.FormEvent) {
+    e.preventDefault();
+    setCreatingInvite(true);
+    try {
+      const res = await api.createTenantInvite(inviteRole, inviteHours);
+      setInvites((prev) => [
+        { id: res.id, code: res.code, role: res.role, expiresAt: null, createdAt: new Date().toISOString() },
+        ...prev,
+      ]);
+      showToast(`邀请码已生成：${res.code}`, "success");
+      loadAll();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "生成邀请码失败");
+    } finally {
+      setCreatingInvite(false);
+    }
+  }
+
+  async function handleCopyInvite(code: string) {
+    const link = `${window.location.origin}/login?invite=${code}`;
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopiedCode(code);
+      setTimeout(() => setCopiedCode((prev) => (prev === code ? null : prev)), 1800);
+      showToast("邀请链接已复制", "success");
+    } catch {
+      showToast("复制失败，请手动复制邀请码", "error");
+    }
+  }
+
+  async function handleChangeRole(member: TenantMember, nextRole: string) {
+    setRoleBusyId(member.id);
+    try {
+      await api.updateTenantMemberRole(member.id, nextRole);
+      setMembers((prev) =>
+        prev.map((m) => (m.id === member.id ? { ...m, tenantRole: nextRole } : m))
+      );
+      showToast(`成员「${member.username}」角色已更新`, "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "更新成员角色失败");
+    } finally {
+      setRoleBusyId(null);
+    }
+  }
+
+  async function handleRemoveMember() {
+    if (!removeTarget) return;
+    const target = removeTarget;
+    setRemoveTarget(null);
+    try {
+      await api.removeTenantMember(target.id);
+      setMembers((prev) => prev.filter((m) => m.id !== target.id));
+      showToast(`已移除成员「${target.username}」`, "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "移除成员失败");
+    }
+  }
+
+  async function handleRevokeInvite() {
+    if (!revokeTarget) return;
+    const target = revokeTarget;
+    setRevokeTarget(null);
+    try {
+      await api.revokeTenantInvite(target.id);
+      setInvites((prev) => prev.filter((i) => i.id !== target.id));
+      showToast("邀请码已撤销", "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "撤销邀请失败");
+    }
+  }
+
+  const headerBg = darkMode
+    ? "bg-[#0F172A]/90 border-slate-800"
+    : "bg-white/90 border-slate-200";
+  const cardBg = darkMode
+    ? "bg-[#1E293B] border-slate-800"
+    : "bg-white border-slate-200";
+  const subtleText = darkMode ? "text-slate-400" : "text-slate-500";
+
+  return (
+    <div
+      className={`flex-1 flex flex-col min-h-0 ${
+        darkMode ? "bg-[#0F172A] text-slate-100" : "bg-[#F8FAFC] text-slate-900"
+      }`}
+    >
+      <header
+        className={`h-14 px-4 md:px-6 border-b backdrop-blur-sm flex items-center justify-between shrink-0 ${headerBg}`}
+      >
+        <div className="flex items-center gap-3">
+          <button
+            onClick={() => setSidebarOpen(true)}
+            className="lg:hidden min-w-[48px] min-h-[48px] -ml-2 flex items-center justify-center rounded-xl hover:bg-slate-500/10 transition-colors"
+            aria-label="打开侧边栏"
+          >
+            <Menu className="w-5 h-5" />
+          </button>
+          <div>
+            <h1 className="text-sm font-semibold flex items-center gap-1.5">
+              <Users className="w-4 h-4 text-[#2563EB]" />
+              团队成员
+            </h1>
+            <p className={`text-[11px] ${subtleText}`}>同一租户共享知识库与工具，按角色控制权限</p>
+          </div>
+        </div>
+        {canManage && (
+          <button
+            type="button"
+            onClick={() => setShowInviteForm((v) => !v)}
+            className="px-3.5 py-2 rounded-xl bg-[#2563EB] hover:bg-blue-500 text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
+          >
+            <UserPlus className="w-4 h-4" />
+            邀请成员
+          </button>
+        )}
+      </header>
+
+      <div className="flex-1 overflow-y-auto p-4 md:p-8 max-w-4xl w-full mx-auto space-y-6">
+        {error && (
+          <div className="p-3 rounded-xl bg-[#DC2626]/10 border border-[#DC2626]/30 text-xs text-[#DC2626]">
+            {error}
+          </div>
+        )}
+
+        {!canManage && me && (
+          <div className={`p-3 rounded-xl border text-xs flex items-start gap-2 ${cardBg}`}>
+            <ShieldCheck className={`w-4 h-4 shrink-0 mt-0.5 ${subtleText}`} />
+            <span className={subtleText}>
+              当前为{ROLE_LABELS[me.tenantRole ?? "MEMBER"] ?? "成员"}，可查看团队成员；成员与邀请管理需所有者或管理员权限。
+            </span>
+          </div>
+        )}
+
+        {showInviteForm && canManage && (
+          <form onSubmit={handleCreateInvite} className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
+            <div className="text-xs font-semibold">生成邀请码</div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="text-[11px] space-y-1 block">
+                <span className={subtleText}>加入后的角色</span>
+                <select
+                  value={inviteRole}
+                  onChange={(e) => setInviteRole(e.target.value)}
+                  className="w-full px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+                >
+                  <option value="MEMBER" className="bg-slate-900 text-slate-100">成员（可读写）</option>
+                  <option value="VIEWER" className="bg-slate-900 text-slate-100">只读成员</option>
+                  {isOwner && (
+                    <option value="ADMIN" className="bg-slate-900 text-slate-100">管理员（可管理成员）</option>
+                  )}
+                </select>
+              </label>
+              <label className="text-[11px] space-y-1 block">
+                <span className={subtleText}>有效期</span>
+                <select
+                  value={inviteHours}
+                  onChange={(e) => setInviteHours(Number(e.target.value))}
+                  className="w-full px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+                >
+                  <option value={1} className="bg-slate-900 text-slate-100">1 小时</option>
+                  <option value={24} className="bg-slate-900 text-slate-100">24 小时</option>
+                  <option value={72} className="bg-slate-900 text-slate-100">3 天</option>
+                  <option value={168} className="bg-slate-900 text-slate-100">7 天</option>
+                </select>
+              </label>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowInviteForm(false)}
+                className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-500/10"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                disabled={creatingInvite}
+                className="px-4 py-1.5 text-xs font-medium rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white disabled:opacity-50 inline-flex items-center gap-1.5"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                {creatingInvite ? "生成中..." : "生成邀请码"}
+              </button>
+            </div>
+          </form>
+        )}
+
+        <section className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
+          <h2 className="text-sm font-semibold">成员（{members.length}）</h2>
+          {loading ? (
+            <p className={`text-xs py-4 text-center ${subtleText}`}>加载中...</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className={`border-b border-inherit ${subtleText}`}>
+                    <th className="py-2.5 pr-4 font-medium">用户名</th>
+                    <th className="py-2.5 pr-4 font-medium">邮箱</th>
+                    <th className="py-2.5 pr-4 font-medium">租户角色</th>
+                    <th className="py-2.5 pr-4 font-medium">状态</th>
+                    <th className="py-2.5 pr-4 font-medium">最后登录</th>
+                    <th className="py-2.5 font-medium">操作</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-inherit">
+                  {members.map((m) => (
+                    <tr key={m.id} className="hover:bg-slate-500/5 transition-colors">
+                      <td className="py-2.5 pr-4 font-medium">
+                        {m.username}
+                        {me?.username === m.username && (
+                          <span className={`ml-1 text-[10px] ${subtleText}`}>（我）</span>
+                        )}
+                      </td>
+                      <td className={`py-2.5 pr-4 ${subtleText}`}>{m.email || "-"}</td>
+                      <td className="py-2.5 pr-4">
+                        {isOwner && me?.username !== m.username && m.tenantRole !== "OWNER" ? (
+                          <select
+                            value={m.tenantRole}
+                            onChange={(e) => handleChangeRole(m, e.target.value)}
+                            disabled={roleBusyId === m.id}
+                            aria-label={`调整 ${m.username} 的租户角色`}
+                            className="px-1.5 py-1 rounded-md text-[10px] bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB] disabled:opacity-50"
+                          >
+                            <option value="ADMIN" className="bg-slate-900 text-slate-100">管理员</option>
+                            <option value="MEMBER" className="bg-slate-900 text-slate-100">成员</option>
+                            <option value="VIEWER" className="bg-slate-900 text-slate-100">只读成员</option>
+                          </select>
+                        ) : (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-[#2563EB]/12 text-[#2563EB]">
+                            {ROLE_LABELS[m.tenantRole] ?? m.tenantRole}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 pr-4">
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                            m.disabled ? "bg-[#DC2626]/15 text-[#DC2626]" : "bg-[#059669]/15 text-[#059669]"
+                          }`}
+                        >
+                          {m.disabled ? "已禁用" : "正常"}
+                        </span>
+                      </td>
+                      <td className={`py-2.5 pr-4 whitespace-nowrap tabular-nums ${subtleText}`}>
+                        {formatTime(m.lastLoginAt)}
+                      </td>
+                      <td className="py-2.5">
+                        {canManage && m.tenantRole !== "OWNER" && me?.username !== m.username && (
+                          <button
+                            type="button"
+                            onClick={() => setRemoveTarget(m)}
+                            className="p-1.5 rounded-lg hover:bg-[#DC2626]/15 text-slate-400 hover:text-[#DC2626] transition-colors"
+                            aria-label={`移除成员 ${m.username}`}
+                            title="移出团队"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+
+        {canManage && (
+          <section className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
+            <h2 className="text-sm font-semibold">有效邀请（{invites.length}）</h2>
+            <p className={`text-[11px] ${subtleText}`}>
+              复制邀请链接发给同事，对方通过链接注册后自动加入当前租户；邀请码一次性使用。
+            </p>
+            {invites.length === 0 ? (
+              <p className={`text-xs py-3 text-center ${subtleText}`}>暂无有效邀请码</p>
+            ) : (
+              <div className="space-y-2">
+                {invites.map((inv) => (
+                  <div
+                    key={inv.id}
+                    className={`p-3 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                      darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="font-mono font-medium">{inv.code}</div>
+                      <div className={`text-[11px] mt-0.5 ${subtleText}`}>
+                        角色：{ROLE_LABELS[inv.role] ?? inv.role} · 过期：{formatTime(inv.expiresAt)}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleCopyInvite(inv.code)}
+                        className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-[11px] inline-flex items-center gap-1"
+                      >
+                        {copiedCode === inv.code ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                        {copiedCode === inv.code ? "已复制" : "复制链接"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRevokeTarget(inv)}
+                        className="p-1.5 rounded-lg hover:bg-[#DC2626]/15 text-slate-400 hover:text-[#DC2626]"
+                        aria-label="撤销邀请码"
+                        title="撤销邀请码"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+      </div>
+
+      <ConfirmDialog
+        open={removeTarget != null}
+        title="移出团队成员"
+        description={`将把「${removeTarget?.username ?? ""}」移出当前团队并恢复为个人租户。其在团队内的会话将不再可见，团队知识库与工具保留。`}
+        confirmLabel="确认移除"
+        danger
+        onConfirm={handleRemoveMember}
+        onCancel={() => setRemoveTarget(null)}
+      />
+      <ConfirmDialog
+        open={revokeTarget != null}
+        title="撤销邀请码"
+        description={`撤销后邀请码「${revokeTarget?.code ?? ""}」立即失效，已加入的成员不受影响。`}
+        confirmLabel="确认撤销"
+        danger
+        onConfirm={handleRevokeInvite}
+        onCancel={() => setRevokeTarget(null)}
+      />
+    </div>
+  );
+}

@@ -13,13 +13,29 @@ public class TenantContext {
         private String username;
         /** 用户角色：user / admin（管理员控制台鉴权用） */
         private String role;
+        /** 租户内角色：OWNER / ADMIN / MEMBER / VIEWER */
+        private String tenantRole;
 
-        public UserPrincipal(Long userId, Long tenantId, String username) {
-            this(userId, tenantId, username, "user");
+        public UserPrincipal(Long userId, Long tenantId, String username, String role) {
+            this(userId, tenantId, username, role, "OWNER");
         }
 
         public boolean isAdmin() {
             return "admin".equals(role);
+        }
+
+        /** 是否可管理租户成员/邀请：全局管理员或租户 OWNER / ADMIN */
+        public boolean isTenantManager() {
+            return isAdmin() || "OWNER".equals(tenantRole) || "ADMIN".equals(tenantRole);
+        }
+
+        public boolean isTenantOwner() {
+            return isAdmin() || "OWNER".equals(tenantRole);
+        }
+
+        /** 只读成员：禁止写操作 */
+        public boolean isViewer() {
+            return "VIEWER".equals(tenantRole);
         }
     }
 

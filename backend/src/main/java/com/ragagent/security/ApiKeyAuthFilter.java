@@ -3,6 +3,8 @@ package com.ragagent.security;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.ragagent.auth.ApiKey;
 import com.ragagent.auth.ApiKeyMapper;
+import com.ragagent.auth.SysUser;
+import com.ragagent.auth.SysUserMapper;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -33,6 +35,7 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
     public static final String API_KEY_HEADER = "X-API-Key";
 
     private final ApiKeyMapper apiKeyMapper;
+    private final SysUserMapper userMapper;
 
     @Override
     protected void doFilterInternal(HttpServletRequest request,
@@ -54,8 +57,17 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
                 response.getWriter().write("{\"code\":401,\"message\":\"无效或已吊销的 API Key\"}");
                 return;
             }
+            SysUser owner = userMapper.selectById(key.getUserId());
+            if (owner == null || Boolean.TRUE.equals(owner.getDisabled())) {
+                response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+                response.setContentType("application/json;charset=UTF-8");
+                response.getWriter().write("{\"code\":401,\"message\":\"密钥所属账号不可用\"}");
+                return;
+            }
             TenantContext.UserPrincipal principal = new TenantContext.UserPrincipal(
-                    key.getUserId(), key.getTenantId(), "api-key:" + key.getKeyPrefix());
+                    key.getUserId(), key.getTenantId(), "api-key:" + key.getKeyPrefix(),
+                    owner.getRole() != null ? owner.getRole() : "user",
+                    owner.getTenantRole() != null ? owner.getTenantRole() : "OWNER");
             TenantContext.set(principal);
             SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
                     principal, null, Collections.emptyList()));

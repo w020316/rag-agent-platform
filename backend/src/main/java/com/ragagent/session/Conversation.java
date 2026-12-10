@@ -18,5 +18,7 @@ public class Conversation {
     private String title;
     /** 置顶标记（M-9 对话管理增强） */
     private Boolean pinned;
+    /** 公开分享 token，为空表示未分享 */
+    private String shareToken;
     private LocalDateTime createdAt;
 }

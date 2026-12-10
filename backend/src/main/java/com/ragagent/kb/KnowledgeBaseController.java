@@ -32,6 +32,7 @@ public class KnowledgeBaseController {
     private final HybridSearchService hybridSearchService;
     private final RerankService rerankService;
     private final JdbcTemplate jdbcTemplate;
+    private final com.ragagent.observability.AuditService auditService;
 
     @Data
     public static class CreateKbReq {
@@ -287,6 +288,54 @@ public class KnowledgeBaseController {
     }
 
     @Data
+    public static class BatchDeleteDocsReq {
+        private List<Long> docIds;
+    }
+
+    /** 批量删除文档（运维治理）：一次请求清理多个文档及其分块 */
+    @PostMapping("/{kbId}/documents/batch-delete")
+    public ApiResponse<Map<String, Object>> batchDeleteDocuments(@PathVariable Long kbId,
+                                                                 @RequestBody BatchDeleteDocsReq req) {
+        Long tenantId = TenantContext.getTenantId();
+        KnowledgeBase kb = kbMapper.selectOne(new LambdaQueryWrapper<KnowledgeBase>()
+                .eq(KnowledgeBase::getId, kbId)
+                .eq(KnowledgeBase::getTenantId, tenantId));
+        if (kb == null) {
+            throw new BizException(404, "知识库不存在或无权限");
+        }
+        if (req == null || req.getDocIds() == null || req.getDocIds().isEmpty()) {
+            throw new BizException(400, "请选择要删除的文档");
+        }
+        List<Long> docIds = req.getDocIds().stream().filter(java.util.Objects::nonNull).distinct().toList();
+        if (docIds.isEmpty()) {
+            throw new BizException(400, "请选择要删除的文档");
+        }
+        Long owned = docMapper.selectCount(new LambdaQueryWrapper<KbDocument>()
+                .eq(KbDocument::getKbId, kbId)
+                .eq(KbDocument::getTenantId, tenantId)
+                .in(KbDocument::getId, docIds));
+        if (owned == null || owned != docIds.size()) {
+            throw new BizException(403, "包含不存在或无权删除的文档");
+        }
+        String placeholders = String.join(",", java.util.Collections.nCopies(docIds.size(), "?"));
+        Object[] chunkArgs = new Object[docIds.size() + 2];
+        chunkArgs[0] = kbId;
+        chunkArgs[1] = tenantId;
+        for (int i = 0; i < docIds.size(); i++) {
+            chunkArgs[2 + i] = docIds.get(i);
+        }
+        jdbcTemplate.update("DELETE FROM kb_chunk WHERE kb_id = ? AND tenant_id = ? AND doc_id IN (" + placeholders + ")",
+                chunkArgs);
+        docMapper.delete(new LambdaQueryWrapper<KbDocument>()
+                .eq(KbDocument::getKbId, kbId)
+                .eq(KbDocument::getTenantId, tenantId)
+                .in(KbDocument::getId, docIds));
+        auditService.log("DOC_BATCH_DELETE", "KB_DOCUMENT", kbId,
+                "在知识库「" + kb.getName() + "」批量删除 " + docIds.size() + " 份文档");
+        return ApiResponse.ok(Map.of("deleted", docIds.size()));
+    }
+
+    @Data
     public static class SearchDebugReq {
         @NotBlank(message = "查询内容不能为空")
         private String query;
@@ -411,6 +460,7 @@ public class KnowledgeBaseController {
         kbMapper.delete(new LambdaQueryWrapper<KnowledgeBase>()
                 .eq(KnowledgeBase::getId, kbId)
                 .eq(KnowledgeBase::getTenantId, tenantId));
+        auditService.log("KB_DELETE", "KNOWLEDGE_BASE", kbId, "删除知识库「" + kb.getName() + "」");
         return ApiResponse.ok(null);
     }
 

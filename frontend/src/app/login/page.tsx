@@ -20,6 +20,16 @@ export default function LoginPage() {
   const [touched, setTouched] = useState({ username: false, password: false, confirmPassword: false });
   const [submitting, setSubmitting] = useState(false);
   const [coldStartHint, setColdStartHint] = useState(false);
+  /** 团队邀请码（通过邀请链接进入时自动切到注册并携带） */
+  const [inviteCode, setInviteCode] = useState("");
+
+  useEffect(() => {
+    const invite = new URLSearchParams(window.location.search).get("invite");
+    if (invite) {
+      setInviteCode(invite);
+      setAuthMode("register");
+    }
+  }, []);
 
   useEffect(() => {
     const token = localStorage.getItem("nexusrag_token");
@@ -88,7 +98,7 @@ export default function LoginPage() {
       const res =
         authMode === "login"
           ? await api.login(authForm.username.trim(), authForm.password)
-          : await api.register(authForm.username.trim(), authForm.password);
+          : await api.register(authForm.username.trim(), authForm.password, inviteCode || undefined);
       localStorage.setItem("nexusrag_user", res.username);
       setUsername(res.username);
       router.replace("/chat");
@@ -207,6 +217,12 @@ export default function LoginPage() {
             注册
           </button>
         </div>
+
+        {authMode === "register" && inviteCode && (
+          <div className="p-3 rounded-xl bg-[#2563EB]/10 border border-[#2563EB]/30 text-[11px] text-blue-300">
+            已识别团队邀请码 <code className="font-mono">{inviteCode}</code>，注册后将自动加入该团队。
+          </div>
+        )}
 
         <form onSubmit={handleAuth} className="space-y-3.5" noValidate>
           <div className="space-y-1">

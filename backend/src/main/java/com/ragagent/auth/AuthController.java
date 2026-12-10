@@ -39,6 +39,8 @@ public class AuthController {
         @Size(min = 4, max = 128, message = "密码长度需在 4 到 128 个字符之间")
         private String password;
         private String email;
+        /** 团队邀请码：注册时携带则加入邀请方租户 */
+        private String inviteCode;
     }
 
     @Data
@@ -65,17 +67,53 @@ public class AuthController {
         if (count > 0) {
             throw new BizException(409, "用户名已存在");
         }
+
+        // 团队邀请注册：校验邀请码并预占，避免同一邀请码被并发使用
+        Long inviteId = null;
+        Long invitedTenantId = null;
+        String invitedRole = "MEMBER";
+        if (req.getInviteCode() != null && !req.getInviteCode().isBlank()) {
+            String code = req.getInviteCode().trim();
+            Map<String, Object> invite = jdbcTemplate.query(
+                    "SELECT id, tenant_id, role FROM tenant_invite WHERE code = ? AND used_by IS NULL AND expires_at > NOW() LIMIT 1",
+                    rs -> rs.next()
+                            ? Map.of("id", rs.getLong("id"),
+                            "tenantId", rs.getLong("tenant_id"),
+                            "role", rs.getString("role"))
+                            : null,
+                    code);
+            if (invite == null) {
+                throw new BizException(400, "邀请码无效或已过期，请联系团队管理员重新生成");
+            }
+            inviteId = ((Number) invite.get("id")).longValue();
+            invitedTenantId = ((Number) invite.get("tenantId")).longValue();
+            invitedRole = String.valueOf(invite.get("role"));
+        }
+
         SysUser user = new SysUser();
         user.setUsername(username);
         user.setPasswordHash(passwordEncoder.encode(req.getPassword()));
         user.setEmail(req.getEmail());
         user.setTenantId(0L);
         user.setRole("user");
+        user.setTenantRole(invitedTenantId != null ? invitedRole : "OWNER");
+        user.setDisabled(false);
         userMapper.insert(user);
-        user.setTenantId(user.getId());
+        if (invitedTenantId != null) {
+            int claimed = jdbcTemplate.update(
+                    "UPDATE tenant_invite SET used_by = ?, used_at = NOW() WHERE id = ? AND used_by IS NULL",
+                    user.getId(), inviteId);
+            if (claimed != 1) {
+                throw new BizException(400, "邀请码已被使用，请重新获取");
+            }
+            user.setTenantId(invitedTenantId);
+        } else {
+            user.setTenantId(user.getId());
+        }
         userMapper.updateById(user);
 
-        String token = jwtTokenProvider.generateToken(user.getId(), user.getTenantId(), user.getUsername(), user.getRole());
+        String token = jwtTokenProvider.generateToken(user.getId(), user.getTenantId(), user.getUsername(),
+                user.getRole(), user.getTenantRole());
         setAuthCookie(request, response, token);
         return ApiResponse.ok(Map.of("token", token, "username", user.getUsername(), "tenantId", user.getTenantId()));
     }
@@ -100,6 +138,9 @@ public class AuthController {
             }
             throw new BizException(401, "用户名或密码错误（还可尝试 " + remaining + " 次）");
         }
+        if (Boolean.TRUE.equals(user.getDisabled())) {
+            throw new BizException(403, "账号已被禁用，请联系管理员");
+        }
         loginAttemptService.recordSuccess(username);
         // 记录最后登录时间（管理员用户管理展示，P1-N2）
         SysUser loginTouch = new SysUser();
@@ -107,7 +148,8 @@ public class AuthController {
         loginTouch.setLastLoginAt(java.time.LocalDateTime.now());
         userMapper.updateById(loginTouch);
         String token = jwtTokenProvider.generateToken(user.getId(), user.getTenantId(), user.getUsername(),
-                user.getRole() != null ? user.getRole() : "user");
+                user.getRole() != null ? user.getRole() : "user",
+                user.getTenantRole() != null ? user.getTenantRole() : "OWNER");
         setAuthCookie(request, response, token);
         return ApiResponse.ok(Map.of("token", token, "username", user.getUsername(), "tenantId", user.getTenantId()));
     }
@@ -125,10 +167,12 @@ public class AuthController {
                         "username", user.getUsername(),
                         "email", user.getEmail() != null ? user.getEmail() : "",
                         "role", user.getRole() != null ? user.getRole() : "user",
+                        "tenantRole", user.getTenantRole() != null ? user.getTenantRole() : "OWNER",
                         "tenantId", user.getTenantId())
                 : Map.of("username", String.valueOf(principal.getUsername()),
                         "email", "",
                         "role", principal.getRole() != null ? principal.getRole() : "user",
+                        "tenantRole", principal.getTenantRole() != null ? principal.getTenantRole() : "OWNER",
                         "tenantId", principal.getTenantId());
         return ApiResponse.ok(data);
     }
@@ -188,7 +232,26 @@ public class AuthController {
         if ("admin".equalsIgnoreCase(TenantContext.get().getRole())) {
             throw new BizException(400, "管理员账号不允许自助注销");
         }
-        // conversation 删除时 message 级联；knowledge_base 删除时 kb_document/kb_chunk 级联
+        Long memberCount = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM sys_user WHERE tenant_id = ?", Long.class, tenantId);
+        boolean lastMember = memberCount == null || memberCount <= 1;
+        if (!lastMember) {
+            // 团队成员注销：只清理个人数据，共享知识库与工具保留给团队
+            SysUser current = userMapper.selectById(userId);
+            if (current != null && "OWNER".equalsIgnoreCase(current.getTenantRole())) {
+                throw new BizException(400, "你是团队所有者，请先在团队页转移所有权后再注销账号");
+            }
+            jdbcTemplate.update(
+                    "DELETE FROM message WHERE conversation_id IN (SELECT id FROM conversation WHERE user_id = ?)", userId);
+            jdbcTemplate.update("DELETE FROM conversation WHERE user_id = ?", userId);
+            jdbcTemplate.update("DELETE FROM api_key WHERE user_id = ?", userId);
+            jdbcTemplate.update("DELETE FROM rag_trace WHERE user_id = ?", userId);
+            jdbcTemplate.update("DELETE FROM rag_eval WHERE user_id = ?", userId);
+            jdbcTemplate.update("DELETE FROM sys_user WHERE id = ?", userId);
+            clearAuthCookie(request, response);
+            return ApiResponse.ok(null);
+        }
+        // 租户最后一名成员：清理该租户全部数据
         jdbcTemplate.update("DELETE FROM message WHERE conversation_id IN (SELECT id FROM conversation WHERE tenant_id = ? AND user_id = ?)", tenantId, userId);
         jdbcTemplate.update("DELETE FROM conversation WHERE tenant_id = ? AND user_id = ?", tenantId, userId);
         jdbcTemplate.update("DELETE FROM kb_chunk WHERE tenant_id = ?", tenantId);
@@ -198,6 +261,7 @@ public class AuthController {
         jdbcTemplate.update("DELETE FROM rag_eval WHERE tenant_id = ? AND user_id = ?", tenantId, userId);
         jdbcTemplate.update("DELETE FROM api_key WHERE tenant_id = ? AND user_id = ?", tenantId, userId);
         jdbcTemplate.update("DELETE FROM mcp_tool WHERE tenant_id = ?", tenantId);
+        jdbcTemplate.update("DELETE FROM tenant_invite WHERE tenant_id = ?", tenantId);
         jdbcTemplate.update("DELETE FROM sys_user WHERE id = ? AND tenant_id = ?", userId, tenantId);
         clearAuthCookie(request, response);
         return ApiResponse.ok(null);

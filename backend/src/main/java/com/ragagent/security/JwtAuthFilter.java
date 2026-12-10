@@ -1,5 +1,7 @@
 package com.ragagent.security;
 
+import com.ragagent.auth.SysUser;
+import com.ragagent.auth.SysUserMapper;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -19,6 +21,7 @@ import java.util.Collections;
 public class JwtAuthFilter extends OncePerRequestFilter {
 
     private final JwtTokenProvider jwtTokenProvider;
+    private final SysUserMapper userMapper;
 
     @Override
     protected void doFilterInternal(HttpServletRequest request,
@@ -27,24 +30,66 @@ public class JwtAuthFilter extends OncePerRequestFilter {
         try {
             String token = resolveToken(request);
             if (StringUtils.hasText(token)) {
+                TenantContext.UserPrincipal principal;
                 try {
-                    TenantContext.UserPrincipal principal = jwtTokenProvider.parseToken(token);
-                    TenantContext.set(principal);
-                    UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(
-                            principal, null, Collections.emptyList());
-                    SecurityContextHolder.getContext().setAuthentication(auth);
+                    principal = jwtTokenProvider.parseToken(token);
                 } catch (Exception e) {
-                    SecurityContextHolder.clearContext();
-                    response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
-                    response.setContentType("application/json;charset=UTF-8");
-                    response.getWriter().write("{\"code\":401,\"message\":\"登录已过期或凭证无效\"}");
+                    // 公开路径（分享页等）不应因本地过期 Cookie 被拦截
+                    if (isPublicPath(request.getRequestURI())) {
+                        filterChain.doFilter(request, response);
+                        return;
+                    }
+                    unauthorized(response, "登录已过期或凭证无效");
                     return;
                 }
+                // 每次请求回读账号状态：禁用立即生效，角色/租户变更无需等待 Token 过期
+                SysUser current = userMapper.selectById(principal.getUserId());
+                if (current == null) {
+                    if (isPublicPath(request.getRequestURI())) {
+                        filterChain.doFilter(request, response);
+                        return;
+                    }
+                    unauthorized(response, "账号不存在或已被删除");
+                    return;
+                }
+                if (Boolean.TRUE.equals(current.getDisabled())) {
+                    if (isPublicPath(request.getRequestURI())) {
+                        filterChain.doFilter(request, response);
+                        return;
+                    }
+                    unauthorized(response, "账号已被禁用，请联系管理员");
+                    return;
+                }
+                principal = new TenantContext.UserPrincipal(
+                        current.getId(),
+                        current.getTenantId(),
+                        current.getUsername(),
+                        current.getRole() != null ? current.getRole() : "user",
+                        current.getTenantRole() != null ? current.getTenantRole() : "OWNER");
+                TenantContext.set(principal);
+                UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(
+                        principal, null, Collections.emptyList());
+                SecurityContextHolder.getContext().setAuthentication(auth);
             }
             filterChain.doFilter(request, response);
         } finally {
             TenantContext.clear();
         }
+    }
+
+    /** 公开路径：不因无效/过期凭证中断请求，交由 SecurityConfig 的 permitAll 处理 */
+    private boolean isPublicPath(String uri) {
+        return uri.startsWith("/api/share")
+                || uri.startsWith("/api/health")
+                || uri.startsWith("/actuator/health")
+                || uri.startsWith("/api/auth/");
+    }
+
+    private void unauthorized(HttpServletResponse response, String message) throws IOException {
+        SecurityContextHolder.clearContext();
+        response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+        response.setContentType("application/json;charset=UTF-8");
+        response.getWriter().write("{\"code\":401,\"message\":\"" + message + "\"}");
     }
 
     /** C-14：优先 Authorization 头，其次 httpOnly Cookie（nexusrag_token） */

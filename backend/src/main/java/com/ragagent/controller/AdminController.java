@@ -4,10 +4,13 @@ import com.ragagent.auth.SysUser;
 import com.ragagent.auth.SysUserMapper;
 import com.ragagent.common.ApiResponse;
 import com.ragagent.common.BizException;
+import com.ragagent.observability.AuditService;
 import com.ragagent.security.TenantContext;
+import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.LinkedHashMap;
@@ -27,6 +30,7 @@ public class AdminController {
     private final SysUserMapper userMapper;
     private final JdbcTemplate jdbcTemplate;
     private final PasswordEncoder passwordEncoder;
+    private final AuditService auditService;
 
     private void requireAdmin() {
         TenantContext.UserPrincipal principal = TenantContext.get();
@@ -67,6 +71,8 @@ public class AdminController {
             m.put("username", u.getUsername());
             m.put("email", u.getEmail());
             m.put("role", u.getRole());
+            m.put("tenantRole", u.getTenantRole());
+            m.put("disabled", Boolean.TRUE.equals(u.getDisabled()));
             m.put("tenantId", u.getTenantId());
             m.put("lastLoginAt", u.getLastLoginAt() != null ? u.getLastLoginAt().toString() : null);
             m.put("createdAt", u.getCreatedAt());
@@ -124,6 +130,189 @@ public class AdminController {
         return ApiResponse.ok(stats);
     }
 
+    /** 用量趋势（运维治理）：按天返回近 N 天新增量，N 仅接受 7 / 30 */
+    @GetMapping("/stats/trend")
+    public ApiResponse<List<Map<String, Object>>> trend(@RequestParam(required = false) Integer days) {
+        requireAdmin();
+        int totalDays = days != null && days == 30 ? 30 : 7;
+        List<Map<String, Object>> series = new java.util.ArrayList<>();
+        java.time.LocalDate today = java.time.LocalDate.now();
+        for (int i = totalDays - 1; i >= 0; i--) {
+            java.time.LocalDate day = today.minusDays(i);
+            String from = day + " 00:00:00";
+            String to = day.plusDays(1) + " 00:00:00";
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("date", day.toString());
+            row.put("users", countBetween("sys_user", from, to));
+            row.put("docs", countBetween("kb_document", from, to));
+            row.put("conversations", countBetween("conversation", from, to));
+            row.put("messages", countBetween("message", from, to));
+            row.put("traces", countBetween("rag_trace", from, to));
+            series.add(row);
+        }
+        return ApiResponse.ok(series);
+    }
+
+    private Long countBetween(String table, String from, String to) {
+        // 表名来自内部白名单常量，不接收外部输入
+        return jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM " + table + " WHERE created_at >= ?::timestamp AND created_at < ?::timestamp",
+                Long.class, from, to);
+    }
+
+    /** 审计日志列表（运维治理）：全局管理员可查看全部租户的操作记录 */
+    @GetMapping("/audit-logs")
+    public ApiResponse<Map<String, Object>> auditLogs(@RequestParam(required = false) String action,
+                                                      @RequestParam(required = false) Integer page,
+                                                      @RequestParam(required = false) Integer size) {
+        requireAdmin();
+        int currentPage = page == null || page < 1 ? 1 : page;
+        int pageSize = size == null ? 20 : Math.min(Math.max(size, 1), 100);
+        String actionFilter = action != null ? action.trim() : "";
+        String where = actionFilter.isEmpty() ? "" : " WHERE action = ?";
+        Object[] countArgs = actionFilter.isEmpty() ? new Object[]{} : new Object[]{actionFilter};
+        Long total = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM audit_log" + where, Long.class, countArgs);
+        Object[] queryArgs = actionFilter.isEmpty()
+                ? new Object[]{pageSize, (currentPage - 1) * pageSize}
+                : new Object[]{actionFilter, pageSize, (currentPage - 1) * pageSize};
+        List<Map<String, Object>> items = jdbcTemplate.query(
+                "SELECT id, tenant_id, actor_name, action, target_type, target_id, detail, created_at FROM audit_log"
+                        + where + " ORDER BY id DESC LIMIT ? OFFSET ?",
+                (rs, rowNum) -> {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("id", rs.getLong("id"));
+                    m.put("tenantId", rs.getLong("tenant_id"));
+                    m.put("actorName", rs.getString("actor_name"));
+                    m.put("action", rs.getString("action"));
+                    m.put("targetType", rs.getString("target_type"));
+                    m.put("targetId", rs.getString("target_id"));
+                    m.put("detail", rs.getString("detail"));
+                    m.put("createdAt", rs.getTimestamp("created_at") != null
+                            ? rs.getTimestamp("created_at").toLocalDateTime().toString() : null);
+                    return m;
+                }, queryArgs);
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("items", items);
+        data.put("total", total != null ? total : 0L);
+        data.put("page", currentPage);
+        data.put("size", pageSize);
+        return ApiResponse.ok(data);
+    }
+
+    @Data
+    public static class ToggleStatusReq {
+        private Boolean disabled;
+    }
+
+    /** 禁用 / 启用账号：禁用后禁止登录且现有 Token 立即失效 */
+    @PatchMapping("/users/{id}/status")
+    public ApiResponse<Map<String, Object>> updateStatus(@PathVariable Long id,
+                                                         @RequestBody ToggleStatusReq req) {
+        requireAdmin();
+        if (req == null || req.getDisabled() == null) {
+            throw new BizException(400, "缺少 disabled 参数");
+        }
+        SysUser target = userMapper.selectById(id);
+        if (target == null) {
+            throw new BizException(404, "用户不存在");
+        }
+        if (id.equals(TenantContext.getUserId()) && req.getDisabled()) {
+            throw new BizException(400, "不能禁用当前登录的管理员账号");
+        }
+        if (req.getDisabled() && "admin".equalsIgnoreCase(target.getRole()) && enabledAdminCount() <= 1) {
+            throw new BizException(400, "至少需要保留一个启用状态的管理员账号");
+        }
+        SysUser update = new SysUser();
+        update.setId(id);
+        update.setDisabled(req.getDisabled());
+        userMapper.updateById(update);
+        auditService.log(req.getDisabled() ? "USER_DISABLE" : "USER_ENABLE", "USER", id,
+                "用户「" + target.getUsername() + "」" + (req.getDisabled() ? "被禁用" : "被启用"));
+        return ApiResponse.ok(Map.of("id", id, "disabled", req.getDisabled()));
+    }
+
+    @Data
+    public static class UpdateRoleReq {
+        private String role;
+    }
+
+    /** 变更全局角色 user / admin：保证至少保留一个启用管理员 */
+    @PatchMapping("/users/{id}/role")
+    public ApiResponse<Map<String, Object>> updateRole(@PathVariable Long id,
+                                                       @RequestBody UpdateRoleReq req) {
+        requireAdmin();
+        String role = req != null && req.getRole() != null ? req.getRole().trim() : "";
+        if (!"user".equals(role) && !"admin".equals(role)) {
+            throw new BizException(400, "角色仅支持 user 或 admin");
+        }
+        SysUser target = userMapper.selectById(id);
+        if (target == null) {
+            throw new BizException(404, "用户不存在");
+        }
+        if ("admin".equalsIgnoreCase(target.getRole()) && "user".equals(role) && enabledAdminCount() <= 1) {
+            throw new BizException(400, "至少需要保留一个启用状态的管理员账号");
+        }
+        SysUser update = new SysUser();
+        update.setId(id);
+        update.setRole(role);
+        userMapper.updateById(update);
+        auditService.log("USER_ROLE_CHANGE", "USER", id,
+                "用户「" + target.getUsername() + "」角色变更为 " + role);
+        return ApiResponse.ok(Map.of("id", id, "role", role));
+    }
+
+    private long enabledAdminCount() {
+        Long count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM sys_user WHERE role = 'admin' AND disabled = FALSE", Long.class);
+        return count != null ? count : 0L;
+    }
+
+    /**
+     * 删除账号：管理员账号不允许在列表删除；租户最后一名成员删除时清理租户数据，
+     * 多成员租户仅删除该用户自己的会话/密钥/评估等个人数据，保留团队知识库。
+     */
+    @DeleteMapping("/users/{id}")
+    @Transactional
+    public ApiResponse<Void> deleteUser(@PathVariable Long id) {
+        requireAdmin();
+        SysUser target = userMapper.selectById(id);
+        if (target == null) {
+            throw new BizException(404, "用户不存在");
+        }
+        if (id.equals(TenantContext.getUserId())) {
+            throw new BizException(400, "不能删除当前登录账号");
+        }
+        if ("admin".equalsIgnoreCase(target.getRole())) {
+            throw new BizException(400, "管理员账号不允许在用户列表中删除，请先降级为普通用户");
+        }
+        Long memberCount = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM sys_user WHERE tenant_id = ?", Long.class, target.getTenantId());
+        boolean lastMember = memberCount == null || memberCount <= 1;
+        if (!lastMember && "OWNER".equalsIgnoreCase(target.getTenantRole())) {
+            throw new BizException(400, "该用户是租户所有者，请先在团队页转移所有权后再删除");
+        }
+        String detail = "删除用户「" + target.getUsername() + "」（租户 " + target.getTenantId()
+                + (lastMember ? "，并清理租户数据）" : "，保留团队数据）");
+        auditService.log("USER_DELETE", "USER", id, detail);
+
+        jdbcTemplate.update(
+                "DELETE FROM message WHERE conversation_id IN (SELECT id FROM conversation WHERE user_id = ?)", id);
+        jdbcTemplate.update("DELETE FROM conversation WHERE user_id = ?", id);
+        jdbcTemplate.update("DELETE FROM api_key WHERE user_id = ?", id);
+        jdbcTemplate.update("DELETE FROM rag_eval WHERE user_id = ?", id);
+        jdbcTemplate.update("DELETE FROM rag_trace WHERE user_id = ?", id);
+        if (lastMember) {
+            Long tenantId = target.getTenantId();
+            jdbcTemplate.update("DELETE FROM kb_chunk WHERE tenant_id = ?", tenantId);
+            jdbcTemplate.update("DELETE FROM kb_document WHERE tenant_id = ?", tenantId);
+            jdbcTemplate.update("DELETE FROM knowledge_base WHERE tenant_id = ?", tenantId);
+            jdbcTemplate.update("DELETE FROM mcp_tool WHERE tenant_id = ?", tenantId);
+            jdbcTemplate.update("DELETE FROM tenant_invite WHERE tenant_id = ?", tenantId);
+        }
+        userMapper.deleteById(id);
+        return ApiResponse.ok(null);
+    }
+
     /** 重置用户密码：生成随机临时密码返回给管理员（M-3 忘记密码的兜底通道） */
     @PostMapping("/users/{id}/reset-password")
     public ApiResponse<Map<String, Object>> resetPassword(@PathVariable Long id) {
@@ -137,6 +326,7 @@ public class AdminController {
         update.setId(id);
         update.setPasswordHash(passwordEncoder.encode(tempPassword));
         userMapper.updateById(update);
+        auditService.log("USER_RESET_PASSWORD", "USER", id, "重置用户「" + user.getUsername() + "」的密码");
         return ApiResponse.ok(Map.of("username", user.getUsername(), "tempPassword", tempPassword));
     }
 }

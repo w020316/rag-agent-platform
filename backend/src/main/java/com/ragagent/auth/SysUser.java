@@ -18,6 +18,10 @@ public class SysUser {
     private Long tenantId;
     /** 用户角色：user / admin */
     private String role;
+    /** 租户内角色：OWNER / ADMIN / MEMBER / VIEWER */
+    private String tenantRole;
+    /** 账号是否禁用：禁用后禁止登录且现有 Token 失效 */
+    private Boolean disabled;
     /** 最后登录时间（管理员用户管理展示） */
     private LocalDateTime lastLoginAt;
     private LocalDateTime createdAt;

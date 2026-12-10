@@ -266,7 +266,8 @@ export default function SettingsPage() {
               </div>
               <div className="flex items-center justify-between">
                 <span className={`text-[11px] ${subtleText}`}>
-                  租户 ID：{profile?.tenantId ?? "-"} · 角色：{profile?.role ?? "user"}
+                  租户 ID：{profile?.tenantId ?? "-"} · 全局角色：{profile?.role ?? "user"}
+                  {profile?.tenantRole ? ` · 团队角色：${profile.tenantRole}` : ""}
                 </span>
                 <button
                   type="button"

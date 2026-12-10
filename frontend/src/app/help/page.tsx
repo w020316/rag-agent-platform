@@ -2,8 +2,9 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { BookOpen, CircleHelp, MessageSquare, Rocket } from "lucide-react";
-import { loadStoredTheme, resolveDark, type ThemeMode } from "../../stores/useWorkspaceStore";
+import { BookOpen, CircleHelp, Code2, MessageSquare, Rocket } from "lucide-react";
+import { loadStoredTheme, resolveDark } from "../../stores/useWorkspaceStore";
+import { MarkdownView } from "../../components/MarkdownView";
 
 const FAQ = [
   {
@@ -31,10 +32,85 @@ const FAQ = [
     a: "回答正文的 [1]、[2] 角标对应下方「参考来源」列表，点击可查看引用原文。若本次回答没有引用知识库内容，页面会明确提示「仅供参考」。",
   },
   {
+    q: "如何邀请同事加入团队？",
+    a: "团队所有者或管理员在「团队成员」页点击「邀请成员」，选择角色与有效期后生成邀请链接；对方通过链接注册即自动加入当前租户，共享知识库与工具。只读成员可以查看内容但不能创建或修改数据。",
+  },
+  {
+    q: "账号被禁用或忘记密码怎么办？",
+    a: "账号被禁用后无法登录，请联系全局管理员在「管理控制台 → 用户管理」中启用或重置密码；重置后会生成一次性临时密码，建议登录后立即修改为自己的密码。",
+  },
+  {
     q: "提问或检索提示「上游模型服务限流」怎么办？",
     a: "平台使用的模型服务存在每分钟请求数（RPM）配额限制，大文档索引期间更容易触发。请稍等约 1 分钟后重试；持续出现请联系管理员检查模型服务配额。",
   },
 ];
+
+const API_DOC = [
+  "### 认证方式",
+  "",
+  "在「个人中心 → API Key」创建密钥后，所有开放接口通过请求头携带 `X-API-Key`：",
+  "",
+  "```bash",
+  "X-API-Key: nxr_xxxxxxxxxxxxxxxx",
+  "```",
+  "",
+  "> 明文密钥仅在创建时展示一次；如怀疑泄露，请立即吊销并重新创建。",
+  "",
+  "### 常用接口",
+  "",
+  "| 方法 | 路径 | 说明 |",
+  "| --- | --- | --- |",
+  "| GET | /api/kb | 知识库列表 |",
+  "| GET | /api/kb/{kbId}/documents | 文档列表与处理状态 |",
+  "| POST | /api/kb/{kbId}/search-debug | 单点检索调试（返回得分与命中） |",
+  "| GET | /api/conversations | 会话列表 |",
+  "| GET | /api/conversations/{id}/messages | 历史消息与引用 |",
+  "| POST | /api/chat/stream | SSE 流式问答（kbId / question / conversationId） |",
+  "",
+  "### cURL 示例",
+  "",
+  "```bash",
+  "curl -X GET https://rag-agent-backend-4045.onrender.com/api/kb \\",
+  "  -H \"X-API-Key: nxr_xxxxxxxxxxxxxxxx\"",
+  "```",
+  "",
+  "### Python 示例",
+  "",
+  "```python",
+  "import requests",
+  "",
+  "BASE = \"https://rag-agent-backend-4045.onrender.com\"",
+  "HEADERS = {\"X-API-Key\": \"nxr_xxxxxxxxxxxxxxxx\"}",
+  "",
+  "# 1) 查看知识库",
+  "kbs = requests.get(f\"{BASE}/api/kb\", headers=HEADERS, timeout=30).json()",
+  "print(kbs[\"data\"])",
+  "",
+  "# 2) 流式问答",
+  "with requests.post(",
+  "    f\"{BASE}/api/chat/stream\",",
+  "    headers={**HEADERS, \"Content-Type\": \"application/json\"},",
+  "    json={\"kbId\": 1, \"question\": \"差旅报销标准是多少？\"},",
+  "    stream=True,",
+  "    timeout=120,",
+  ") as resp:",
+  "    for line in resp.iter_lines(decode_unicode=True):",
+  "        if line:",
+  "            print(line)",
+  "```",
+  "",
+  "### 错误码对照",
+  "",
+  "| code | 含义 | 处理建议 |",
+  "| --- | --- | --- |",
+  "| 400 | 参数错误 | 检查必填字段、文件格式与大小 |",
+  "| 401 | 未登录或凭证无效 | 重新登录，或检查 API Key 是否被吊销 |",
+  "| 403 | 无权限 | 确认账号角色与租户归属，只读成员不可写 |",
+  "| 404 | 资源不存在 | 确认知识库/会话 ID 属于当前账号 |",
+  "| 409 | 冲突 | 知识库或文档重名，请更换名称 |",
+  "| 429 | 限流 | 登录失败过多或模型 RPM 超限，稍后重试 |",
+  "| 503 | 上游模型不可用 | 稍后重试；持续出现请联系管理员检查配额 |",
+].join("\n");
 
 export default function PublicHelpPage() {
   // 公开页面：不依赖登录态；主题从 localStorage 初始化并跟随系统
@@ -88,6 +164,18 @@ export default function PublicHelpPage() {
             <li>开始提问：在「智能问答」页选择知识库并提问，回答附带引用角标可点击溯源。</li>
             <li>调试与评估：在「检索调试」页可查看三路检索得分、标注相关性并沉淀 Precision@K / MRR 评估。</li>
           </ol>
+        </section>
+
+        {/* API 接入 */}
+        <section id="api" className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
+          <h2 className="text-sm font-semibold flex items-center gap-2">
+            <Code2 className="w-4 h-4 text-[#2563EB]" />
+            开放 API 接入
+          </h2>
+          <p className={`text-[11px] ${subtleText}`}>
+            第三方系统可使用 API Key 调用平台能力。密钥在「个人中心 → API Key」创建，明文仅展示一次。
+          </p>
+          <MarkdownView content={API_DOC} />
         </section>
 
         {/* 常见问题 */}

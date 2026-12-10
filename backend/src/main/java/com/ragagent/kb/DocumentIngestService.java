@@ -50,6 +50,7 @@ public class DocumentIngestService {
                             int chunkSize, int chunkOverlap) {
         try {
             updateStatus(docId, "PARSING", null, null);
+            updateTotalChunks(docId, 0);
             String ext = extractExtension(fileName);
             String text = parserService.parseStream(new ByteArrayInputStream(fileBytes), ext);
             if (text == null || text.isBlank()) {
@@ -74,6 +75,7 @@ public class DocumentIngestService {
             }
             jdbcTemplate.update("DELETE FROM kb_chunk WHERE doc_id = ? AND tenant_id = ?", docId, tenantId);
             updateStatus(docId, "PARSING", 0, null);
+            updateTotalChunks(docId, 0);
             String ext = extractExtension(fileName);
             String text = parserService.parseStream(new ByteArrayInputStream(fileBytes), ext);
             if (text == null || text.isBlank()) {
@@ -133,6 +135,8 @@ public class DocumentIngestService {
         }
         updateStatus(docId, "CHUNKING", null, null);
         List<String> chunks = splitText(text, chunkSize, chunkOverlap);
+        // 回写总切片数：前端可据此展示真实进度百分比与预计剩余（运维治理）
+        updateTotalChunks(docId, chunks.size());
 
         updateStatus(docId, "EMBEDDING", null, null);
         int chunkIndex = 0;
@@ -159,6 +163,13 @@ public class DocumentIngestService {
             }
         }
         updateStatus(docId, "READY", chunks.size(), null);
+    }
+
+    private void updateTotalChunks(Long docId, int totalChunks) {
+        KbDocument update = new KbDocument();
+        update.setId(docId);
+        update.setTotalChunks(totalChunks);
+        documentMapper.updateById(update);
     }
 
     private void updateStatus(Long docId, String status, Integer chunkCount, String errorMessage) {

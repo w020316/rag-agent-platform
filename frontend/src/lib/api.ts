@@ -17,6 +17,8 @@ export interface KbDocument {
   fileType: string;
   status: "PENDING" | "PROCESSING" | "READY" | "FAILED";
   chunkCount: number;
+  /** 总切片数：切片完成后回写，用于真实进度百分比（0 表示尚未切片） */
+  totalChunks?: number;
   errorMessage?: string;
   createdAt?: string;
 }
@@ -42,6 +44,8 @@ export interface Conversation {
   title: string;
   kbId: number | null;
   pinned?: boolean;
+  /** 分享 token（为空表示未分享） */
+  shareToken?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -144,7 +148,48 @@ export interface UserProfile {
   username: string;
   email: string;
   role: string;
+  /** 租户内角色：OWNER / ADMIN / MEMBER / VIEWER */
+  tenantRole?: string;
   tenantId: number;
+}
+
+export interface AuditLogItem {
+  id: number;
+  tenantId: number;
+  actorName: string;
+  action: string;
+  targetType?: string | null;
+  targetId?: string | null;
+  detail?: string | null;
+  createdAt?: string | null;
+}
+
+export interface TrendPoint {
+  date: string;
+  users: number;
+  docs: number;
+  conversations: number;
+  messages: number;
+  traces: number;
+}
+
+export interface TenantMember {
+  id: number;
+  username: string;
+  email?: string | null;
+  role: string;
+  tenantRole: string;
+  disabled: boolean;
+  createdAt?: string | null;
+  lastLoginAt?: string | null;
+}
+
+export interface TenantInvite {
+  id: number;
+  code: string;
+  role: string;
+  createdAt?: string | null;
+  expiresAt?: string | null;
 }
 
 /* ------------------------------------------------------------------ */
@@ -305,10 +350,10 @@ export const api = {
     return res;
   },
 
-  register: async (username: string, password: string) => {
+  register: async (username: string, password: string, inviteCode?: string) => {
     const res = await request<{ token: string; username: string; tenantId?: number }>(
       "/api/auth/register",
-      { method: "POST", body: JSON.stringify({ username, password }) },
+      { method: "POST", body: JSON.stringify({ username, password, inviteCode }) },
       { withAuth: false }
     );
     authMode = await detectAuthMode();
@@ -372,6 +417,29 @@ export const api = {
   },
   adminStats: (range: "all" | "7d" | "30d" = "all") =>
     request<Record<string, string | number>>(`/api/admin/stats?range=${range}`),
+  adminTrend: (days: 7 | 30 = 7) => request<TrendPoint[]>(`/api/admin/stats/trend?days=${days}`),
+  adminAuditLogs: (params: { page?: number; size?: number; action?: string } = {}) => {
+    const search = new URLSearchParams();
+    if (params.page) search.set("page", String(params.page));
+    if (params.size) search.set("size", String(params.size));
+    if (params.action) search.set("action", params.action);
+    const qs = search.toString();
+    return request<{ items: AuditLogItem[]; total: number; page: number; size: number }>(
+      `/api/admin/audit-logs${qs ? `?${qs}` : ""}`
+    );
+  },
+  adminSetUserStatus: (userId: number, disabled: boolean) =>
+    request<{ id: number; disabled: boolean }>(`/api/admin/users/${userId}/status`, {
+      method: "PATCH",
+      body: JSON.stringify({ disabled }),
+    }),
+  adminSetUserRole: (userId: number, role: "user" | "admin") =>
+    request<{ id: number; role: string }>(`/api/admin/users/${userId}/role`, {
+      method: "PATCH",
+      body: JSON.stringify({ role }),
+    }),
+  adminDeleteUser: (userId: number) =>
+    request<void>(`/api/admin/users/${userId}`, { method: "DELETE" }),
   adminResetPassword: (userId: number) =>
     request<{ username: string; tempPassword: string }>(`/api/admin/users/${userId}/reset-password`, {
       method: "POST",
@@ -417,6 +485,12 @@ export const api = {
     request<KbDocument>(`/api/kb/${kbId}/documents/${docId}`, {
       method: "PATCH",
       body: JSON.stringify({ fileName }),
+    }),
+
+  batchDeleteDocuments: (kbId: number, docIds: number[]) =>
+    request<{ deleted: number }>(`/api/kb/${kbId}/documents/batch-delete`, {
+      method: "POST",
+      body: JSON.stringify({ docIds }),
     }),
 
   reindexDocument: (kbId: number, docId: number) =>
@@ -481,6 +555,48 @@ export const api = {
     request<void>("/api/conversations", {
       method: "DELETE",
     }),
+
+  /* ---------------- 会话分享（只读公开页） ---------------- */
+  shareConversation: (id: number) =>
+    request<{ token: string }>(`/api/conversations/${id}/share`, { method: "POST" }),
+
+  unshareConversation: (id: number) =>
+    request<void>(`/api/conversations/${id}/share`, { method: "DELETE" }),
+
+  getSharedConversation: (token: string) =>
+    request<{
+      title: string;
+      createdAt?: string | null;
+      messages: Array<{
+        role: "user" | "assistant";
+        content: string;
+        citations?: Citation[];
+        createdAt?: string | null;
+      }>;
+    }>(`/api/share/${encodeURIComponent(token)}`, {}, { withAuth: false }),
+
+  /* ---------------- 团队协作（租户成员与邀请） ---------------- */
+  tenantMembers: () => request<TenantMember[]>("/api/tenant/members"),
+
+  createTenantInvite: (role: string, expiresInHours: number) =>
+    request<{ id: number; code: string; role: string; expiresInHours: number }>("/api/tenant/invites", {
+      method: "POST",
+      body: JSON.stringify({ role, expiresInHours }),
+    }),
+
+  tenantInvites: () => request<TenantInvite[]>("/api/tenant/invites"),
+
+  revokeTenantInvite: (id: number) =>
+    request<void>(`/api/tenant/invites/${id}`, { method: "DELETE" }),
+
+  updateTenantMemberRole: (id: number, tenantRole: string) =>
+    request<{ id: number; tenantRole: string }>(`/api/tenant/members/${id}/role`, {
+      method: "PATCH",
+      body: JSON.stringify({ tenantRole }),
+    }),
+
+  removeTenantMember: (id: number) =>
+    request<void>(`/api/tenant/members/${id}`, { method: "DELETE" }),
 
   /* ---------------- MCP 工具 ---------------- */
   listMcpTools: () => request<McpTool[]>("/api/mcp/tools"),

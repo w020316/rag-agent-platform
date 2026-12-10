@@ -10,8 +10,20 @@ import {
 } from "../../stores/useWorkspaceStore";
 import { api } from "../../lib/api";
 
-const CHANGELOG_VERSION = "v1.6.0";
+const CHANGELOG_VERSION = "v1.7.0";
 const CHANGELOG_ITEMS = [
+  {
+    version: "v1.7.0",
+    date: "2026-12-10",
+    notes: [
+      "新增团队成员页：邀请链接加入团队、成员角色（所有者/管理员/成员/只读）与移出成员",
+      "管理控制台支持禁用/启用、删除用户、调整全局角色，并新增操作审计日志",
+      "管理控制台新用量趋势图（近 7/30 天）与 CSV 导出",
+      "知识库文档支持按状态筛选、名称搜索、批量删除，向量化展示真实进度与预计剩余",
+      "对话支持导出 PDF（打印视图）与生成只读分享链接",
+      "帮助页新增开放 API 接入示例（cURL / Python）与错误码对照表",
+    ],
+  },
   {
     version: "v1.6.0",
     date: "2026-12-10",

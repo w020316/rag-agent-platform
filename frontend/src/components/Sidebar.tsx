@@ -23,6 +23,7 @@ import {
   Sparkles,
   Sun,
   Trash2,
+  Users,
   Wrench,
   X,
 } from "lucide-react";
@@ -102,6 +103,7 @@ export function Sidebar() {
   const navItems = [
     { href: "/chat", label: "智能问答", icon: MessageSquare },
     { href: "/kb", label: "知识库管理", icon: BookOpen },
+    { href: "/team", label: "团队成员", icon: Users },
     { href: "/debug", label: "检索调试", icon: Bug },
     { href: "/tools", label: "MCP 工具", icon: Wrench },
   ];

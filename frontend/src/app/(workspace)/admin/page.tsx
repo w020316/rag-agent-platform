@@ -2,19 +2,23 @@
 
 import React, { useEffect, useState } from "react";
 import {
+  Activity,
   BarChart3,
   Check,
   ChevronLeft,
   ChevronRight,
   Copy,
+  Download,
+  History,
   KeyRound,
   Menu,
   RefreshCw,
   Search,
   ShieldCheck,
+  Trash2,
   Users,
 } from "lucide-react";
-import { api } from "../../../lib/api";
+import { api, AuditLogItem, TrendPoint } from "../../../lib/api";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
 
@@ -23,6 +27,8 @@ interface AdminUser {
   username: string;
   email: string;
   role: string;
+  tenantRole?: string;
+  disabled?: boolean;
   tenantId: number;
   lastLoginAt?: string | null;
   createdAt: string;
@@ -36,7 +42,21 @@ const RANGE_OPTIONS: { value: StatsRange; label: string }[] = [
   { value: "30d", label: "近 30 天" },
 ];
 
-/** 后端时间戳为无时区的 UTC 字符串，展示时转为本地时间，避免与北京时间相差 8 小时 */
+const ACTION_LABELS: Record<string, string> = {
+  USER_RESET_PASSWORD: "重置密码",
+  USER_DISABLE: "禁用账号",
+  USER_ENABLE: "启用账号",
+  USER_DELETE: "删除账号",
+  USER_ROLE_CHANGE: "角色变更",
+  KB_DELETE: "删除知识库",
+  DOC_BATCH_DELETE: "批量删除文档",
+  TENANT_INVITE_CREATE: "生成邀请码",
+  TENANT_INVITE_REVOKE: "撤销邀请码",
+  TENANT_MEMBER_ROLE: "成员角色变更",
+  TENANT_MEMBER_REMOVE: "移除成员",
+};
+
+/** 后端时间戳为无时区的 UTC 字符串，展示时转为本地时间 */
 function formatTime(value?: string | null): string {
   if (!value) return "-";
   const hasZone = /Z$|[+-]\d{2}:?\d{2}$/.test(value);
@@ -54,7 +74,7 @@ function formatTime(value?: string | null): string {
 }
 
 export default function AdminPage() {
-  const { darkMode, role, setSidebarOpen, showToast } = useWorkspaceStore();
+  const { darkMode, role, username, setSidebarOpen, showToast } = useWorkspaceStore();
 
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [total, setTotal] = useState(0);
@@ -69,9 +89,20 @@ export default function AdminPage() {
   const [statsRange, setStatsRange] = useState<StatsRange>("all");
   const [statsLoading, setStatsLoading] = useState(true);
 
+  const [trendDays, setTrendDays] = useState<7 | 30>(7);
+  const [trend, setTrend] = useState<TrendPoint[]>([]);
+  const [trendLoading, setTrendLoading] = useState(true);
+
+  const [audits, setAudits] = useState<AuditLogItem[]>([]);
+  const [auditTotal, setAuditTotal] = useState(0);
+  const [auditPage, setAuditPage] = useState(1);
+  const [auditLoading, setAuditLoading] = useState(true);
+
   const [error, setError] = useState<string | null>(null);
   const [resetTarget, setResetTarget] = useState<AdminUser | null>(null);
-  const [resettingId, setResettingId] = useState<number | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<AdminUser | null>(null);
+  const [disableTarget, setDisableTarget] = useState<AdminUser | null>(null);
+  const [busyUserId, setBusyUserId] = useState<number | null>(null);
   const [resetResult, setResetResult] = useState<{ username: string; tempPassword: string } | null>(null);
   const [copiedTemp, setCopiedTemp] = useState(false);
 
@@ -108,19 +139,55 @@ export default function AdminPage() {
     }
   }
 
-  useEffect(() => {
-    if (role === "admin") {
-      loadStats();
+  async function loadTrend() {
+    setTrendLoading(true);
+    try {
+      const res = await api.adminTrend(trendDays);
+      setTrend(Array.isArray(res) ? res : []);
+    } catch {
+      setTrend([]);
+    } finally {
+      setTrendLoading(false);
     }
+  }
+
+  async function loadAudits() {
+    setAuditLoading(true);
+    try {
+      const res = await api.adminAuditLogs({ page: auditPage, size: 20 });
+      setAudits(Array.isArray(res?.items) ? res.items : []);
+      setAuditTotal(res?.total ?? 0);
+    } catch {
+      setAudits([]);
+      setAuditTotal(0);
+    } finally {
+      setAuditLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (role !== "admin") return;
+    loadStats();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [role, statsRange]);
 
   useEffect(() => {
-    if (role === "admin") {
-      loadUsers();
-    }
+    if (role !== "admin") return;
+    loadTrend();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [role, trendDays]);
+
+  useEffect(() => {
+    if (role !== "admin") return;
+    loadUsers();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [role, page, appliedQuery, roleFilter]);
+
+  useEffect(() => {
+    if (role !== "admin") return;
+    loadAudits();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [role, auditPage]);
 
   function handleSearch(e?: React.FormEvent) {
     e?.preventDefault();
@@ -131,22 +198,24 @@ export default function AdminPage() {
   function handleRefresh() {
     loadStats();
     loadUsers();
+    loadTrend();
+    loadAudits();
   }
 
-  /** 重置密码需二次确认（P1-N1）：与删除知识库/会话的危险操作保持同一安全等级 */
   async function handleConfirmReset() {
     if (!resetTarget) return;
     const user = resetTarget;
     setResetTarget(null);
-    setResettingId(user.id);
+    setBusyUserId(user.id);
     try {
       const res = await api.adminResetPassword(user.id);
       setCopiedTemp(false);
       setResetResult(res);
+      loadAudits();
     } catch (err) {
       showToast(err instanceof Error ? err.message : "重置密码失败");
     } finally {
-      setResettingId(null);
+      setBusyUserId(null);
     }
   }
 
@@ -160,6 +229,77 @@ export default function AdminPage() {
     } catch {
       showToast("复制失败，请手动选中临时密码复制");
     }
+  }
+
+  async function handleToggleStatus() {
+    if (!disableTarget) return;
+    const target = disableTarget;
+    const nextDisabled = !target.disabled;
+    setDisableTarget(null);
+    setBusyUserId(target.id);
+    try {
+      await api.adminSetUserStatus(target.id, nextDisabled);
+      showToast(`用户「${target.username}」已${nextDisabled ? "禁用" : "启用"}`, "success");
+      loadUsers();
+      loadAudits();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "更新账号状态失败");
+    } finally {
+      setBusyUserId(null);
+    }
+  }
+
+  async function handleDeleteUser() {
+    if (!deleteTarget) return;
+    const target = deleteTarget;
+    setDeleteTarget(null);
+    setBusyUserId(target.id);
+    try {
+      await api.adminDeleteUser(target.id);
+      showToast(`用户「${target.username}」已删除`, "success");
+      loadUsers();
+      loadStats();
+      loadAudits();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "删除用户失败");
+    } finally {
+      setBusyUserId(null);
+    }
+  }
+
+  async function handleChangeRole(user: AdminUser, nextRole: string) {
+    setBusyUserId(user.id);
+    try {
+      await api.adminSetUserRole(user.id, nextRole as "user" | "admin");
+      showToast(`用户「${user.username}」角色已更新`, "success");
+      loadUsers();
+      loadAudits();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "更新角色失败");
+    } finally {
+      setBusyUserId(null);
+    }
+  }
+
+  function handleExportTrend() {
+    if (trend.length === 0) {
+      showToast("暂无可导出的趋势数据", "error");
+      return;
+    }
+    const header = "date,users,docs,conversations,messages,traces";
+    const rows = trend.map((t) =>
+      [t.date, t.users, t.docs, t.conversations, t.messages, t.traces].join(",")
+    );
+    const blob = new Blob(["\uFEFF" + [header, ...rows].join("\n")], {
+      type: "text/csv;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `nexusrag-usage-trend-${trendDays}d.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast(`已导出近 ${trendDays} 天用量趋势（CSV）`, "success");
   }
 
   const headerBg = darkMode
@@ -210,6 +350,8 @@ export default function AdminPage() {
     : [];
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const auditTotalPages = Math.max(1, Math.ceil(auditTotal / 20));
+  const trendMax = Math.max(1, ...trend.map((t) => Math.max(t.messages, t.traces)));
 
   return (
     <div
@@ -233,16 +375,16 @@ export default function AdminPage() {
               <ShieldCheck className="w-4 h-4 text-[#2563EB]" />
               管理控制台
             </h1>
-            <p className={`text-[11px] ${subtleText}`}>全局用量统计、用户管理与密码重置</p>
+            <p className={`text-[11px] ${subtleText}`}>全局用量、用户治理、审计日志与密码重置</p>
           </div>
         </div>
         <button
           type="button"
           onClick={handleRefresh}
-          disabled={usersLoading || statsLoading}
+          disabled={usersLoading || statsLoading || trendLoading || auditLoading}
           className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-500/10 text-xs inline-flex items-center gap-1.5 disabled:opacity-50"
         >
-          <RefreshCw className={`w-3.5 h-3.5 ${usersLoading || statsLoading ? "animate-spin" : ""}`} />
+          <RefreshCw className={`w-3.5 h-3.5 ${usersLoading || statsLoading || trendLoading || auditLoading ? "animate-spin" : ""}`} />
           <span>刷新</span>
         </button>
       </header>
@@ -311,6 +453,84 @@ export default function AdminPage() {
           </div>
         </section>
 
+        {/* 用量趋势 */}
+        <section className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-sm font-semibold flex items-center gap-2">
+              <Activity className="w-4 h-4 text-[#2563EB]" />
+              用量趋势
+            </h2>
+            <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1 p-1 rounded-xl border border-inherit">
+                {([7, 30] as const).map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() => setTrendDays(d)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors ${
+                      trendDays === d ? "bg-[#2563EB] text-white" : subtleText
+                    }`}
+                  >
+                    近 {d} 天
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={handleExportTrend}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-500/10 text-[11px] inline-flex items-center gap-1.5"
+              >
+                <Download className="w-3.5 h-3.5" />
+                CSV
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-4 text-[10px]">
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2.5 h-2.5 rounded-sm bg-[#2563EB]" /> 消息
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2.5 h-2.5 rounded-sm bg-[#059669]" /> Traces
+            </span>
+            <span className={subtleText}>按天统计（UTC 日界）</span>
+          </div>
+
+          {trendLoading ? (
+            <p className={`text-xs py-6 text-center ${subtleText}`}>加载趋势...</p>
+          ) : trend.length === 0 ? (
+            <p className={`text-xs py-6 text-center ${subtleText}`}>暂无趋势数据</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <div className="flex items-end gap-1.5 h-36 min-w-full">
+                {trend.map((t, idx) => (
+                  <div
+                    key={t.date}
+                    className="flex flex-col items-center justify-end gap-0.5 min-w-[18px] flex-1"
+                    title={`${t.date}：消息 ${t.messages} · Traces ${t.traces} · 文档 ${t.docs} · 新增用户 ${t.users}`}
+                  >
+                    <div className="flex items-end gap-0.5 h-28">
+                      <div
+                        className="w-2 rounded-t bg-[#2563EB]/80"
+                        style={{ height: `${Math.max(2, (t.messages / trendMax) * 100)}%` }}
+                      />
+                      <div
+                        className="w-2 rounded-t bg-[#059669]/80"
+                        style={{ height: `${Math.max(2, (t.traces / trendMax) * 100)}%` }}
+                      />
+                    </div>
+                    {(trendDays === 7 || idx % 5 === 0) && (
+                      <span className={`text-[9px] tabular-nums ${subtleText}`}>
+                        {t.date.slice(5)}
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+
         {/* 用户管理 */}
         <section className={`p-5 rounded-2xl border space-y-4 ${cardBg}`}>
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -364,50 +584,88 @@ export default function AdminPage() {
                 <table className="w-full text-left text-xs">
                   <thead>
                     <tr className={`border-b border-inherit ${subtleText}`}>
-                      <th className="py-2.5 pr-4 font-medium">ID</th>
-                      <th className="py-2.5 pr-4 font-medium">用户名</th>
-                      <th className="py-2.5 pr-4 font-medium">邮箱</th>
-                      <th className="py-2.5 pr-4 font-medium">角色</th>
-                      <th className="py-2.5 pr-4 font-medium">租户</th>
-                      <th className="py-2.5 pr-4 font-medium">最后登录</th>
-                      <th className="py-2.5 pr-4 font-medium">创建时间</th>
-                      <th className="py-2.5 font-medium">操作</th>
+                      <th className="py-2.5 pr-3 font-medium">ID</th>
+                      <th className="py-2.5 pr-3 font-medium">用户名</th>
+                      <th className="py-2.5 pr-3 font-medium">邮箱</th>
+                      <th className="py-2.5 pr-3 font-medium">全局角色</th>
+                      <th className="py-2.5 pr-3 font-medium">状态</th>
+                      <th className="py-2.5 pr-3 font-medium">最后登录</th>
+                      <th className="py-2.5 pr-3 font-medium">操作</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-inherit">
                     {users.map((u) => (
                       <tr key={u.id} className="hover:bg-slate-500/5 transition-colors">
-                        <td className="py-2.5 pr-4 tabular-nums">{u.id}</td>
-                        <td className="py-2.5 pr-4 font-medium">{u.username}</td>
-                        <td className={`py-2.5 pr-4 ${subtleText}`}>{u.email || "-"}</td>
-                        <td className="py-2.5 pr-4">
+                        <td className="py-2.5 pr-3 tabular-nums">{u.id}</td>
+                        <td className="py-2.5 pr-3 font-medium">
+                          {u.username}
+                          {u.username === username && (
+                            <span className={`ml-1 text-[10px] ${subtleText}`}>（当前）</span>
+                          )}
+                        </td>
+                        <td className={`py-2.5 pr-3 ${subtleText}`}>{u.email || "-"}</td>
+                        <td className="py-2.5 pr-3">
+                          <select
+                            value={u.role || "user"}
+                            onChange={(e) => handleChangeRole(u, e.target.value)}
+                            disabled={busyUserId === u.id}
+                            aria-label={`调整 ${u.username} 的角色`}
+                            className="px-1.5 py-1 rounded-md text-[10px] bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB] disabled:opacity-50"
+                          >
+                            <option value="user" className="bg-slate-900 text-slate-100">user</option>
+                            <option value="admin" className="bg-slate-900 text-slate-100">admin</option>
+                          </select>
+                        </td>
+                        <td className="py-2.5 pr-3">
                           <span
                             className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                              u.role === "admin"
-                                ? "bg-[#2563EB]/15 text-[#2563EB]"
-                                : "bg-slate-500/15 text-slate-400"
+                              u.disabled
+                                ? "bg-[#DC2626]/15 text-[#DC2626]"
+                                : "bg-[#059669]/15 text-[#059669]"
                             }`}
                           >
-                            {u.role || "user"}
+                            {u.disabled ? "已禁用" : "正常"}
                           </span>
                         </td>
-                        <td className="py-2.5 pr-4 tabular-nums">{u.tenantId}</td>
-                        <td className={`py-2.5 pr-4 whitespace-nowrap tabular-nums ${subtleText}`}>
+                        <td className={`py-2.5 pr-3 whitespace-nowrap tabular-nums ${subtleText}`}>
                           {formatTime(u.lastLoginAt)}
                         </td>
-                        <td className={`py-2.5 pr-4 whitespace-nowrap tabular-nums ${subtleText}`}>
-                          {formatTime(u.createdAt)}
-                        </td>
                         <td className="py-2.5">
-                          <button
-                            type="button"
-                            onClick={() => setResetTarget(u)}
-                            disabled={resettingId === u.id}
-                            className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-[11px] inline-flex items-center gap-1 transition-colors disabled:opacity-50"
-                          >
-                            <KeyRound className="w-3 h-3" />
-                            {resettingId === u.id ? "重置中..." : "重置密码"}
-                          </button>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => setResetTarget(u)}
+                              disabled={busyUserId === u.id}
+                              className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-[11px] inline-flex items-center gap-1 transition-colors disabled:opacity-50"
+                              title="重置密码"
+                            >
+                              <KeyRound className="w-3 h-3" />
+                              重置
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDisableTarget(u)}
+                              disabled={busyUserId === u.id || u.username === username}
+                              className={`px-2 py-1 rounded-lg border text-[11px] transition-colors disabled:opacity-40 ${
+                                u.disabled
+                                  ? "border-[#059669]/50 text-[#059669] hover:bg-[#059669]/10"
+                                  : "border-slate-300 dark:border-slate-700 hover:border-[#D97706]"
+                              }`}
+                              title={u.disabled ? "启用账号" : "禁用账号"}
+                            >
+                              {u.disabled ? "启用" : "禁用"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTarget(u)}
+                              disabled={busyUserId === u.id || u.role === "admin" || u.username === username}
+                              className="p-1.5 rounded-lg hover:bg-[#DC2626]/15 text-slate-400 hover:text-[#DC2626] transition-colors disabled:opacity-30"
+                              title={u.role === "admin" ? "管理员账号需先降级" : "删除用户"}
+                              aria-label={`删除用户 ${u.username}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -443,17 +701,130 @@ export default function AdminPage() {
             </>
           )}
         </section>
+
+        {/* 审计日志 */}
+        <section className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold flex items-center gap-2">
+              <History className="w-4 h-4 text-[#2563EB]" />
+              操作审计日志（共 {auditTotal} 条）
+            </h2>
+            <button
+              type="button"
+              onClick={loadAudits}
+              disabled={auditLoading}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-500/10 text-[11px] inline-flex items-center gap-1.5 disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${auditLoading ? "animate-spin" : ""}`} />
+              刷新
+            </button>
+          </div>
+          <p className={`text-[10px] ${subtleText}`}>
+            记录重置密码、启停账号、角色变更、删除知识库/文档、团队邀请等关键操作。
+          </p>
+          {auditLoading ? (
+            <p className={`text-xs py-4 text-center ${subtleText}`}>加载中...</p>
+          ) : audits.length === 0 ? (
+            <p className={`text-xs py-4 text-center ${subtleText}`}>暂无审计记录</p>
+          ) : (
+            <>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className={`border-b border-inherit ${subtleText}`}>
+                      <th className="py-2 pr-3 font-medium">时间</th>
+                      <th className="py-2 pr-3 font-medium">操作人</th>
+                      <th className="py-2 pr-3 font-medium">动作</th>
+                      <th className="py-2 pr-3 font-medium">对象</th>
+                      <th className="py-2 font-medium">详情</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-inherit">
+                    {audits.map((a) => (
+                      <tr key={a.id} className="hover:bg-slate-500/5 transition-colors">
+                        <td className={`py-2 pr-3 whitespace-nowrap tabular-nums ${subtleText}`}>
+                          {formatTime(a.createdAt)}
+                        </td>
+                        <td className="py-2 pr-3">{a.actorName || "-"}</td>
+                        <td className="py-2 pr-3">
+                          <span className="px-1.5 py-0.5 rounded text-[10px] bg-[#2563EB]/12 text-[#2563EB]">
+                            {ACTION_LABELS[a.action] ?? a.action}
+                          </span>
+                        </td>
+                        <td className={`py-2 pr-3 whitespace-nowrap ${subtleText}`}>
+                          {a.targetType || "-"}
+                          {a.targetId ? ` #${a.targetId}` : ""}
+                        </td>
+                        <td className={`py-2 max-w-xs truncate ${subtleText}`} title={a.detail ?? ""}>
+                          {a.detail || "-"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="flex items-center justify-end gap-1.5 text-[11px]">
+                <span className={subtleText}>
+                  第 {auditPage} / {auditTotalPages} 页
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setAuditPage((p) => Math.max(1, p - 1))}
+                  disabled={auditPage <= 1 || auditLoading}
+                  className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-500/10 disabled:opacity-40"
+                >
+                  上一页
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAuditPage((p) => Math.min(auditTotalPages, p + 1))}
+                  disabled={auditPage >= auditTotalPages || auditLoading}
+                  className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-500/10 disabled:opacity-40"
+                >
+                  下一页
+                </button>
+              </div>
+            </>
+          )}
+        </section>
       </div>
 
-      {/* 重置密码二次确认（P1-N1） */}
+      {/* 二次确认：重置密码 */}
       <ConfirmDialog
         open={resetTarget != null}
         title="重置用户密码"
-        description={`将把用户「${resetTarget?.username ?? ""}」的密码重置为一次性临时密码，该用户当前登录会话可能需要重新登录。此操作会立即生效。`}
+        description={`将把用户「${resetTarget?.username ?? ""}」的密码重置为一次性临时密码，该用户当前登录会话可能需要重新登录。此操作会立即生效并写入审计日志。`}
         confirmLabel="确认重置"
         danger
         onConfirm={handleConfirmReset}
         onCancel={() => setResetTarget(null)}
+      />
+
+      {/* 二次确认：启停账号 */}
+      <ConfirmDialog
+        open={disableTarget != null}
+        title={disableTarget?.disabled ? "启用账号" : "禁用账号"}
+        description={
+          disableTarget?.disabled
+            ? `启用后用户「${disableTarget?.username ?? ""}」可正常登录并访问其租户数据。`
+            : `禁用后用户「${disableTarget?.username ?? ""}」将立即无法登录，现有登录状态也会失效。`
+        }
+        confirmLabel={disableTarget?.disabled ? "确认启用" : "确认禁用"}
+        danger={!disableTarget?.disabled}
+        onConfirm={handleToggleStatus}
+        onCancel={() => setDisableTarget(null)}
+      />
+
+      {/* 二次确认：删除用户（输入用户名） */}
+      <ConfirmDialog
+        open={deleteTarget != null}
+        title="删除用户"
+        description={`将删除用户「${deleteTarget?.username ?? ""}」及其个人会话、API Key、评估与 Traces。若其为租户最后一名成员，将同时清理该租户知识库与工具。此操作不可恢复。`}
+        confirmLabel="永久删除"
+        danger
+        requireText={deleteTarget?.username ?? ""}
+        onConfirm={handleDeleteUser}
+        onCancel={() => setDeleteTarget(null)}
       />
 
       {/* 重置密码结果 */}
