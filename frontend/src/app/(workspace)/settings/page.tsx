@@ -127,9 +127,21 @@ export default function SettingsPage() {
     URL.revokeObjectURL(url);
   }
 
+  /** 后端时间戳为无时区的 UTC 字符串，展示时转为本地时间 */
   function formatKeyTime(value?: string | null): string {
     if (!value) return "-";
-    return value.replace("T", " ").slice(0, 19);
+    const hasZone = /Z$|[+-]\d{2}:?\d{2}$/.test(value);
+    const d = new Date(hasZone ? value : `${value.replace(" ", "T")}Z`);
+    if (Number.isNaN(d.getTime())) return value.replace("T", " ").slice(0, 19);
+    return d.toLocaleString("zh-CN", {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    });
   }
 
   async function handleCreateKey() {
