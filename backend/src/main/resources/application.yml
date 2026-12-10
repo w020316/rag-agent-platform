@@ -22,8 +22,11 @@ spring:
       mail:
         smtp:
           auth: true
+          # 465=隐式 SSL；587=STARTTLS（通过 MAIL_SSL/MAIL_STARTTLS 切换，Render 出站 465 被拦时用 587）
           ssl:
-            enable: true
+            enable: ${MAIL_SSL:true}
+          starttls:
+            enable: ${MAIL_STARTTLS:false}
           # 防止 SMTP 不可达时连接/读写无限挂起（免费云环境出站端口可能被拦），失败快速回退链接分享
           connectiontimeout: ${MAIL_CONNECTION_TIMEOUT:10000}
           timeout: ${MAIL_IO_TIMEOUT:15000}
