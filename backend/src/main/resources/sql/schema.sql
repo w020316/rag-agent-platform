@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS sys_user (
 
 -- 用户角色（管理员控制台，M-1）：admin 可访问 /api/admin/**
 ALTER TABLE sys_user ADD COLUMN IF NOT EXISTS role VARCHAR(16) NOT NULL DEFAULT 'user';
-UPDATE sys_user SET role = 'admin' WHERE username = 'admin' AND role <> 'admin';
+UPDATE sys_user SET role = 'admin' WHERE username = 'xwtx' AND role <> 'admin';
 
 -- Knowledge Base
 CREATE TABLE IF NOT EXISTS knowledge_base (
@@ -109,12 +109,13 @@ CREATE TABLE IF NOT EXISTS message (
 -- 工具调用过程持久化（M-1）：历史会话可回溯 Agent 推理过程
 ALTER TABLE message ADD COLUMN IF NOT EXISTS tool_calls JSONB;
 
--- Default admin user (password: admin123)
+-- 管理员账号种子（2026-12-10 起：账号/密码均为 xwtx；哈希为 bcrypt("xwtx")）
+-- ON CONFLICT 仅在当前哈希等于旧默认种子哈希时才重置，不覆盖用户自定义密码
 INSERT INTO sys_user (username, password_hash, email, tenant_id)
-VALUES ('admin', '$2a$10$M1yDpSTiHHGr2MhKDFMFp.f3CNW2MQEF5ShyVzwnnNwkAS8TvyfoC', 'admin@nexusrag.local', 1)
+VALUES ('xwtx', '$2a$10$Q7noFoE3ZWEjnln/2V1/uOTcuggNoIN0KtJywv1oZYK7luHeeSvvC', 'admin@nexusrag.local', 3)
 ON CONFLICT (username) DO UPDATE
 SET password_hash = EXCLUDED.password_hash
-WHERE sys_user.password_hash = '$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy';
+WHERE sys_user.password_hash = '$2a$10$M1yDpSTiHHGr2MhKDFMFp.f3CNW2MQEF5ShyVzwnnNwkAS8TvyfoC';
 
 -- RAG Observability Traces
 CREATE TABLE IF NOT EXISTS rag_trace (
