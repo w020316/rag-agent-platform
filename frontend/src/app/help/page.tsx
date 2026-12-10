@@ -5,6 +5,7 @@ import Link from "next/link";
 import { BookOpen, CircleHelp, Code2, MessageSquare, Rocket } from "lucide-react";
 import { loadStoredTheme, resolveDark } from "../../stores/useWorkspaceStore";
 import { MarkdownView } from "../../components/MarkdownView";
+import { AutoTranslate } from "../../components/AutoTranslate";
 
 const FAQ = [
   {
@@ -275,6 +276,8 @@ export default function PublicHelpPage() {
           </ul>
         </section>
       </main>
+      {/* EN 语言偏好下对帮助页文案做字典翻译（缺失功能 #3） */}
+      <AutoTranslate />
     </div>
   );
 }

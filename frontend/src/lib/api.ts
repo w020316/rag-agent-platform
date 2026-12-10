@@ -875,13 +875,25 @@ export const api = {
     role: string,
     expiresInHours: number,
     note?: string,
-    department?: string
+    department?: string,
+    /** 可选：被邀请人邮箱，后端邮件服务已配置时直发邀请邮件 */
+    email?: string
   ) =>
-    request<{ id: number; code: string; role: string; expiresInHours: number; note?: string; department?: string }>(
+    request<{
+      id: number;
+      code: string;
+      role: string;
+      expiresInHours: number;
+      note?: string;
+      department?: string;
+      email?: string;
+      /** true=邀请邮件已直发；false=未配置邮件或发送失败，走链接分享 */
+      emailSent?: boolean;
+    }>(
       "/api/tenant/invites",
       {
         method: "POST",
-        body: JSON.stringify({ role, expiresInHours, note, department }),
+        body: JSON.stringify({ role, expiresInHours, note, department, email }),
       }
     ),
 

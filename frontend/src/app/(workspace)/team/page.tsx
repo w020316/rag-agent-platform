@@ -47,6 +47,8 @@ export default function TeamPage() {
   const [inviteHours, setInviteHours] = useState(24);
   const [inviteNote, setInviteNote] = useState("");
   const [inviteDepartment, setInviteDepartment] = useState("");
+  /** 缺失功能 #1：可选邮箱直发邀请 */
+  const [inviteEmail, setInviteEmail] = useState("");
   const [creatingInvite, setCreatingInvite] = useState(false);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
@@ -89,9 +91,21 @@ export default function TeamPage() {
 
   async function handleCreateInvite(e: React.FormEvent) {
     e.preventDefault();
+    // 缺失功能 #1：可选邮箱直发邀请；填写时先做格式校验
+    const email = inviteEmail.trim();
+    if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+      showToast("邮箱格式不正确", "error");
+      return;
+    }
     setCreatingInvite(true);
     try {
-      const res = await api.createTenantInvite(inviteRole, inviteHours, inviteNote.trim(), inviteDepartment.trim());
+      const res = await api.createTenantInvite(
+        inviteRole,
+        inviteHours,
+        inviteNote.trim(),
+        inviteDepartment.trim(),
+        email || undefined
+      );
       setInvites((prev) => [
         {
           id: res.id,
@@ -105,9 +119,16 @@ export default function TeamPage() {
         },
         ...prev,
       ]);
-      showToast(`邀请码已生成：${res.code}`, "success");
+      if (res.emailSent) {
+        showToast(`邀请邮件已发送至 ${res.email ?? email}`, "success");
+      } else if (email) {
+        showToast(`邀请码已生成：${res.code}（邮件服务未配置或发送失败，请复制链接发给对方）`, "success");
+      } else {
+        showToast(`邀请码已生成：${res.code}`, "success");
+      }
       setInviteNote("");
       setInviteDepartment("");
+      setInviteEmail("");
       loadAll();
     } catch (err) {
       showToast(err instanceof Error ? err.message : "生成邀请码失败");
@@ -240,7 +261,7 @@ export default function TeamPage() {
             {/* 缺失内容 #5：邀请使用步骤说明，明确「仅邀请链接、无邮件直发」 */}
             <ol className={`text-[11px] leading-relaxed space-y-0.5 list-decimal list-inside ${subtleText}`}>
               <li>选择角色与有效期后点击「生成邀请码」；</li>
-              <li>复制生成的邀请链接，通过任意渠道（微信 / 邮件等）发给同事（平台暂不支持站内邮件直发）；</li>
+              <li>复制生成的邀请链接，通过任意渠道（微信 / 邮件等）发给同事；也可直接填写对方邮箱，邮件服务可用时自动直发邀请邮件；</li>
               <li>同事打开链接进入注册页，邀请码自动带入，设置用户名密码后即自动加入团队并共享知识库与工具。</li>
             </ol>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -290,6 +311,19 @@ export default function TeamPage() {
                   placeholder="如：产品部"
                   className="w-full px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
                 />
+              </label>
+              <label className="text-[11px] space-y-1 block sm:col-span-2">
+                <span className={subtleText}>邮箱（可选）</span>
+                <input
+                  type="email"
+                  value={inviteEmail}
+                  onChange={(e) => setInviteEmail(e.target.value)}
+                  maxLength={128}
+                  placeholder="colleague@company.com"
+                  title="填写后若平台邮件服务可用，邀请邮件将自动发送至该邮箱；未填写则复制邀请链接发送"
+                  className="w-full px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+                />
+                <span className={subtleText}>填写后若平台邮件服务可用，邀请邮件将自动发送至该邮箱；未填写则复制邀请链接发送。</span>
               </label>
             </div>
             <div className="flex justify-end gap-2">

@@ -827,13 +827,13 @@ ${rows}
           ) : (
             messages.map((msg, msgIdx) =>
               msg.role === "user" ? (
-                <div key={msg.id} className="flex justify-end animate-fade-in-up">
+                <div key={msg.id} className="flex justify-end animate-fade-in-up" data-no-i18n>
                   <div className="max-w-[82%] rounded-2xl rounded-tr-sm px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap bg-[#2563EB] text-white shadow-sm">
                     {msg.content}
                   </div>
                 </div>
               ) : (
-                <div key={msg.id} className="flex items-start gap-3 animate-fade-in-up group">
+                <div key={msg.id} className="flex items-start gap-3 animate-fade-in-up group" data-no-i18n>
                   <div className="w-7 h-7 rounded-lg bg-[#2563EB]/12 text-[#2563EB] flex items-center justify-center shrink-0 mt-0.5">
                     <Bot className="w-4 h-4" />
                   </div>

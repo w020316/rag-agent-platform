@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AlertCircle, CircleHelp, Sparkles } from "lucide-react";
 import { api } from "../../lib/api";
+import { AutoTranslate } from "../../components/AutoTranslate";
 import { t } from "../../lib/i18n";
 import { useWorkspaceStore, loadStoredLanguage } from "../../stores/useWorkspaceStore";
 
@@ -420,6 +421,8 @@ export default function LoginPage() {
           )}
         </form>
       </div>
+      {/* EN 语言偏好下兜底翻译（覆盖 t() 字典未收录的错误提示等） */}
+      <AutoTranslate />
     </div>
   );
 }

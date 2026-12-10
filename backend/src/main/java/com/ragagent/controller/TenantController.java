@@ -29,6 +29,14 @@ public class TenantController {
     private final SysUserMapper userMapper;
     private final JdbcTemplate jdbcTemplate;
     private final AuditService auditService;
+    /** 邮件服务（可选）：配置 spring.mail.* 后可用于直发邀请邮件（缺失功能 #1） */
+    private final org.springframework.beans.factory.ObjectProvider<org.springframework.mail.javamail.JavaMailSender> mailSenderProvider;
+
+    @org.springframework.beans.factory.annotation.Value("${spring.mail.host:}")
+    private String mailHost;
+
+    @org.springframework.beans.factory.annotation.Value("${app.public-url:https://nexusrag-app.onrender.com}")
+    private String publicUrl;
 
     private TenantContext.UserPrincipal requireManager() {
         TenantContext.UserPrincipal principal = TenantContext.get();
@@ -110,6 +118,8 @@ public class TenantController {
         /** 邀请备注与部门（用于团队标识与入职引导） */
         private String note;
         private String department;
+        /** 被邀请人邮箱（可选）：邮件服务已配置时直发邀请邮件，否则仍走链接分享 */
+        private String email;
     }
 
     /** 生成邀请码（仅所有者/管理员） */
@@ -137,6 +147,36 @@ public class TenantController {
                 department != null && !department.isEmpty() ? department : null);
         auditService.log("TENANT_INVITE_CREATE", "TENANT_INVITE", id,
                 "生成邀请码（角色 " + role + "，有效期 " + hours + " 小时）");
+
+        // 缺失功能 #1：邮箱直发邀请。邮件未配置或发送失败时优雅回退到链接分享（emailSent=false）
+        String email = req != null && req.getEmail() != null ? req.getEmail().trim() : null;
+        boolean emailSent = false;
+        if (email != null && !email.isEmpty()) {
+            if (!email.matches("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")) {
+                throw new BizException(400, "邮箱格式不正确");
+            }
+            var mailSender = mailSenderProvider.getIfAvailable();
+            boolean mailConfigured = mailSender != null && mailHost != null && !mailHost.isBlank();
+            if (mailConfigured) {
+                String inviteLink = publicUrl + "/login?invite=" + code;
+                try {
+                    org.springframework.mail.SimpleMailMessage mail = new org.springframework.mail.SimpleMailMessage();
+                    mail.setTo(email);
+                    mail.setSubject("邀请加入 NexusRAG 团队");
+                    mail.setText("你好！\n\n"
+                            + (note != null && !note.isEmpty() ? "备注：" + note + "\n" : "")
+                            + "请通过以下链接注册并加入团队（邀请码 " + code + "，"
+                            + role + " 角色，" + hours + " 小时内有效，一次性使用）：\n"
+                            + inviteLink + "\n\n"
+                            + "打开链接后邀请码会自动带入注册页，设置用户名密码即完成加入。");
+                    mailSender.send(mail);
+                    emailSent = true;
+                } catch (Exception ignored) {
+                    // 发送失败不阻断邀请创建，前端提示改走链接分享
+                }
+            }
+        }
+
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("id", id);
         data.put("code", code);
@@ -144,6 +184,8 @@ public class TenantController {
         data.put("expiresInHours", hours);
         data.put("note", note);
         data.put("department", department);
+        data.put("email", email);
+        data.put("emailSent", emailSent);
         return ApiResponse.ok(data);
     }
 

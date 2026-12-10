@@ -10,6 +10,7 @@ import {
   useWorkspaceStore,
 } from "../../stores/useWorkspaceStore";
 import { api } from "../../lib/api";
+import { AutoTranslate } from "../../components/AutoTranslate";
 
 const CHANGELOG_VERSION = "v2.1.0";
 const CHANGELOG_ITEMS = [
@@ -302,6 +303,8 @@ export default function WorkspaceLayout({
           </button>
         </div>
       )}
+      {/* 全站业务文案英文渲染（缺失功能 #3）：EN 模式下对 DOM 做字典替换 */}
+      <AutoTranslate />
       {changelogOpen && (
         <aside
           role="dialog"
