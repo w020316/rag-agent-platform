@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Check, Copy, KeyRound, Menu, Plus, ShieldCheck, Trash2, UserPlus, Users } from "lucide-react";
+import { Check, Copy, Crown, KeyRound, LogOut, Menu, Plus, ShieldCheck, Trash2, UserPlus, Users } from "lucide-react";
 import { api, TenantInvite, TenantMember, UserProfile } from "../../../lib/api";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
@@ -66,6 +66,26 @@ export default function TeamPage() {
 
   const canManage = me != null && (me.role === "admin" || ["OWNER", "ADMIN"].includes(me.tenantRole ?? ""));
   const isOwner = me != null && (me.role === "admin" || me.tenantRole === "OWNER");
+  const selfMember = members.find((m) => me?.username === m.username) ?? null;
+  const ownerMember = members.find((m) => m.tenantRole === "OWNER") ?? null;
+  const selfEmail = selfMember?.email || me?.email || "";
+  const ownerEmail = ownerMember?.email || (ownerMember?.username === me?.username ? selfEmail : "") || "";
+  const transferCandidates = members.filter(
+    (m) => m.username !== me?.username && m.tenantRole !== "OWNER" && !m.disabled
+  );
+  const canLeaveTeam = memberTotal > 1 && !(isOwner && memberTotal > 0 && me?.tenantRole === "OWNER");
+  const leaveDisabledReason =
+    memberTotal <= 1
+      ? "当前团队仅你一人，无需退出团队"
+      : me?.tenantRole === "OWNER"
+      ? "你是租户所有者，请先转让所有权后再退出团队"
+      : "";
+
+  const [transferTarget, setTransferTarget] = useState<TenantMember | null>(null);
+  const [transferBusy, setTransferBusy] = useState(false);
+  const [transferPick, setTransferPick] = useState("");
+  const [leaveOpen, setLeaveOpen] = useState(false);
+  const [leaveBusy, setLeaveBusy] = useState(false);
 
   async function loadAll() {
     setLoading(true);
@@ -235,6 +255,37 @@ export default function TeamPage() {
     }
   }
 
+  async function handleTransferOwnership() {
+    if (!transferTarget) return;
+    const target = transferTarget;
+    setTransferBusy(true);
+    try {
+      await api.transferTenantOwnership(target.id);
+      setTransferTarget(null);
+      showToast(`已将所有者转让给「${target.username}」，你已调整为管理员`, "success");
+      await loadAll();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "转让所有权失败");
+    } finally {
+      setTransferBusy(false);
+    }
+  }
+
+  async function handleLeaveTeam() {
+    setLeaveBusy(true);
+    try {
+      await api.leaveTenant();
+      setLeaveOpen(false);
+      showToast("已退出当前团队并恢复为个人租户", "success");
+      setMemberPage(1);
+      await loadAll();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "退出团队失败");
+    } finally {
+      setLeaveBusy(false);
+    }
+  }
+
   const headerBg = darkMode
     ? "bg-[#0F172A]/90 border-slate-800"
     : "bg-white/90 border-slate-200";
@@ -294,6 +345,100 @@ export default function TeamPage() {
               当前为{ROLE_LABELS[me.tenantRole ?? "MEMBER"] ?? "成员"}，可查看团队成员；成员与邀请管理需所有者或管理员权限。
             </span>
           </div>
+        )}
+
+        {me && (
+          <section className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4 text-[#2563EB]" />
+                团队概况与管理入口
+              </h2>
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[#2563EB]/12 text-[#2563EB]">
+                {ROLE_LABELS[me.tenantRole ?? "MEMBER"] ?? me.tenantRole ?? "成员"}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[11px]">
+              <div className={`p-3 rounded-xl border ${darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"}`}>
+                <div className={subtleText}>租户所有者</div>
+                <div className="mt-1 text-xs font-medium">
+                  {ownerMember?.username ?? me.username}
+                  {ownerMember?.username === me.username || !ownerMember ? "（我）" : ""}
+                </div>
+                <div className={`mt-1 ${subtleText} break-all`}>
+                  所有者邮箱：
+                  {ownerEmail ? (
+                    ownerEmail
+                  ) : (
+                    <span className="text-amber-600 dark:text-amber-400">
+                      未填写邮箱，可在「设置 → 个人资料」中补充
+                    </span>
+                  )}
+                </div>
+              </div>
+              <div className={`p-3 rounded-xl border ${darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"}`}>
+                <div className={subtleText}>团队规模</div>
+                <div className="mt-1 text-xs font-medium">{`共 ${memberTotal} 名成员`}</div>
+                <div className={`mt-1 ${subtleText}`}>
+                  {memberTotal <= 1
+                    ? "当前仅你一人：可点击右上角「邀请成员」添加同事；单成员团队无需退出，也不可转让所有权。"
+                    : "所有者可转让所有权；非所有者可退出团队并恢复为个人租户。"}
+                </div>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-end gap-2 pt-1">
+              {isOwner && (
+                <div className="flex flex-wrap items-end gap-2">
+                  <label className="text-[11px] space-y-1 block">
+                    <span className={subtleText}>转让所有权给成员</span>
+                    <select
+                      value={transferPick}
+                      onChange={(e) => setTransferPick(e.target.value)}
+                      disabled={transferCandidates.length === 0 || transferBusy}
+                      className="px-2.5 py-1.5 text-xs rounded-lg bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB] disabled:opacity-50"
+                    >
+                      <option value="" className="bg-slate-900 text-slate-100">
+                        {transferCandidates.length === 0 ? "暂无可转让的其他成员" : "选择成员"}
+                      </option>
+                      {transferCandidates.map((m) => (
+                        <option key={m.id} value={String(m.id)} className="bg-slate-900 text-slate-100">
+                          {m.username}{m.nickname ? `（${m.nickname}）` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <button
+                    type="button"
+                    disabled={!transferPick || transferBusy}
+                    onClick={() => {
+                      const target = transferCandidates.find((m) => String(m.id) === transferPick);
+                      if (target) setTransferTarget(target);
+                    }}
+                    className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] hover:text-[#2563EB] disabled:opacity-50 inline-flex items-center gap-1.5"
+                    title={transferCandidates.length === 0 ? "需要至少一名未禁用的其他成员才能转让所有权" : "确认后你将调整为管理员"}
+                  >
+                    <Crown className="w-3.5 h-3.5" />
+                    转让所有权
+                  </button>
+                </div>
+              )}
+              <div className="flex flex-col items-start gap-1">
+                <button
+                  type="button"
+                  disabled={!canLeaveTeam || leaveBusy}
+                  onClick={() => setLeaveOpen(true)}
+                  className="px-3 py-1.5 text-xs rounded-lg border border-[#DC2626]/40 text-[#DC2626] hover:bg-[#DC2626]/10 disabled:opacity-50 disabled:hover:bg-transparent inline-flex items-center gap-1.5"
+                  title={leaveDisabledReason || "退出后恢复为个人租户，团队内数据不再可见"}
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  退出当前团队
+                </button>
+                {leaveDisabledReason && (
+                  <span className={`text-[10px] ${subtleText}`}>{leaveDisabledReason}</span>
+                )}
+              </div>
+            </div>
+          </section>
         )}
 
         {showInviteForm && canManage && (
@@ -524,7 +669,7 @@ export default function TeamPage() {
                         className={`py-2.5 pr-4 ${subtleText}`}
                         title={m.email ? m.email : "该成员未填写邮箱，可在个人中心补充后展示"}
                       >
-                        {m.email || "-"}
+                        {m.email || (me?.username === m.username ? "未填写（可在设置补充）" : "未填写")}
                       </td>
                       <td className="py-2.5 pr-4">
                         {isOwner && me?.username !== m.username && m.tenantRole !== "OWNER" ? (
@@ -567,6 +712,18 @@ export default function TeamPage() {
                       <td className="py-2.5">
                         {canManage && m.tenantRole !== "OWNER" && me?.username !== m.username && (
                           <div className="flex items-center gap-0.5">
+                            {isOwner && (
+                              <button
+                                type="button"
+                                disabled={m.disabled}
+                                onClick={() => setTransferTarget(m)}
+                                className="p-1.5 rounded-lg hover:bg-amber-500/15 text-slate-400 hover:text-amber-500 disabled:opacity-40 disabled:hover:bg-transparent transition-colors"
+                                aria-label={`将所有权转让给 ${m.username}`}
+                                title={m.disabled ? "已禁用成员不可成为所有者" : "转让所有权给该成员"}
+                              >
+                                <Crown className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => {
@@ -602,7 +759,7 @@ export default function TeamPage() {
           {!loading && memberTotal > memberPageSize && (
             <div className="flex items-center justify-between text-[11px]">
               <span className={subtleText}>
-                第 {memberPage} / {Math.max(1, Math.ceil(memberTotal / memberPageSize))} 页 · 共 {memberTotal} 人
+                {`第 ${memberPage} / ${Math.max(1, Math.ceil(memberTotal / memberPageSize))} 页 · 共 ${memberTotal} 人`}
               </span>
               <div className="flex items-center gap-1.5">
                 <button
@@ -722,6 +879,26 @@ export default function TeamPage() {
         onConfirm={handleRevokeInvite}
         onCancel={() => setRevokeTarget(null)}
       />
+      <ConfirmDialog
+        open={transferTarget != null}
+        title="转让租户所有权"
+        description={`确定将租户所有权转让给「${transferTarget?.username ?? ""}」吗？转让后对方成为所有者，你将调整为管理员，后续仅对方可转让所有权或退出团队（退出前需再次转让）。`}
+        confirmLabel={transferBusy ? "转让中..." : "确认转让"}
+        busy={transferBusy}
+        danger
+        onConfirm={handleTransferOwnership}
+        onCancel={() => !transferBusy && setTransferTarget(null)}
+      />
+      <ConfirmDialog
+        open={leaveOpen}
+        title="退出当前团队"
+        description="退出后你将恢复为个人租户，团队内的会话、知识库与工具将不再可见；此操作不可撤销。"
+        confirmLabel={leaveBusy ? "退出中..." : "确认退出"}
+        busy={leaveBusy}
+        danger
+        onConfirm={handleLeaveTeam}
+        onCancel={() => !leaveBusy && setLeaveOpen(false)}
+      />
 
       {resetTarget && (
         <div
@@ -736,7 +913,7 @@ export default function TeamPage() {
             onClick={(e) => e.stopPropagation()}
             className={`w-full max-w-sm rounded-2xl border p-5 space-y-3 shadow-2xl ${cardBg}`}
           >
-            <h3 className="text-sm font-semibold">重置「{resetTarget.username}」的登录密码</h3>
+            <h3 className="text-sm font-semibold">{`重置「${resetTarget.username}」的登录密码`}</h3>
             <p className={`text-[11px] leading-relaxed ${subtleText}`}>
               重置后该成员现有登录会话将全部失效，请通过安全渠道将新密码告知对方；对方登录后可在设置中自行修改。
             </p>

@@ -16,6 +16,7 @@ export function ConfirmDialog({
   cancelLabel = "取消",
   danger = false,
   requireText,
+  busy = false,
   onConfirm,
   onCancel,
 }: {
@@ -27,6 +28,8 @@ export function ConfirmDialog({
   danger?: boolean;
   /** 需要用户输入该文本才可确认（高危操作二次确认） */
   requireText?: string;
+  /** 异步确认处理中：禁用按钮并显示处理文案 */
+  busy?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -48,7 +51,7 @@ export function ConfirmDialog({
   return (
     <div
       className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]"
-      onClick={onCancel}
+      onClick={busy ? undefined : onCancel}
     >
       <div
         role="alertdialog"
@@ -84,8 +87,9 @@ export function ConfirmDialog({
               value={inputValue}
               onChange={(e) => setInputValue(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && textMatched) onConfirm();
+                if (e.key === "Enter" && textMatched && !busy) onConfirm();
               }}
+              disabled={busy}
               placeholder={`输入「${requireText}」以确认`}
               className={`w-full h-10 px-3 text-sm rounded-xl bg-transparent border transition-colors focus:outline-none ${
                 inputValue && !textMatched
@@ -105,7 +109,8 @@ export function ConfirmDialog({
           <button
             type="button"
             onClick={onCancel}
-            className={`px-3.5 py-1.5 text-xs rounded-lg border transition-colors ${
+            disabled={busy}
+            className={`px-3.5 py-1.5 text-xs rounded-lg border transition-colors disabled:opacity-40 ${
               darkMode
                 ? "border-slate-700 hover:bg-slate-500/10"
                 : "border-slate-300 hover:bg-slate-500/5"
@@ -116,12 +121,12 @@ export function ConfirmDialog({
           <button
             type="button"
             onClick={onConfirm}
-            disabled={!textMatched}
+            disabled={!textMatched || busy}
             className={`px-3.5 py-1.5 text-xs font-medium rounded-lg text-white transition-colors disabled:opacity-40 ${
               danger ? "bg-[#DC2626] hover:bg-red-500" : "bg-[#2563EB] hover:bg-blue-500"
             }`}
           >
-            {confirmLabel}
+            {busy ? "处理中..." : confirmLabel}
           </button>
         </div>
       </div>

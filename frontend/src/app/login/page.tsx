@@ -22,6 +22,7 @@ export default function LoginPage() {
   const [authErrorIsServer, setAuthErrorIsServer] = useState(false);
   const [touched, setTouched] = useState({ username: false, password: false, confirmPassword: false, email: false });
   const [submitting, setSubmitting] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
   const [coldStartHint, setColdStartHint] = useState(false);
   /** 团队邀请码（通过邀请链接进入时自动切到注册并携带） */
   const [inviteCode, setInviteCode] = useState("");
@@ -47,6 +48,15 @@ export default function LoginPage() {
   }, [setLanguage]);
 
   useEffect(() => {
+    if (!submitting) {
+      setElapsed(0);
+      return;
+    }
+    const timer = window.setInterval(() => setElapsed((s) => s + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [submitting]);
+
+  useEffect(() => {
     const token = localStorage.getItem("nexusrag_token");
     const mode = localStorage.getItem("nexusrag_auth_mode");
     const user = localStorage.getItem("nexusrag_user");
@@ -70,6 +80,10 @@ export default function LoginPage() {
 
   const usernameInvalid = touched.username && authForm.username.trim().length < 2;
   const passwordInvalid = touched.password && authForm.password.length < 4;
+  const registerPasswordError =
+    authMode === "register" && touched.password && authForm.password.length > 0
+      ? passwordStrengthError(authForm.password)
+      : null;
   const confirmInvalid =
     authMode === "register" &&
     touched.confirmPassword &&
@@ -96,27 +110,29 @@ export default function LoginPage() {
   async function handleAuth(e: React.FormEvent) {
     e.preventDefault();
     setTouched({ username: true, password: true, confirmPassword: true, email: true });
-    // 注册模式直接走 6 位强度校验，避免先弹出「至少 4 位」的矛盾提示（中等 #8）
-    if (authMode === "login" && (authForm.username.trim().length < 2 || authForm.password.length < 4)) {
-      setAuthError("请输入至少 2 位用户名和 4 位密码", false);
-      return;
-    }
-    if (authMode === "register" && authForm.username.trim().length < 2) {
-      setAuthError("请输入至少 2 位用户名", false);
-      return;
+    // 字段级校验错误已在输入框下方就地展示，避免顶部错误条重复提示
+    if (authMode === "login") {
+      if (authForm.username.trim().length < 2 || authForm.password.length < 4) {
+        setAuthError("", false);
+        return;
+      }
     }
     if (authMode === "register") {
+      if (authForm.username.trim().length < 2) {
+        setAuthError("", false);
+        return;
+      }
       const strengthErr = passwordStrengthError(authForm.password);
       if (strengthErr) {
-        setAuthError(strengthErr, false);
+        setAuthError("", false);
         return;
       }
       if (authForm.confirmPassword !== authForm.password) {
-        setAuthError("两次输入的密码不一致", false);
+        setAuthError("", false);
         return;
       }
       if (emailValue && (emailValue.length > 128 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(emailValue))) {
-        setAuthError("邮箱格式不正确或超过 128 个字符", false);
+        setAuthError("", false);
         return;
       }
     }
@@ -318,14 +334,16 @@ export default function LoginPage() {
               }}
               placeholder={authMode === "login" ? t(language, "login.passwordPlaceholder") : t(language, "login.registerPasswordPlaceholder")}
               className={`w-full h-12 px-4 text-sm rounded-xl bg-[#090D16]/80 border transition-colors focus:outline-none ${
-                passwordInvalid
+                passwordInvalid || registerPasswordError
                   ? "border-[#DC2626] focus:border-[#DC2626]"
                   : "border-slate-700/80 focus:border-[#2563EB]"
               }`}
             />
-            {passwordInvalid && (
+            {(passwordInvalid || registerPasswordError) && (
               <p className="text-[11px] text-red-400">
-                {authMode === "register"
+                {registerPasswordError
+                  ? registerPasswordError
+                  : authMode === "register"
                   ? "密码至少需要 6 位"
                   : "密码至少需要 4 位（新注册账号为 6 位以上且含字母和数字）"}
               </p>
@@ -408,7 +426,9 @@ export default function LoginPage() {
 
           {coldStartHint && submitting && (
             <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-300 space-y-1.5">
-              <p>正在唤醒后端服务（首次冷启动约需 30–60 秒），请稍候...</p>
+              <p>
+                服务响应较慢（可能是首次冷启动，约需 30–60 秒），已等待 {elapsed} 秒，正在继续处理，请勿关闭页面...
+              </p>
               <div className="w-full h-1 rounded-full bg-amber-500/20 overflow-hidden">
                 <div className="h-full w-1/3 rounded-full bg-amber-400 animate-indeterminate" />
               </div>
@@ -421,22 +441,6 @@ export default function LoginPage() {
                 <AlertCircle className="w-4 h-4 shrink-0" />
                 <span>{authError}</span>
               </div>
-              {authMode === "login" && (usernameInvalid || passwordInvalid) && (
-                <span className="text-[11px] text-red-400">
-                  {usernameInvalid ? "用户名至少 2 位" : "密码至少 4 位"}
-                </span>
-              )}
-              {authMode === "register" && (usernameInvalid || passwordInvalid || confirmInvalid || emailInvalid) && (
-                <span className="text-[11px] text-red-400">
-                  {usernameInvalid
-                    ? "用户名至少 2 位"
-                    : emailInvalid
-                    ? "邮箱格式不正确"
-                    : confirmInvalid
-                    ? "两次密码不一致"
-                    : "密码至少 6 位且含字母和数字"}
-                </span>
-              )}
               {authErrorIsServer && (
                 <button
                   type="submit"
@@ -455,7 +459,9 @@ export default function LoginPage() {
             className="w-full h-12 rounded-xl bg-[#2563EB] hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-medium transition-all active:scale-[0.99]"
           >
             {submitting
-              ? "处理中..."
+              ? authMode === "login"
+                ? `登录中...${elapsed > 0 ? ` 已等待 ${elapsed} 秒` : ""}`
+                : `注册中...${elapsed > 0 ? ` 已等待 ${elapsed} 秒` : ""}`
               : authMode === "login"
               ? t(language, "login.submit")
               : t(language, "login.registerSubmit")}
@@ -487,7 +493,7 @@ export default function LoginPage() {
           </div>
           {authMode === "login" && (
             <p className="text-[10px] text-slate-500 text-center">
-              安全提示：连续登录失败 5 次将临时锁定 15 分钟，锁定结束后可自动重试；忘记密码可通过「忘记密码」尝试邮件找回，或联系团队所有者/管理员在「团队成员」页重置。
+              安全提示：连续登录失败 5 次将临时锁定 15 分钟，锁定结束后可自动重试；忘记密码可通过「忘记密码」尝试邮件找回，或联系团队所有者/管理员在「团队成员」页（团队概况与管理入口）为你重置。
             </p>
           )}
         </form>

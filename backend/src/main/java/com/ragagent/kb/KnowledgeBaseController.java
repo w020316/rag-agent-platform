@@ -249,6 +249,13 @@ public class KnowledgeBaseController {
             throw new BizException(404, "文档不存在或无权限");
         }
         String newName = req.getFileName().trim();
+        if (newName.contains("/") || newName.contains("\\") || newName.contains("..")) {
+            throw new BizException(400, "文档名称不能包含路径字符（/、\\、..）");
+        }
+        String renameExt = newName.contains(".") ? newName.substring(newName.lastIndexOf(".") + 1).toLowerCase() : "";
+        if (renameExt.isEmpty() || !List.of("pdf", "docx", "txt", "md", "csv", "json").contains(renameExt)) {
+            throw new BizException(400, "文档名称需保留支持的文件扩展名（pdf/docx/txt/md/csv/json）");
+        }
         if (!newName.equals(doc.getFileName())) {
             Long sameNameCount = docMapper.selectCount(new LambdaQueryWrapper<KbDocument>()
                     .eq(KbDocument::getKbId, kbId)

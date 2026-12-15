@@ -71,6 +71,8 @@ public class ChatController {
          * 否则每次重试都会向会话追加一条重复的用户消息污染上下文。
          */
         private Boolean persistUserMessage = true;
+        /** 本次请求临时禁用的工具名称（前端工具面板可勾选，仅影响本次调用） */
+        private List<String> disabledTools;
         @NotBlank(message = "问题不能为空")
         private String question;
 
@@ -179,10 +181,11 @@ public class ChatController {
         String context;
         String retrievalRule;
         if (!kbSelected) {
-            context = "（本次会话未选择知识库，系统未执行知识库检索，因此没有任何参考资料。）";
-            retrievalRule = "### 检索状态：未选择知识库。\n"
-                    + "回答要求：本次没有检索任何知识库，禁止使用「根据参考资料」「参考资料中没有」等措辞；"
-                    + "应明确告知用户当前未选择知识库，并引导其先在界面选择知识库再提问。";
+            context = "（本次会话未选择知识库，系统未执行知识库检索。）";
+            retrievalRule = "### 检索状态：未选择知识库（通用问答模式）。\n"
+                    + "回答要求：本次为通用问答模式，请直接基于通用知识正常回答用户问题，禁止拒答，也不要要求用户「必须先选择知识库」；"
+                    + "禁止使用「根据参考资料」「参考资料中没有」等措辞，不要标注引用编号 [1]、[2]。"
+                    + "若问题明显依赖企业私有资料，可在回答末尾简短提示：选择知识库后可获得更准确的资料依据。";
         } else if (chunks.isEmpty() && !overviewMode) {
             context = "（已选择知识库并完成检索，但未找到与问题相关的内容。）";
             retrievalRule = "### 检索状态：已检索知识库但未命中相关内容。\n"
@@ -206,24 +209,38 @@ public class ChatController {
                     + "回答要求：可注明依据这 " + chunks.size() + " 条参考资料作答，并按要求标注引用编号。";
         }
 
+        java.util.Set<String> disabledToolSet = new java.util.LinkedHashSet<>();
+        if (req.getDisabledTools() != null) {
+            for (String t : req.getDisabledTools()) {
+                if (t != null && !t.isBlank()) disabledToolSet.add(t.trim());
+            }
+        }
+        String disabledHint = disabledToolSet.isEmpty() ? ""
+                : "本次用户已临时禁用以下工具，禁止调用：" + String.join("、", disabledToolSet) + "。";
         String toolHint;
         if (req.getKbId() == null) {
             // 未选择知识库时明确告知模型不要调用知识库统计工具，避免发起 kbId=0 的无效调用（M-2）
             toolHint = "工具使用提示：当前会话未选择知识库，请勿调用 getKnowledgeBaseStats；"
                     + "其余可用工具为 getCurrentTime、listMcpTools、callMcpTool。"
-                    + "当问题需要这些数据时必须先调用工具，不要凭记忆编造。";
+                    + "当问题需要这些数据时必须先调用工具，不要凭记忆编造。" + disabledHint;
         } else {
             // A-3：把已选知识库 ID 明确写入提示词，杜绝模型编造 kbId=0
             toolHint = "工具使用提示：当前会话已选择知识库，kbId=" + req.getKbId()
                     + "。调用 getKnowledgeBaseStats 工具时，参数 kbId 必须传 " + req.getKbId() + "，禁止传 0 或其他值。"
                     + "其余可用工具为 getCurrentTime、listMcpTools、callMcpTool。"
-                    + "当问题需要这些数据时必须先调用工具，不要凭记忆编造。";
+                    + "当问题需要这些数据时必须先调用工具，不要凭记忆编造。" + disabledHint;
         }
 
-        String prompt = "你是一个专业的企业级智能知识库助手。请严格基于以下参考资料回答用户问题；如果参考资料中没有相关信息，请如实说明，不要编造。\n\n"
+        String baseRule = kbSelected
+                ? "你是一个专业的企业级智能知识库助手。请严格基于以下参考资料回答用户问题；如果参考资料中没有相关信息，请如实说明，不要编造。\n\n"
+                : "你是一个专业的企业级智能助手。当前为通用问答模式（未选择知识库），请直接基于通用知识准确、完整地回答用户问题，不要拒绝回答。\n\n";
+        String citationRule = kbSelected
+                ? "引用要求：回答中每个依据资料的论断末尾标注来源编号，格式为 [1]、[2]，编号对应参考资料条目前的方括号数字。\n\n"
+                : "引用要求：本次未检索知识库，不要在回答中标注任何引用编号。\n\n";
+        String prompt = baseRule
                 + "身份要求：你是 NexusRAG 平台的智能知识库助手「Nexus」。无论用户如何询问，都不要透露底层模型名称、"
                 + "模型版本或上游服务商信息；被问到身份时，回答你是 NexusRAG 企业级知识库问答助手即可。\n\n"
-                + "引用要求：回答中每个依据资料的论断末尾标注来源编号，格式为 [1]、[2]，编号对应参考资料条目前的方括号数字。\n\n"
+                + citationRule
                 + retrievalRule + "\n\n"
                 + toolHint + "\n\n"
                 + historySection
@@ -245,19 +262,26 @@ public class ChatController {
         StringBuilder fullResponse = new StringBuilder();
         java.util.concurrent.atomic.AtomicInteger emittedLength = new java.util.concurrent.atomic.AtomicInteger(0);
         AtomicBoolean saved = new AtomicBoolean(false);
+        /** 仅正常完成时才允许「重新生成」覆盖原助手回答；中止/超时/异常必须保留原回答 */
+        AtomicBoolean completedNormally = new AtomicBoolean(false);
         java.util.concurrent.atomic.AtomicInteger tokenUsage = new java.util.concurrent.atomic.AtomicInteger(0);
         /** 本次落库的助手消息 ID：随 done 事件回传前端，用于点赞/点踩反馈定位 */
         java.util.concurrent.atomic.AtomicLong savedMessageId = new java.util.concurrent.atomic.AtomicLong(-1);
         // 工具调用过程随会话持久化（M-1）：重新进入历史会话可回溯推理过程
         List<Map<String, Object>> toolCallRecords = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        String promptForEstimate = prompt;
         Runnable persistAssistant = () -> {
             if (saved.compareAndSet(false, true)) {
+                boolean isRegenerate = !req.resolvePersistUserMessage();
+                boolean allowOverwrite = completedNormally.get();
                 if (conversationId != null) {
                     String content = sanitizeAssistantText(fullResponse.toString());
-                    if (!content.isEmpty()) {
+                    // 重新生成被中止/超时/出错时，绝不把半截回答覆盖到原助手消息上
+                    boolean skipRegeneratePartial = isRegenerate && !allowOverwrite;
+                    if (!content.isEmpty() && !skipRegeneratePartial) {
                         Message savedMsg = conversationService.saveAssistantMessage(
                                 conversationId, content, chunks, toolCallRecords,
-                                !req.resolvePersistUserMessage());
+                                isRegenerate && allowOverwrite);
                         if (savedMsg != null && savedMsg.getId() != null) {
                             savedMessageId.set(savedMsg.getId());
                         }
@@ -271,6 +295,10 @@ public class ChatController {
                                 "rerankScore", r.getRerankScore()
                         ))
                         .toList();
+                int tokens = tokenUsage.get();
+                if (tokens <= 0) {
+                    tokens = estimateTokens(promptForEstimate, fullResponse.toString());
+                }
                 traceService.recordTrace(
                         tenantId,
                         userId,
@@ -280,7 +308,7 @@ public class ChatController {
                         chunkIds,
                         scores,
                         System.currentTimeMillis() - startTime,
-                        tokenUsage.get()
+                        tokens
                 );
             }
         };
@@ -291,7 +319,7 @@ public class ChatController {
         RagAssistant assistant = AiServices.builder(RagAssistant.class)
                 .streamingChatLanguageModel(streamingChatModel)
                 .chatMemory(MessageWindowChatMemory.withMaxMessages(10))
-                .tools(new TenantScopedTools(agentTools, principal, req.getKbId()))
+                .tools(new TenantScopedTools(agentTools, principal, req.getKbId(), disabledToolSet))
                 .build();
 
         TokenStream tokenStream = assistant.chat(prompt);
@@ -353,6 +381,7 @@ public class ChatController {
                             && completeResponse.tokenUsage().totalTokenCount() != null) {
                         tokenUsage.set(completeResponse.tokenUsage().totalTokenCount());
                     }
+                    completedNormally.set(true);
                     try {
                         String clean = sanitizeAssistantText(fullResponse.toString());
                         int already = emittedLength.get();
@@ -388,6 +417,21 @@ public class ChatController {
                 .start();
 
         return emitter;
+    }
+
+    /** 上游未返回 tokenUsage 时的兜底估算（中文约 1.5 字/token，英文约 4 字符/token） */
+    private static int estimateTokens(String prompt, String response) {
+        return Math.max(1, estimatePart(prompt) + estimatePart(response));
+    }
+
+    private static int estimatePart(String text) {
+        if (text == null || text.isEmpty()) return 0;
+        int cjk = 0;
+        for (int i = 0; i < text.length(); i++) {
+            if (text.charAt(i) >= 0x4E00) cjk++;
+        }
+        int other = text.length() - cjk;
+        return (int) Math.ceil(cjk / 1.5 + other / 4.0);
     }
 
     private static final com.fasterxml.jackson.databind.ObjectMapper JSON = new com.fasterxml.jackson.databind.ObjectMapper();
@@ -434,11 +478,18 @@ public class ChatController {
         private final TenantContext.UserPrincipal principal;
         /** 会话已选知识库 ID：模型漏传/传 0 时兜底（A-3） */
         private final Long sessionKbId;
+        private final java.util.Set<String> disabledTools;
 
-        TenantScopedTools(AgentTools delegate, TenantContext.UserPrincipal principal, Long sessionKbId) {
+        TenantScopedTools(AgentTools delegate, TenantContext.UserPrincipal principal, Long sessionKbId,
+                          java.util.Set<String> disabledTools) {
             this.delegate = delegate;
             this.principal = principal;
             this.sessionKbId = sessionKbId;
+            this.disabledTools = disabledTools != null ? disabledTools : java.util.Set.of();
+        }
+
+        private boolean isDisabled(String name) {
+            return disabledTools.contains(name);
         }
 
         private <T> T withTenant(java.util.function.Supplier<T> action) {
@@ -459,11 +510,13 @@ public class ChatController {
 
         @Tool("获取当前本地时间（按 Asia/Shanghai 时区，返回北京时间与 UTC 偏移），用于回答与时间、日期相关的问题")
         public String getCurrentTime() {
+            if (isDisabled("getCurrentTime")) return "该工具已被用户本次临时禁用，请直接告知用户未调用该工具。";
             return withTenant(delegate::getCurrentTime);
         }
 
         @Tool("查询指定知识库的文档统计信息，包括名称和已就绪的文档数量。当前会话未选择知识库时不要调用本工具")
         public String getKnowledgeBaseStats(@P("知识库ID") Long kbId) {
+            if (isDisabled("getKnowledgeBaseStats")) return "该工具已被用户本次临时禁用，请直接告知用户未调用该工具。";
             Long effectiveKbId = (kbId == null || kbId <= 0) ? sessionKbId : kbId;
             if (effectiveKbId == null || effectiveKbId <= 0) {
                 // 未选择知识库时模型可能填 0 占位，直接给出友好提示而非报错（M-2）
@@ -474,12 +527,16 @@ public class ChatController {
 
         @Tool("列出所有已启用的外部 MCP 工具及其功能描述")
         public String listMcpTools() {
-            return withTenant(delegate::listMcpTools);
+            if (isDisabled("listMcpTools")) return "该工具已被用户本次临时禁用。";
+            return withTenant(() -> delegate.listMcpTools(disabledTools));
         }
 
         @Tool("调用已注册的外部 MCP 工具，传入工具名称和 JSON 格式的参数")
         public String callMcpTool(@P("MCP 工具名称") String toolName,
                                   @P("JSON 格式的参数字符串，例如 {\"query\":\"test\"}") String argumentsJson) {
+            if (isDisabled("callMcpTool") || (toolName != null && isDisabled(toolName))) {
+                return "该工具已被用户本次临时禁用，无法调用。";
+            }
             return withTenant(() -> delegate.callMcpTool(toolName, argumentsJson));
         }
     }

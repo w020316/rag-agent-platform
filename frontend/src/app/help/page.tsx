@@ -139,6 +139,11 @@ export default function PublicHelpPage() {
     return () => media.removeEventListener("change", onChange);
   }, []);
 
+  // 与工作台保持一致：将主题同步到 html.dark，确保全局 dark: 样式生效
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", darkMode);
+  }, [darkMode]);
+
   const cardBg = darkMode ? "bg-[#1E293B] border-slate-800" : "bg-white border-slate-200";
   const subtleText = darkMode ? "text-slate-400" : "text-slate-500";
   const pageBg = darkMode ? "bg-[#0F172A] text-slate-100" : "bg-[#F8FAFC] text-slate-900";

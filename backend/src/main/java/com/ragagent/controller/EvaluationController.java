@@ -110,6 +110,71 @@ public class EvaluationController {
         return ApiResponse.ok(items);
     }
 
+    /** 复核/调整评估记录：支持修改标注与指标（D1 评估历史复核入口） */
+    @PutMapping("/{id}")
+    public ApiResponse<EvalItem> update(@PathVariable Long id, @RequestBody SaveEvalReq req) {
+        Long tenantId = TenantContext.getTenantId();
+        if (req == null) {
+            throw new com.ragagent.common.BizException(400, "缺少评估内容");
+        }
+        List<Map<String, Object>> existing = jdbcTemplate.query(
+                "SELECT id, kb_id, query, top_k, annotations, precision_k, mrr, created_at FROM rag_eval "
+                        + "WHERE id = ? AND tenant_id = ?",
+                (rs, rowNum) -> {
+                    Map<String, Object> m = new java.util.LinkedHashMap<>();
+                    m.put("kbId", rs.getObject("kb_id") != null ? rs.getLong("kb_id") : null);
+                    m.put("query", rs.getString("query"));
+                    m.put("topK", rs.getInt("top_k"));
+                    m.put("createdAt", rs.getTimestamp("created_at") != null
+                            ? rs.getTimestamp("created_at").toString() : null);
+                    String annJson = rs.getString("annotations");
+                    if (annJson != null && !annJson.isBlank()) {
+                        try {
+                            m.put("annotations", objectMapper.readValue(annJson,
+                                    new com.fasterxml.jackson.core.type.TypeReference<List<Map<String, Object>>>() {}));
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    m.put("precisionK", rs.getObject("precision_k") != null ? rs.getDouble("precision_k") : null);
+                    m.put("mrr", rs.getObject("mrr") != null ? rs.getDouble("mrr") : null);
+                    return m;
+                }, id, tenantId);
+        if (existing.isEmpty()) {
+            throw new com.ragagent.common.BizException(404, "评估记录不存在或无权限");
+        }
+        Map<String, Object> old = existing.get(0);
+        String query = req.getQuery() != null ? req.getQuery().trim() : String.valueOf(old.get("query"));
+        if (query.isBlank()) {
+            throw new com.ragagent.common.BizException(400, "评估 Query 不能为空");
+        }
+        int topK = req.getTopK() != null ? Math.min(Math.max(req.getTopK(), 1), 20)
+                : old.get("topK") != null ? ((Number) old.get("topK")).intValue() : 5;
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> annotations = req.getAnnotations() != null
+                ? req.getAnnotations() : (List<Map<String, Object>>) old.get("annotations");
+        Double precisionK = req.getPrecisionK() != null ? req.getPrecisionK() : null;
+        if (precisionK == null && annotations != null) {
+            long annotated = annotations.stream().filter(a -> a.get("relevant") != null).count();
+            long relevant = annotations.stream().filter(a -> Boolean.TRUE.equals(a.get("relevant"))).count();
+            precisionK = annotated > 0 ? Math.round((double) relevant / annotated * 10000.0) / 10000.0 : null;
+        }
+        Double mrr = req.getMrr() != null ? req.getMrr() : (Double) old.get("mrr");
+        String annotationsJson;
+        try {
+            annotationsJson = annotations != null ? objectMapper.writeValueAsString(annotations) : null;
+        } catch (Exception e) {
+            throw new com.ragagent.common.BizException(400, "标注数据格式不正确");
+        }
+        jdbcTemplate.update(
+                "UPDATE rag_eval SET query = ?, top_k = ?, annotations = ?::jsonb, precision_k = ?, mrr = ? "
+                        + "WHERE id = ? AND tenant_id = ?",
+                query, topK, annotationsJson, precisionK, mrr, id, tenantId);
+        @SuppressWarnings("unchecked")
+        Long kbId = old.get("kbId") != null ? ((Number) old.get("kbId")).longValue() : null;
+        return ApiResponse.ok(new EvalItem(id, kbId, query, topK, annotations, precisionK, mrr,
+                old.get("createdAt") != null ? String.valueOf(old.get("createdAt")) : null));
+    }
+
     @DeleteMapping("/{id}")
     public ApiResponse<Void> delete(@PathVariable Long id) {
         int deleted = jdbcTemplate.update("DELETE FROM rag_eval WHERE id = ? AND tenant_id = ?", id, TenantContext.getTenantId());

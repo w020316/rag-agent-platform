@@ -32,6 +32,8 @@ public class TraceController {
         private Long id;
         private Long conversationId;
         private Long kbId;
+        private String conversationTitle;
+        private String kbName;
         private String query;
         private List<Long> chunkIds;
         private Long latencyMs;
@@ -67,6 +69,8 @@ public class TraceController {
                 t.getId(),
                 t.getConversationId(),
                 t.getKbId(),
+                resolveConversationTitle(tenantId, t.getConversationId()),
+                resolveKbName(tenantId, t.getKbId()),
                 t.getQuery(),
                 chunkIds,
                 t.getLatencyMs(),
@@ -75,6 +79,30 @@ public class TraceController {
                 chunkDetails,
                 scores
         );
+    }
+
+    private String resolveConversationTitle(Long tenantId, Long conversationId) {
+        if (conversationId == null) return null;
+        try {
+            List<String> titles = jdbcTemplate.query(
+                    "SELECT title FROM conversation WHERE id = ? AND tenant_id = ?",
+                    (rs, rowNum) -> rs.getString("title"), conversationId, tenantId);
+            return titles.isEmpty() ? null : titles.get(0);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private String resolveKbName(Long tenantId, Long kbId) {
+        if (kbId == null) return null;
+        try {
+            List<String> names = jdbcTemplate.query(
+                    "SELECT name FROM knowledge_base WHERE id = ? AND tenant_id = ?",
+                    (rs, rowNum) -> rs.getString("name"), kbId, tenantId);
+            return names.isEmpty() ? null : names.get(0);
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private List<Map<String, Object>> loadChunkDetails(Long tenantId, List<Long> ids) {

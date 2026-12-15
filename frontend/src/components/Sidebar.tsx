@@ -55,6 +55,8 @@ export function Sidebar() {
     darkMode,
     sidebarOpen,
     conversations,
+    conversationsLoading,
+    conversationsLoaded,
     activeConversationId,
     setSidebarOpen,
     setConversations,
@@ -81,6 +83,8 @@ export function Sidebar() {
   const [activeFolder, setActiveFolder] = useState<"all" | "none" | number>("all");
   const [folderFormOpen, setFolderFormOpen] = useState(false);
   const [folderName, setFolderName] = useState("");
+  const [renamingFolderId, setRenamingFolderId] = useState<number | null>(null);
+  const [renamingFolderName, setRenamingFolderName] = useState("");
   const [folderDeleteTarget, setFolderDeleteTarget] = useState<ConversationFolder | null>(null);
   const [organizeTarget, setOrganizeTarget] = useState<Conversation | null>(null);
   const [organizeFolder, setOrganizeFolder] = useState<number | null>(null);
@@ -191,8 +195,8 @@ export function Sidebar() {
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [shortcutsOpen, organizeTarget]);
 
-  async function handleCreateFolder(e: React.FormEvent) {
-    e.preventDefault();
+  async function handleCreateFolder(e?: React.FormEvent) {
+    e?.preventDefault();
     const name = folderName.trim();
     if (!name) {
       showToast("请输入文件夹名称", "error");
@@ -211,6 +215,36 @@ export function Sidebar() {
       showToast(`文件夹「${name}」已创建`, "success");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "创建文件夹失败");
+    }
+  }
+
+  function startRenameFolder(folder: ConversationFolder) {
+    setRenamingFolderId(folder.id);
+    setRenamingFolderName(folder.name);
+  }
+
+  async function handleRenameFolder(e?: React.FormEvent) {
+    e?.preventDefault();
+    if (renamingFolderId == null) return;
+    const name = renamingFolderName.trim();
+    if (!name) {
+      showToast("请输入文件夹名称", "error");
+      return;
+    }
+    if (name.length > 32) {
+      showToast("文件夹名称不能超过 32 个字符", "error");
+      return;
+    }
+    try {
+      const updated = await api.renameFolder(renamingFolderId, name);
+      setFolders((prev) =>
+        prev.map((f) => (f.id === renamingFolderId ? { ...f, name: updated?.name || name } : f))
+      );
+      setRenamingFolderId(null);
+      setRenamingFolderName("");
+      showToast(`文件夹已重命名为「${updated?.name || name}」`, "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "重命名文件夹失败");
     }
   }
 
@@ -234,6 +268,11 @@ export function Sidebar() {
 
   async function handleSaveOrganize() {
     if (!organizeTarget) return;
+    const trimmedTag = organizeTag.trim();
+    if (trimmedTag.length > 16) {
+      showToast(`标签最多 16 个字符（当前 ${trimmedTag.length} 个）`, "error");
+      return;
+    }
     const target = organizeTarget;
     try {
       await api.moveConversationToFolder(target.id, organizeFolder);
@@ -245,6 +284,13 @@ export function Sidebar() {
             : c
         )
       );
+      // 同步刷新文件夹计数，避免移动后标签提示仍显示旧数量（B-11）
+      try {
+        const latest = await api.listFolders();
+        setFolders(Array.isArray(latest) ? latest : []);
+      } catch {
+        // 计数刷新失败不影响整理结果
+      }
       setOrganizeTarget(null);
       showToast("会话整理已保存", "success");
     } catch (err) {
@@ -485,7 +531,7 @@ export function Sidebar() {
                   未分组
                 </button>
                 {folders.map((f) => (
-                  <span key={f.id} className="inline-flex items-center">
+                  <span key={f.id} className="group/folder inline-flex items-center">
                     <button
                       type="button"
                       onClick={() => setActiveFolder(f.id)}
@@ -494,20 +540,31 @@ export function Sidebar() {
                           ? "bg-[#2563EB] text-white border-[#2563EB]"
                           : `border-slate-300 dark:border-slate-700 ${subtleText}`
                       }`}
-                      title={`${f.name}（${f.conversationCount}）`}
+                      title={`${f.name}（${f.conversationCount} 个会话）`}
                     >
                       <Folder className="w-3 h-3 inline mr-0.5" />
                       {f.name}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setFolderDeleteTarget(f)}
-                      className={`px-1 py-0.5 rounded-r text-[10px] border border-slate-300 dark:border-slate-700 ${subtleText} hover:text-[#DC2626]`}
-                      aria-label={`删除文件夹 ${f.name}`}
-                      title="删除文件夹"
-                    >
-                      <X className="w-2.5 h-2.5" />
-                    </button>
+                    <span className="inline-flex items-center opacity-0 group-hover/folder:opacity-100 group-focus-within/folder:opacity-100 max-md:opacity-100 transition-opacity">
+                      <button
+                        type="button"
+                        onClick={() => startRenameFolder(f)}
+                        className={`px-1 py-0.5 text-[10px] border border-r-0 border-slate-300 dark:border-slate-700 ${subtleText} hover:text-[#2563EB]`}
+                        aria-label={`重命名文件夹 ${f.name}`}
+                        title="重命名文件夹"
+                      >
+                        <Pencil className="w-2.5 h-2.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFolderDeleteTarget(f)}
+                        className={`px-1 py-0.5 rounded-r text-[10px] border border-slate-300 dark:border-slate-700 ${subtleText} hover:text-[#DC2626]`}
+                        aria-label={`删除文件夹 ${f.name}`}
+                        title="删除文件夹"
+                      >
+                        <X className="w-2.5 h-2.5" />
+                      </button>
+                    </span>
                   </span>
                 ))}
                 <button
@@ -526,7 +583,14 @@ export function Sidebar() {
                     autoFocus
                     value={folderName}
                     onChange={(e) => setFolderName(e.target.value)}
-                    placeholder="文件夹名称"
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void handleCreateFolder();
+                      }
+                    }}
+                    placeholder="文件夹名称（最多 32 字）"
+                    maxLength={32}
                     className={`flex-1 min-w-0 px-2 py-1 rounded text-[11px] bg-transparent border focus:outline-none focus:border-[#2563EB] ${
                       darkMode ? "border-slate-700" : "border-slate-300"
                     }`}
@@ -539,10 +603,56 @@ export function Sidebar() {
                   </button>
                 </form>
               )}
+              {renamingFolderId != null && (
+                <form onSubmit={handleRenameFolder} className="flex items-center gap-1">
+                  <input
+                    autoFocus
+                    value={renamingFolderName}
+                    onChange={(e) => setRenamingFolderName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void handleRenameFolder();
+                      }
+                      if (e.key === "Escape") {
+                        setRenamingFolderId(null);
+                        setRenamingFolderName("");
+                      }
+                    }}
+                    placeholder="新的文件夹名称（最多 32 字）"
+                    maxLength={32}
+                    className={`flex-1 min-w-0 px-2 py-1 rounded text-[11px] bg-transparent border focus:outline-none focus:border-[#2563EB] ${
+                      darkMode ? "border-slate-700" : "border-slate-300"
+                    }`}
+                  />
+                  <button
+                    type="submit"
+                    className="px-1.5 py-1 rounded bg-[#2563EB] text-white text-[10px]"
+                  >
+                    保存
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRenamingFolderId(null);
+                      setRenamingFolderName("");
+                    }}
+                    className={`px-1.5 py-1 rounded border border-slate-300 dark:border-slate-700 text-[10px] ${subtleText}`}
+                  >
+                    取消
+                  </button>
+                </form>
+              )}
             </div>
           )}
           <div className="space-y-0.5">
-            {filteredConversations.length === 0 ? (
+            {conversationsLoading && !conversationsLoaded && conversations.length === 0 ? (
+              <div className="space-y-1.5 px-1 py-1" aria-busy="true" aria-label="加载历史对话中">
+                {[0, 1, 2, 3].map((i) => (
+                  <div key={i} className="h-8 rounded-lg bg-slate-500/10 animate-pulse" />
+                ))}
+              </div>
+            ) : filteredConversations.length === 0 ? (
               <p className={`px-2 text-xs py-2 ${subtleText}`}>
                 {searchText ? t(language, "nav.noMatch") : t(language, "nav.empty")}
               </p>
@@ -741,6 +851,8 @@ export function Sidebar() {
               onClick={() => setThemeMenuOpen((v) => !v)}
               className={`min-w-[48px] min-h-[48px] lg:min-w-[36px] lg:min-h-[36px] rounded-xl flex items-center justify-center transition-colors ${hoverItem}`}
               aria-label="主题设置"
+              aria-haspopup="menu"
+              aria-expanded={themeMenuOpen}
               title={`主题：${THEME_OPTIONS.find((o) => o.value === themeMode)?.label ?? "跟随系统"}`}
             >
               <ActiveThemeIcon className="w-4 h-4" />
@@ -759,6 +871,8 @@ export function Sidebar() {
               <>
                 <div className="fixed inset-0 z-40" onClick={() => setThemeMenuOpen(false)} />
                 <div
+                  role="menu"
+                  aria-label="主题与语言"
                   className={`absolute bottom-10 right-0 z-50 w-32 rounded-xl border shadow-lg p-1 space-y-0.5 ${
                     darkMode ? "bg-[#1E293B] border-slate-700" : "bg-white border-slate-200"
                   }`}
@@ -767,6 +881,8 @@ export function Sidebar() {
                     <button
                       key={value}
                       type="button"
+                      role="menuitemradio"
+                      aria-checked={themeMode === value}
                       onClick={() => {
                         setThemeMode(value);
                         setThemeMenuOpen(false);
@@ -781,13 +897,15 @@ export function Sidebar() {
                       <span>{label}</span>
                     </button>
                   ))}
-                  <div className="my-1 border-t border-inherit" />
+                  <div className="my-1 border-t border-inherit" role="separator" />
                   <div className={`px-2.5 py-1 text-[10px] ${subtleText}`}>{t(language, "nav.language")}</div>
-                  <div className="flex items-center gap-1 px-1 pb-1">
+                  <div className="flex items-center gap-1 px-1 pb-1" role="group" aria-label="界面语言">
                     {(["zh", "en"] as const).map((lang) => (
                       <button
                         key={lang}
                         type="button"
+                        role="menuitemradio"
+                        aria-checked={language === lang}
                         onClick={() => {
                           setLanguage(lang);
                           setThemeMenuOpen(false);
@@ -869,14 +987,26 @@ export function Sidebar() {
               </select>
             </label>
             <label className="text-xs space-y-1 block">
-              <span className={subtleText}>标签（可选，最多 16 字）</span>
+              <span className="flex items-center justify-between">
+                <span className={subtleText}>标签（可选，最多 16 字）</span>
+                <span className={`text-[10px] tabular-nums ${organizeTag.length >= 16 ? "text-[#D97706]" : subtleText}`}>
+                  {organizeTag.length}/16
+                </span>
+              </span>
               <input
                 value={organizeTag}
                 maxLength={16}
                 onChange={(e) => setOrganizeTag(e.target.value)}
                 placeholder="如：报销、入职、产品"
-                className="w-full px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+                className={`w-full px-3 py-2 text-sm rounded-xl bg-transparent border focus:outline-none ${
+                  organizeTag.length > 16
+                    ? "border-[#DC2626]"
+                    : "border-slate-300 dark:border-slate-700 focus:border-[#2563EB]"
+                }`}
               />
+              {organizeTag.length >= 16 && (
+                <span className={`block text-[10px] ${subtleText}`}>已达到 16 字上限，无法继续输入</span>
+              )}
             </label>
             <div className="flex justify-end gap-2">
               <button

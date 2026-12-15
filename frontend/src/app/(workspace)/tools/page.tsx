@@ -14,6 +14,40 @@ function headersToText(headers?: Record<string, string> | null): string {
     .join("\n");
 }
 
+function sampleValue(key: string, def: Record<string, unknown>): unknown {
+  if (def.default !== undefined) return def.default;
+  if (Array.isArray(def.enum) && def.enum.length > 0) return def.enum[0];
+  if (Array.isArray(def.examples) && def.examples.length > 0) return def.examples[0];
+  const type = (def.type as string) ?? "string";
+  if (type === "number" || type === "integer") return def.minimum != null ? Number(def.minimum) : 1;
+  if (type === "boolean") return true;
+  if (type === "array") {
+    const itemDef = (def.items && typeof def.items === "object" ? def.items : {}) as Record<string, unknown>;
+    return [sampleValue(key, itemDef)];
+  }
+  if (type === "object") {
+    const nestedProps = def.properties;
+    if (nestedProps && typeof nestedProps === "object") {
+      const result: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(nestedProps as Record<string, unknown>)) {
+        result[k] = sampleValue(k, (v && typeof v === "object" ? v : {}) as Record<string, unknown>);
+      }
+      return result;
+    }
+    return {};
+  }
+  const desc = typeof def.description === "string" ? def.description.trim() : "";
+  const combined = `${key} ${desc}`.toLowerCase();
+  if (/city|城市/.test(combined)) return "北京";
+  if (/date|日期|时间/.test(combined)) return new Date().toISOString().slice(0, 10);
+  if (/email|邮箱/.test(combined)) return "user@example.com";
+  if (/url|link|链接|地址/.test(combined)) return "https://example.com";
+  if (/keyword|query|query|搜索|关键词|问题/.test(combined)) return desc ? desc.replace(/^(查询|搜索|输入|要搜索的)?/, "").slice(0, 20) || "示例查询" : "示例查询";
+  if (/phone|手机|电话/.test(combined)) return "13800000000";
+  if (/count|数量|limit|条数/.test(combined)) return "5";
+  return desc || key || "示例值";
+}
+
 /** 根据参数 Schema 生成示例 arguments JSON（缺失功能 #2：试运行不再固定发送空 {}） */
 function sampleArgsFromSchema(schemaText?: string | null): string {
   if (!schemaText) return "{}";
@@ -23,12 +57,7 @@ function sampleArgsFromSchema(schemaText?: string | null): string {
     if (!props || typeof props !== "object") return "{}";
     const sample: Record<string, unknown> = {};
     for (const [key, def] of Object.entries<Record<string, unknown>>(props)) {
-      const type = (def?.type as string) ?? "string";
-      if (type === "number" || type === "integer") sample[key] = 1;
-      else if (type === "boolean") sample[key] = true;
-      else if (type === "array") sample[key] = [];
-      else if (type === "object") sample[key] = {};
-      else sample[key] = "";
+      sample[key] = sampleValue(key, def || {});
     }
     return JSON.stringify(sample, null, 2);
   } catch {
@@ -171,6 +200,7 @@ export default function McpToolsPage() {
       const message = err instanceof Error ? err.message : "保存 MCP 工具失败";
       setError(message);
       setFormError(message);
+      showToast(message, "error");
     } finally {
       setSubmitting(false);
     }
@@ -272,7 +302,7 @@ export default function McpToolsPage() {
     }
     const startedAt = Date.now();
     try {
-      const res = await api.testMcpTool(tool.name, args);
+      const res = await api.testMcpTool(tool.name, args, tool.timeoutMs);
       setTestResult({
         name: tool.name,
         ok: res.ok,
@@ -289,6 +319,7 @@ export default function McpToolsPage() {
         elapsedMs: Date.now() - startedAt,
         at: new Date().toLocaleTimeString(),
       });
+      showToast(`工具「${tool.name}」试运行失败`, "error");
     } finally {
       setTestingName(null);
     }
@@ -302,9 +333,14 @@ export default function McpToolsPage() {
     try {
       await api.deleteMcpTool(toolName);
       setTools((prev) => prev.filter((t) => t.name !== toolName));
+      setTestResult((prev) => (prev && prev.name === toolName ? null : prev));
+      setTestArgsFor((prev) => (prev === toolName ? null : prev));
+      if (editingName === toolName) resetForm();
       showToast(`工具「${toolName}」已注销`, "success");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "注销 MCP 工具失败");
+      const message = err instanceof Error ? err.message : "注销 MCP 工具失败";
+      setError(message);
+      showToast(message, "error");
     }
   }
 
@@ -487,7 +523,13 @@ export default function McpToolsPage() {
                 disabled={submitting}
                 className="px-4 py-1.5 text-xs font-medium rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white disabled:opacity-50"
               >
-                {submitting ? "保存中..." : editingName ? "保存修改" : "确认注册"}
+                {submitting
+                  ? editingName
+                    ? "保存中..."
+                    : "注册中..."
+                  : editingName
+                  ? "保存修改"
+                  : "确认注册"}
               </button>
             </div>
           </form>
@@ -579,7 +621,13 @@ export default function McpToolsPage() {
                       disabled={testingName === tool.name || tool.enabled === false}
                       className="p-2 rounded-lg hover:bg-[#059669]/15 text-slate-400 hover:text-[#059669] transition-colors disabled:opacity-40"
                       aria-label={`试运行工具 ${tool.name}`}
-                      title={tool.enabled === false ? "工具已禁用，启用后可试运行" : "试运行 / 健康检查"}
+                      title={
+                        tool.enabled === false
+                          ? "工具已禁用，启用后可试运行"
+                          : testingName === tool.name
+                          ? `正在测试端点，最多等待 ${Math.ceil((tool.timeoutMs ?? 10000) / 1000)} 秒...`
+                          : `试运行 / 健康检查（端点超时 ${Math.ceil((tool.timeoutMs ?? 10000) / 1000)} 秒）`
+                      }
                     >
                       <Activity
                         className={`w-4 h-4 ${testingName === tool.name ? "animate-pulse" : ""}`}

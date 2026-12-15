@@ -24,7 +24,7 @@ import {
   X,
 } from "lucide-react";
 import { api, Citation, friendlyModelMessage, streamChat, ToolCallEvent } from "../../../lib/api";
-import type { SharedConversationInfo, ShareListItem } from "../../../lib/api";
+import type { McpTool, SharedConversationInfo, ShareListItem } from "../../../lib/api";
 import { formatDateTime } from "../../../lib/time";
 import { MarkdownView } from "../../../components/MarkdownView";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
@@ -47,10 +47,64 @@ interface ChatMessage {
   createdAt?: string;
 }
 
+const SENSITIVE_HEADER_KEYS = new Set([
+  "user-agent",
+  "host",
+  "accept",
+  "accept-encoding",
+  "accept-language",
+  "connection",
+  "content-length",
+  "content-type",
+  "cookie",
+  "origin",
+  "referer",
+  "sec-fetch-mode",
+  "sec-fetch-site",
+  "sec-fetch-dest",
+  "x-forwarded-for",
+  "x-forwarded-host",
+  "x-forwarded-proto",
+]);
+
+/** 清理工具返回中的上游响应头等原始细节，只保留业务结果并限制长度 */
+function sanitizeToolResult(raw: string): string {
+  let cleaned = raw;
+  try {
+    const parsed = JSON.parse(raw);
+    const stripHeaders = (node: unknown): unknown => {
+      if (Array.isArray(node)) return node.map(stripHeaders);
+      if (node && typeof node === "object") {
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+          const lower = k.toLowerCase();
+          if (lower === "headers" && v && typeof v === "object") continue;
+          if (SENSITIVE_HEADER_KEYS.has(lower)) continue;
+          out[k] = stripHeaders(v);
+        }
+        return out;
+      }
+      return node;
+    };
+    cleaned = JSON.stringify(stripHeaders(parsed), null, 2);
+  } catch {
+    cleaned = raw
+      .split(/\r?\n/)
+      .filter((line) => !/^(user-agent|host|accept-encoding|content-length|connection|x-forwarded-[\w-]+)\s*:/i.test(line.trim()))
+      .join("\n");
+  }
+  return cleaned;
+}
+
 /** 工具调用卡片（B-9）：默认折叠，点击标题展开入参/返回详情 */
 function ToolCallCard({ tc, cardBg, subtleText }: { tc: ToolCallEvent; cardBg: string; subtleText: string }) {
   const [open, setOpen] = useState(false);
+  const [fullResult, setFullResult] = useState(false);
   const failed = tc.result && (tc.result.includes("失败") || tc.result.includes("错误"));
+  const cleanedResult = tc.result ? sanitizeToolResult(tc.result) : "";
+  const resultLimit = 1200;
+  const longResult = cleanedResult.length > resultLimit;
+  const shownResult = fullResult || !longResult ? cleanedResult : `${cleanedResult.slice(0, resultLimit)}…`;
   return (
     <div className={`px-3 py-2 rounded-xl border text-xs ${cardBg}`}>
       <button
@@ -80,13 +134,32 @@ function ToolCallCard({ tc, cardBg, subtleText }: { tc: ToolCallEvent; cardBg: s
             </div>
           )}
           {tc.result && (
-            <div className={`text-[11px] break-all whitespace-pre-wrap ${subtleText}`}>返回：{tc.result}</div>
+            <div className={`text-[11px] break-all whitespace-pre-wrap ${subtleText}`}>
+              <div>返回摘要：</div>
+              <pre className="mt-1 max-h-64 overflow-y-auto font-mono whitespace-pre-wrap">{shownResult}</pre>
+              {longResult && (
+                <button
+                  type="button"
+                  onClick={() => setFullResult((v) => !v)}
+                  className="mt-1 text-[#2563EB] hover:underline"
+                >
+                  {fullResult ? "收起" : `展开完整返回（${cleanedResult.length} 字符）`}
+                </button>
+              )}
+            </div>
           )}
         </div>
       )}
     </div>
   );
 }
+
+const BUILTIN_TOOLS = [
+  { name: "getCurrentTime", label: "获取当前时间", description: "按北京时间返回当前日期时间" },
+  { name: "getKnowledgeBaseStats", label: "查询知识库统计", description: "查询知识库名称与已就绪文档数量" },
+  { name: "listMcpTools", label: "列出外部 MCP 工具", description: "列出当前租户已启用的 MCP 工具及参数说明" },
+  { name: "callMcpTool", label: "调用外部 MCP 工具", description: "调用已启用的外部 MCP 工具（禁用后所有外部工具均不可用）" },
+];
 
 export default function ChatPage() {
   const {
@@ -97,6 +170,7 @@ export default function ChatPage() {
     conversations,
     activeConversationId,
     setActiveConversationId,
+    patchConversationKb,
     loadConversations,
     streaming,
     setStreaming,
@@ -122,14 +196,20 @@ export default function ChatPage() {
   const [shareExpiry, setShareExpiry] = useState(0);
   const [sharePassword, setSharePassword] = useState("");
   const [shareList, setShareList] = useState<ShareListItem[]>([]);
+  const [shareListLoading, setShareListLoading] = useState(false);
+  const [shareListError, setShareListError] = useState<string | null>(null);
   const [shareBusy, setShareBusy] = useState(false);
   /** 分享生成失败信息（P0-2）：持久展示在面板内，支持直接重试 */
   const [shareError, setShareError] = useState<string | null>(null);
   const [shareRevokeTarget, setShareRevokeTarget] = useState<
     { kind: "current" } | { kind: "item"; id: number; title?: string } | null
   >(null);
-  /** 当前租户已启用的 MCP 工具名（Agent 能力可见化） */
-  const [availableTools, setAvailableTools] = useState<string[]>([]);
+  /** 当前租户已启用的 MCP 工具（Agent 能力可见化，支持查看与临时禁用） */
+  const [mcpToolDetails, setMcpToolDetails] = useState<McpTool[]>([]);
+  const [toolDialogOpen, setToolDialogOpen] = useState(false);
+  const [disabledTools, setDisabledTools] = useState<string[]>([]);
+  const [streamElapsed, setStreamElapsed] = useState(0);
+  const [streamSlow, setStreamSlow] = useState(false);
   /** 引用阈值：0 表示展示全部引用；勾选「仅展示达标引用」时使用服务端阈值 */
   const [citationThreshold, setCitationThreshold] = useState(0);
   const [citationOnlyQualified, setCitationOnlyQualified] = useState(false);
@@ -145,6 +225,31 @@ export default function ChatPage() {
   // 在事件处理入口同步置位，同一时刻只允许一次提交，配合 3s 内同文去重双保险
   const submitLockRef = useRef(false);
   const lastSubmitRef = useRef<{ text: string; at: number } | null>(null);
+  // 重新生成前的原回答备份：中途停止时恢复，避免用不完整内容覆盖原回答（A-1）
+  const regenerateBackupRef = useRef<{ index: number; message: ChatMessage } | null>(null);
+  // 流式响应看门狗：长时间无任何增量时超时中断并提示重试（A-4）
+  const streamTimeoutRef = useRef(false);
+  const lastActivityRef = useRef(Date.now());
+
+  // 流式等待计时器
+  useEffect(() => {
+    if (!streaming) {
+      setStreamElapsed(0);
+      setStreamSlow(false);
+      return;
+    }
+    const startedAt = Date.now();
+    const timer = setInterval(() => {
+      const elapsed = Math.floor((Date.now() - startedAt) / 1000);
+      setStreamElapsed(elapsed);
+      setStreamSlow(elapsed >= 10);
+      if (Date.now() - lastActivityRef.current > 90000) {
+        streamTimeoutRef.current = true;
+        abortRef.current?.abort();
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [streaming]);
 
   useEffect(() => {
     let cancelled = false;
@@ -231,16 +336,23 @@ export default function ChatPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeConversationId, conversations]);
 
-  // 会话内切换知识库时同步持久化，保证刷新后选择器不跳回旧库
+  // 会话内切换知识库时同步持久化，保证刷新后选择器不跳回旧库；失败时回滚（A-3）
   async function handleKbChange(value: string) {
     const nextKbId = value ? Number(value) : null;
+    if (!activeConversationId) {
+      setSelectedKbId(nextKbId);
+      return;
+    }
+    const prevKbId = selectedKbId;
     setSelectedKbId(nextKbId);
-    if (!activeConversationId) return;
+    patchConversationKb(activeConversationId, nextKbId);
     try {
       await api.updateConversationKb(activeConversationId, nextKbId);
-      loadConversations();
+      await loadConversations();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "同步会话知识库失败");
+      setSelectedKbId(prevKbId);
+      patchConversationKb(activeConversationId, prevKbId);
+      showToast(err instanceof Error ? `切换知识库失败：${err.message}` : "同步会话知识库失败，已恢复原选择", "error");
     }
   }
 
@@ -250,13 +362,15 @@ export default function ChatPage() {
       if (e.key !== "Escape") return;
       if (previewCitation) {
         setPreviewCitation(null);
+      } else if (toolDialogOpen) {
+        setToolDialogOpen(false);
       } else if (shareOpen && !shareBusy) {
         setShareOpen(false);
       }
     }
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [previewCitation, shareOpen, shareBusy]);
+  }, [previewCitation, shareOpen, shareBusy, toolDialogOpen]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -268,10 +382,9 @@ export default function ChatPage() {
     api.listMcpTools()
       .then((list) => {
         if (!cancelled) {
-          const names = (Array.isArray(list) ? list : [])
-            .filter((t) => t.enabled !== false)
-            .map((t) => t.name);
-          setAvailableTools(names);
+          const all = Array.isArray(list) ? list : [];
+          const enabled = all.filter((t) => t.enabled !== false);
+          setMcpToolDetails(enabled);
         }
       })
       .catch(() => {
@@ -341,13 +454,21 @@ export default function ChatPage() {
     // 记录提问前是否复用了已有会话：用于识别「会话已失效」并自动重建
     const existingConversationId = activeConversationId;
     let convId = existingConversationId;
+    const existingConvRecord = existingConversationId
+      ? conversations.find((c) => c.id === existingConversationId)
+      : undefined;
+    // 已有会话以服务端绑定的知识库为准，避免选择器残留其它会话的旧值（A-3）
+    let requestKbId = existingConvRecord ? (existingConvRecord.kbId ?? null) : selectedKbId;
 
     if (!convId) {
       try {
-        const created = await api.createConversation(questionText.slice(0, 30), selectedKbId);
+        const rawTitle = questionText.trim();
+        const title = rawTitle.length > 30 ? `${rawTitle.slice(0, 30)}…` : rawTitle;
+        const created = await api.createConversation(title, selectedKbId);
         convId = created.id;
         skipHistoryLoadRef.current = true;
         setActiveConversationId(created.id);
+        patchConversationKb(created.id, created.kbId ?? selectedKbId);
         loadConversations();
       } catch {
         // fallback to stateless stream if conversation API is unavailable
@@ -366,7 +487,7 @@ export default function ChatPage() {
       role: "assistant",
       content: "",
       citations: [],
-      kbUsed: selectedKbId != null,
+      kbUsed: requestKbId != null,
       createdAt: new Date().toISOString(),
     };
 
@@ -380,25 +501,36 @@ export default function ChatPage() {
     setInput("");
     setStreaming(true);
     setColdStartHint(false);
+    setStreamElapsed(0);
+    streamTimeoutRef.current = false;
+    lastActivityRef.current = Date.now();
 
     const controller = new AbortController();
     abortRef.current = controller;
     const coldTimer = setTimeout(() => setColdStartHint(true), 3000);
     let streamError: string | null = null;
+    const markActivity = () => {
+      lastActivityRef.current = Date.now();
+    };
 
     try {
       await streamChat(
-        selectedKbId,
+        requestKbId,
         userMsg.content,
         {
           onCitations: (citations) => {
+            markActivity();
             setMessages((prev) =>
               prev.map((m) => (m.id === assistantId ? { ...m, citations } : m))
             );
           },
-          onMeta: (meta) => setRetrievalMeta(meta),
+          onMeta: (meta) => {
+            markActivity();
+            setRetrievalMeta(meta);
+          },
           onToken: (text) => {
             clearTimeout(coldTimer);
+            markActivity();
             setColdStartHint(false);
             setMessages((prev) =>
               prev.map((m) =>
@@ -408,6 +540,7 @@ export default function ChatPage() {
           },
           onToolCall: (toolCall) => {
             clearTimeout(coldTimer);
+            markActivity();
             setColdStartHint(false);
             setMessages((prev) =>
               prev.map((m) =>
@@ -421,6 +554,7 @@ export default function ChatPage() {
             clearTimeout(coldTimer);
             setColdStartHint(false);
             setStreaming(false);
+            regenerateBackupRef.current = null;
             // 回填落库消息 ID，供点赞/点踩反馈定位（无会话或空回答时为 -1）
             if (payload?.messageId && payload.messageId > 0) {
               setMessages((prev) =>
@@ -431,6 +565,7 @@ export default function ChatPage() {
           onError: (err) => {
             clearTimeout(coldTimer);
             setColdStartHint(false);
+            regenerateBackupRef.current = null;
             const friendlyErr = friendlyModelMessage(err);
             streamError = friendlyErr;
             setMessages((prev) =>
@@ -456,14 +591,46 @@ export default function ChatPage() {
         // 重试/重新生成时不再重复落库用户消息（严重 #4）
         opts?.isRetry ? false : undefined,
         // 高级参数：本次请求的相关性阈值（缺失内容 #10），未设置时跟随服务端默认
-        minScore
+        minScore,
+        disabledTools
       );
     } catch {
       clearTimeout(coldTimer);
       setColdStartHint(false);
-      setMessages((prev) =>
-        prev.map((m) => (m.id === assistantId ? { ...m, stopped: true } : m))
-      );
+      const backup = regenerateBackupRef.current;
+      if (streamTimeoutRef.current) {
+        if (backup && opts?.truncateFrom === backup.index) {
+          setMessages((prev) => {
+            const next = [...prev];
+            if (backup.index < next.length) next[backup.index] = backup.message;
+            return next;
+          });
+          regenerateBackupRef.current = null;
+          showToast("重新生成响应超时，已保留原回答", "error");
+        } else {
+          regenerateBackupRef.current = null;
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId
+                ? { ...m, error: "响应超时（90 秒未收到新内容），请点击重试", stopped: false }
+                : m
+            )
+          );
+        }
+      } else if (backup && opts?.truncateFrom === backup.index) {
+        // 用户在重新生成过程中点击停止：恢复原回答及引用/反馈（A-1）
+        setMessages((prev) => {
+          const next = [...prev];
+          if (backup.index < next.length) next[backup.index] = backup.message;
+          return next;
+        });
+        regenerateBackupRef.current = null;
+        showToast("已停止本次重新生成，已保留原回答", "info");
+      } else {
+        setMessages((prev) =>
+          prev.map((m) => (m.id === assistantId ? { ...m, stopped: true } : m))
+        );
+      }
       setStreaming(false);
     }
 
@@ -484,8 +651,21 @@ export default function ChatPage() {
   }
 
   function handleStop() {
+    const backup = regenerateBackupRef.current;
     abortRef.current?.abort();
     setColdStartHint(false);
+    if (backup) {
+      // 重新生成过程中点击停止：立即恢复原回答，避免出现仅有“根据”等半截内容（A-1）
+      regenerateBackupRef.current = null;
+      setMessages((prev) => {
+        const next = [...prev];
+        if (backup.index < next.length) next[backup.index] = backup.message;
+        return next;
+      });
+      setStreaming(false);
+      showToast("已停止本次重新生成，已保留原回答", "info");
+      return;
+    }
     setMessages((prev) =>
       prev.map((m, idx) =>
         idx === prev.length - 1 && m.role === "assistant" ? { ...m, stopped: true } : m
@@ -543,10 +723,14 @@ export default function ChatPage() {
     const a = document.createElement("a");
     a.href = url;
     a.download = filename;
+    a.style.display = "none";
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
-    // B-11：交付类操作给出可见反馈
-    showToast(`已导出 ${format.toUpperCase()} 文件（${filename}）`, "success");
+    document.body.removeChild(a);
+    // 延迟释放，避免部分浏览器下载尚未开始就回收 Blob URL
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    // B-11：交付类操作给出可见反馈（文件名 + 保存位置说明）
+    showToast(`已导出 ${filename}（已保存到浏览器默认下载目录）`, "success");
   }
 
   /** 导出 PDF：生成打印视图后调用浏览器打印（可另存为 PDF），无需引入第三方库 */
@@ -587,7 +771,7 @@ ${rows}
     win.document.close();
     win.focus();
     setTimeout(() => win.print(), 350);
-    showToast("已打开打印视图，可选择「另存为 PDF」", "success");
+    showToast("已打开打印视图，请在打印窗口选择「另存为 PDF」保存文件", "success");
   }
 
   /** 开启会话分享：生成/复用只读链接并复制到剪贴板 */
@@ -633,6 +817,8 @@ ${rows}
   }
 
   async function loadShareList() {
+    setShareListLoading(true);
+    setShareListError(null);
     try {
       const list = await api.listShares();
       const items = Array.isArray(list) ? list : [];
@@ -647,9 +833,14 @@ ${rows}
           lastViewedAt: current.shareLastViewedAt ?? null,
           hasPassword: current.hasPassword ?? false,
         });
+      } else if (activeConversationId != null) {
+        setShareToken(null);
+        setShareInfo(null);
       }
-    } catch {
-      setShareList([]);
+    } catch (err) {
+      setShareListError(err instanceof Error ? err.message : "加载分享列表失败");
+    } finally {
+      setShareListLoading(false);
     }
   }
 
@@ -763,13 +954,23 @@ ${rows}
 
   /** B-10：重新生成 = 截断该条回答后重新提交，替换而非追加；isRetry 防止重复落库 */
   function handleRegenerate(assistantIdx: number) {
-    if (streaming) return;
+    if (streaming || submitLockRef.current) return;
+    const target = messages[assistantIdx];
+    if (!target || target.role !== "assistant") return;
     for (let i = assistantIdx - 1; i >= 0; i--) {
       if (messages[i].role === "user") {
+        // 备份原回答：生成失败/停止时可恢复，不丢失已有内容与反馈状态（A-1）
+        regenerateBackupRef.current = { index: assistantIdx, message: { ...target } };
         void submitQuestion(messages[i].content, { truncateFrom: assistantIdx, isRetry: true });
         break;
       }
     }
+  }
+
+  function toggleToolDisabled(name: string) {
+    setDisabledTools((prev) =>
+      prev.includes(name) ? prev.filter((t) => t !== name) : [...prev, name]
+    );
   }
 
   const headerBg = darkMode
@@ -779,13 +980,17 @@ ${rows}
     ? "bg-[#1E293B] border-slate-800"
     : "bg-white border-slate-200";
   const subtleText = darkMode ? "text-slate-400" : "text-slate-500";
-  const currentKbName =
-    knowledgeBases.find((k) => k.id === selectedKbId)?.name || "智能问答工作台";
   const currentConversation = conversations.find((c) => c.id === activeConversationId);
+  // 当前会话实际绑定的知识库：优先取会话记录而非选择器，避免刷新/重命名后丢失知识库上下文（B-13）
+  const boundKbId =
+    activeConversationId && currentConversation ? currentConversation.kbId ?? null : selectedKbId;
+  const currentKbName =
+    knowledgeBases.find((k) => k.id === boundKbId)?.name ||
+    (boundKbId == null ? "通用问答" : "智能问答工作台");
   const headerTitle = activeConversationId
     ? currentConversation?.title || "新对话"
     : "新对话";
-  const selectedKbEmpty = selectedKbId != null && kbDocCount === 0;
+  const selectedKbEmpty = boundKbId != null && kbDocCount === 0;
 
   return (
     <div
@@ -943,12 +1148,18 @@ ${rows}
                       ) : streaming ? (
                         <div className="space-y-2">
                           <span className={subtleText}>
-                            {coldStartHint ? "正在唤醒后端服务与模型，请稍候..." : "思考中..."}
+                            {coldStartHint ? "后端响应较慢，仍在等待结果..." : "思考中..."}
+                            {streamElapsed > 0 ? `（已等待 ${streamElapsed} 秒）` : ""}
                           </span>
                           {coldStartHint && (
                             <div className="w-48 h-1.5 rounded-full bg-slate-700/40 overflow-hidden">
                               <div className="h-full w-1/3 rounded-full bg-[#2563EB] animate-indeterminate" />
                             </div>
+                          )}
+                          {streamSlow && !coldStartHint && (
+                            <span className={`block text-[11px] ${subtleText}`}>
+                              尚无内容返回，可继续等待或点击「停止」后重试
+                            </span>
                           )}
                         </div>
                       ) : (
@@ -1221,8 +1432,10 @@ ${rows}
               placeholder="输入问题，Enter 发送"
               className="flex-1 min-w-[140px] bg-transparent px-3 py-2 text-sm focus:outline-none resize-none max-h-36 leading-relaxed"
             />
-            {coldStartHint && streaming && (
-              <span className="text-xs text-[#D97706] px-2 shrink-0">唤醒中…</span>
+            {streaming && streamElapsed > 0 && (
+              <span className={`text-xs px-2 shrink-0 ${streamSlow ? "text-[#D97706]" : subtleText}`}>
+                {streamElapsed}s
+              </span>
             )}
             {streaming ? (
               <button
@@ -1360,16 +1573,33 @@ ${rows}
                   {retrievalMeta.citedCount}
                 </span>
               )}
-              {/* Agent 工具调用可见入口：展示当前可被回答调用的 MCP 工具 */}
-              {availableTools.length > 0 && (
-                <span
-                  className={`text-[11px] inline-flex items-center gap-1 px-2 py-0.5 rounded-md ${subtleText}`}
-                  title={`Agent 在回答时可根据问题自动调用以下工具：\n${availableTools.join("、")}`}
-                >
-                  <Wrench className="w-3 h-3" />
-                  {availableTools.length} 个工具可用
-                </span>
-              )}
+              {/* Agent 工具调用可见入口：可点击查看工具清单并按会话临时启停（A-6） */}
+              {(() => {
+                const enabledBuiltin = BUILTIN_TOOLS.filter((t) => !disabledTools.includes(t.name)).length;
+                const callDisabled = disabledTools.includes("callMcpTool");
+                const enabledMcp = callDisabled
+                  ? 0
+                  : mcpToolDetails.filter((t) => !disabledTools.includes(t.name)).length;
+                const totalEnabled = enabledBuiltin + enabledMcp;
+                const disabledCount = disabledTools.length;
+                return (
+                  <button
+                    type="button"
+                    onClick={() => setToolDialogOpen(true)}
+                    className={`text-[11px] inline-flex items-center gap-1 px-2 py-0.5 rounded-md border transition-colors ${
+                      disabledCount > 0
+                        ? "border-[#D97706]/40 text-[#D97706] hover:bg-[#D97706]/10"
+                        : `${subtleText} border-transparent hover:border-slate-500/30 hover:text-[#2563EB]`
+                    }`}
+                    title="点击查看可用工具，并可按会话临时启用/禁用"
+                    aria-haspopup="dialog"
+                  >
+                    <Wrench className="w-3 h-3" />
+                    {totalEnabled} 个工具可用
+                    {disabledCount > 0 ? `（已禁用 ${disabledCount}）` : ""}
+                  </button>
+                );
+              })()}
             </div>
             <span className={`text-[11px] ${subtleText}`}>
               Enter 发送 · Shift+Enter 换行
@@ -1409,6 +1639,120 @@ ${rows}
           )}
         </form>
       </div>
+
+      {toolDialogOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="会话可用工具"
+            className={`w-full max-w-lg max-h-[85vh] overflow-y-auto rounded-2xl border p-5 space-y-4 shadow-2xl ${cardBg}`}
+          >
+            <div className="flex items-center justify-between border-b border-inherit pb-3">
+              <div>
+                <h3 className="text-sm font-semibold flex items-center gap-1.5">
+                  <Wrench className="w-4 h-4 text-[#2563EB]" />
+                  会话可用工具
+                </h3>
+                <p className={`text-[11px] mt-0.5 ${subtleText}`}>
+                  Agent 会按问题自动决定是否调用；此处禁用的工具仅对当前会话生效，刷新页面后恢复。
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setToolDialogOpen(false)}
+                className="p-1 rounded-lg hover:bg-slate-500/10"
+                aria-label="关闭工具面板"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <h4 className={`text-xs font-semibold ${subtleText}`}>内置工具</h4>
+              {BUILTIN_TOOLS.map((tool) => {
+                const disabled = disabledTools.includes(tool.name);
+                return (
+                  <label
+                    key={tool.name}
+                    className={`flex items-start gap-2.5 p-2.5 rounded-xl border text-xs cursor-pointer ${
+                      darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={!disabled}
+                      onChange={() => toggleToolDisabled(tool.name)}
+                      className="mt-0.5 accent-[#2563EB]"
+                    />
+                    <span className="min-w-0">
+                      <span className={`block font-medium ${disabled ? "line-through opacity-60" : ""}`}>
+                        {tool.label}
+                      </span>
+                      <span className={`block text-[11px] mt-0.5 ${subtleText}`}>{tool.description}</span>
+                      <span className={`block text-[10px] mt-0.5 font-mono ${subtleText}`}>{tool.name}</span>
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <h4 className={`text-xs font-semibold ${subtleText}`}>外部 MCP 工具（{mcpToolDetails.length}）</h4>
+                <a href="/tools" className="text-[11px] text-[#2563EB] hover:underline inline-flex items-center gap-0.5">
+                  管理工具 <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+              {disabledTools.includes("callMcpTool") && (
+                <p className="text-[11px] text-[#D97706]">
+                  已禁用「调用外部 MCP 工具」，以下外部工具即使勾选也不会被调用。
+                </p>
+              )}
+              {mcpToolDetails.length === 0 ? (
+                <p className={`text-[11px] ${subtleText}`}>当前租户暂无已启用的外部 MCP 工具，可在「工具管理」页注册。</p>
+              ) : (
+                mcpToolDetails.map((tool) => {
+                  const disabled = disabledTools.includes(tool.name);
+                  return (
+                    <label
+                      key={tool.name}
+                      className={`flex items-start gap-2.5 p-2.5 rounded-xl border text-xs cursor-pointer ${
+                        darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={!disabled}
+                        onChange={() => toggleToolDisabled(tool.name)}
+                        className="mt-0.5 accent-[#2563EB]"
+                      />
+                      <span className="min-w-0">
+                        <span className={`block font-medium ${disabled ? "line-through opacity-60" : ""}`}>
+                          {tool.name}
+                        </span>
+                        <span className={`block text-[11px] mt-0.5 ${subtleText}`}>
+                          {tool.description || "暂无描述"}
+                        </span>
+                      </span>
+                    </label>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setToolDialogOpen(false)}
+                className="px-4 py-1.5 text-xs font-medium rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white"
+              >
+                完成
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {previewCitation && (
         <div className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-[1px]">
@@ -1499,10 +1843,15 @@ ${rows}
               <button
                 type="button"
                 onClick={handleCreateShare}
-                disabled={shareBusy || !activeConversationId}
+                disabled={shareBusy || !activeConversationId || (shareListLoading && !shareToken)}
+                title={shareListLoading && !shareToken ? "正在确认当前分享状态，避免重复生成链接" : undefined}
                 className="px-4 py-1.5 text-xs font-medium rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white disabled:opacity-50"
               >
-                {shareBusy ? "处理中..." : shareToken ? "更新分享设置" : "生成分享链接"}
+                {shareBusy || (shareListLoading && !shareToken)
+                  ? "处理中..."
+                  : shareToken
+                  ? "更新分享设置"
+                  : "生成分享链接"}
               </button>
             </div>
 
@@ -1567,6 +1916,19 @@ ${rows}
                   </button>
                 </div>
               </>
+            ) : shareListLoading ? (
+              <p className={`text-xs ${subtleText}`}>正在检查该会话的分享状态...</p>
+            ) : shareListError && !shareToken ? (
+              <div role="alert" className="flex flex-wrap items-center gap-2 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs">
+                <span className="flex-1 min-w-0">分享状态加载失败：{shareListError}</span>
+                <button
+                  type="button"
+                  onClick={loadShareList}
+                  className="px-2.5 py-1 rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white text-[11px] shrink-0"
+                >
+                  重试
+                </button>
+              </div>
             ) : (
               <p className={`text-xs ${subtleText}`}>当前会话尚未开启分享，设置有效期与密码后生成链接。</p>
             )}
@@ -1574,16 +1936,35 @@ ${rows}
             {/* 分享列表统一管理 */}
             <div className="pt-2 border-t border-inherit space-y-2">
               <div className="flex items-center justify-between">
-                <h4 className="text-xs font-semibold">我的分享（{shareList.length}）</h4>
+                <h4 className="text-xs font-semibold">
+                  我的分享{shareListLoading ? "（加载中…）" : `（${shareList.length}）`}
+                </h4>
                 <button
                   type="button"
                   onClick={loadShareList}
-                  className={`text-[11px] ${subtleText} hover:text-[#2563EB]`}
+                  disabled={shareListLoading}
+                  className={`text-[11px] ${subtleText} hover:text-[#2563EB] disabled:opacity-50`}
                 >
-                  刷新
+                  {shareListLoading ? "加载中..." : "刷新"}
                 </button>
               </div>
-              {shareList.length === 0 ? (
+              {shareListLoading && shareList.length === 0 ? (
+                <div className="space-y-1.5" aria-busy="true">
+                  <div className="h-12 rounded-xl bg-slate-500/10 animate-pulse" />
+                  <div className="h-12 rounded-xl bg-slate-500/10 animate-pulse" />
+                </div>
+              ) : shareListError ? (
+                <div role="alert" className="flex flex-wrap items-center gap-2 p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 text-[11px]">
+                  <span className="flex-1 min-w-0">分享列表加载失败：{shareListError}</span>
+                  <button
+                    type="button"
+                    onClick={loadShareList}
+                    className="px-2 py-1 rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white shrink-0"
+                  >
+                    重试
+                  </button>
+                </div>
+              ) : shareList.length === 0 ? (
                 <p className={`text-[11px] ${subtleText}`}>暂无已开启分享的会话。</p>
               ) : (
                 <div className="space-y-1.5">

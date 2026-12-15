@@ -98,16 +98,48 @@ function highlightCode(code: string, lang: string): React.ReactNode {
 }
 
 function CodeBlock({ code, lang }: { code: string; lang: string }) {
-  const [copied, setCopied] = React.useState(false);
+  const [copyState, setCopyState] = React.useState<"idle" | "copied" | "failed">("idle");
+  const timerRef = React.useRef<number | null>(null);
+
+  React.useEffect(
+    () => () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    },
+    []
+  );
+
+  function fallbackCopy(text: string) {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try {
+      ok = document.execCommand("copy");
+    } catch {
+      ok = false;
+    }
+    document.body.removeChild(ta);
+    return ok;
+  }
 
   async function handleCopy() {
+    let ok = false;
     try {
-      await navigator.clipboard.writeText(code);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(code);
+        ok = true;
+      }
     } catch {
-      // 剪贴板不可用时保持静默，用户仍可手动选中
+      ok = fallbackCopy(code);
     }
+    if (!ok) ok = fallbackCopy(code);
+    setCopyState(ok ? "copied" : "failed");
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => setCopyState("idle"), 2000);
   }
 
   return (
@@ -117,10 +149,14 @@ function CodeBlock({ code, lang }: { code: string; lang: string }) {
         <button
           type="button"
           onClick={handleCopy}
-          className="text-[10px] px-2 py-0.5 rounded-md hover:bg-slate-500/20 transition-colors"
-          aria-label="复制代码块"
+          className={`text-[10px] px-2 py-0.5 rounded-md hover:bg-slate-500/20 transition-colors ${
+            copyState === "failed" ? "text-red-500" : copyState === "copied" ? "text-emerald-500" : ""
+          }`}
+          aria-label={copyState === "copied" ? "已复制代码块" : copyState === "failed" ? "复制失败" : "复制代码块"}
+          aria-live="polite"
+          title={copyState === "failed" ? "复制失败，请手动选中代码复制" : "复制代码块内容"}
         >
-          {copied ? "已复制" : "复制"}
+          {copyState === "copied" ? "已复制 ✓" : copyState === "failed" ? "复制失败" : "复制"}
         </button>
       </div>
       <pre className="p-3 overflow-x-auto text-xs font-mono leading-relaxed">

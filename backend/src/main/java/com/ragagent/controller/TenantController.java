@@ -10,6 +10,7 @@ import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
 import java.security.SecureRandom;
@@ -308,6 +309,88 @@ public class TenantController {
         auditService.log("TENANT_MEMBER_RESET_PASSWORD", "USER", id,
                 "重置成员「" + target.getUsername() + "」的登录密码");
         return ApiResponse.ok(null);
+    }
+
+    /** 转让租户所有权（仅当前所有者）：目标成员成为 OWNER，当前所有者保留为 ADMIN */
+    @PostMapping("/members/{id}/transfer-ownership")
+    @Transactional
+    public ApiResponse<Map<String, Object>> transferOwnership(@PathVariable Long id) {
+        TenantContext.UserPrincipal principal = requireOwner();
+        if (id.equals(principal.getUserId())) {
+            throw new BizException(400, "不能将所有权转让给自己");
+        }
+        SysUser target = userMapper.selectById(id);
+        if (target == null || !TenantContext.getTenantId().equals(target.getTenantId())) {
+            throw new BizException(404, "成员不存在或不属于当前租户");
+        }
+        if (Boolean.TRUE.equals(target.getDisabled())) {
+            throw new BizException(400, "不能将所有权转让给已禁用的成员");
+        }
+        SysUser newOwner = new SysUser();
+        newOwner.setId(id);
+        newOwner.setTenantRole("OWNER");
+        userMapper.updateById(newOwner);
+        SysUser oldOwner = new SysUser();
+        oldOwner.setId(principal.getUserId());
+        oldOwner.setTenantRole("ADMIN");
+        userMapper.updateById(oldOwner);
+        SysUser actor = userMapper.selectById(principal.getUserId());
+        auditService.log("TENANT_OWNERSHIP_TRANSFER", "USER", id,
+                "将租户所有权转让给成员「" + target.getUsername() + "」"
+                        + (actor != null ? "（原所有者：" + actor.getUsername() + "）" : ""));
+        return ApiResponse.ok(Map.of("id", id, "tenantRole", "OWNER"));
+    }
+
+    /** 退出当前团队（所有者需先转让所有权，最后一名成员不可退出），恢复为个人租户 */
+    @PostMapping("/leave")
+    @Transactional
+    public ApiResponse<Map<String, Object>> leaveTeam() {
+        TenantContext.UserPrincipal principal = TenantContext.get();
+        Long userId = principal.getUserId();
+        Long tenantId = principal.getTenantId();
+        SysUser self = userMapper.selectById(userId);
+        if (self == null) {
+            throw new BizException(404, "用户不存在");
+        }
+        Long memberCount = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM sys_user WHERE tenant_id = ?", Long.class, tenantId);
+        if (memberCount == null || memberCount <= 1) {
+            throw new BizException(400, "当前团队仅你一人，无需退出团队");
+        }
+        if ("OWNER".equalsIgnoreCase(self.getTenantRole())) {
+            Long owners = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM sys_user WHERE tenant_id = ? AND tenant_role = 'OWNER'",
+                    Long.class, tenantId);
+            if (owners == null || owners <= 1) {
+                throw new BizException(400, "你是租户所有者，请先在「团队成员」页转让所有权后再退出团队");
+            }
+        }
+        long newTenantId;
+        if (!userId.equals(tenantId)) {
+            newTenantId = userId;
+            Long occupied = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM sys_user WHERE tenant_id = ? AND id <> ?", Long.class, newTenantId, userId);
+            if (occupied != null && occupied > 0) {
+                newTenantId = nextAvailableTenantId();
+            }
+        } else {
+            newTenantId = nextAvailableTenantId();
+        }
+        SysUser update = new SysUser();
+        update.setId(userId);
+        update.setTenantId(newTenantId);
+        update.setTenantRole("OWNER");
+        userMapper.updateById(update);
+        auditService.log("TENANT_LEAVE", "USER", userId,
+                "用户「" + self.getUsername() + "」退出团队（租户 " + tenantId + "），恢复为个人租户 " + newTenantId);
+        return ApiResponse.ok(Map.of("tenantId", newTenantId, "tenantRole", "OWNER"));
+    }
+
+    private long nextAvailableTenantId() {
+        Long max = jdbcTemplate.queryForObject(
+                "SELECT GREATEST(COALESCE((SELECT MAX(tenant_id) FROM sys_user), 0), "
+                        + "COALESCE((SELECT MAX(id) FROM sys_user), 0))", Long.class);
+        return (max != null ? max : 0L) + 1;
     }
 
     /** 移除成员（OWNER/ADMIN；不可移除所有者或自己） */

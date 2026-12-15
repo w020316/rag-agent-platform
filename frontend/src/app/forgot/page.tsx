@@ -10,6 +10,16 @@ export default function ForgotPasswordPage() {
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [elapsed, setElapsed] = useState(0);
+
+  React.useEffect(() => {
+    if (!loading) {
+      setElapsed(0);
+      return;
+    }
+    const timer = window.setInterval(() => setElapsed((s) => s + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [loading]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -22,7 +32,10 @@ export default function ForgotPasswordPage() {
     setMessage(null);
     try {
       const res = await api.forgotPassword(account.trim());
-      setMessage(res.message);
+      setMessage(
+        res.message ||
+          "如果该账号已绑定邮箱，重置链接将在 30 分钟内发送至该邮箱，请留意查收；如未收到，请联系团队所有者/管理员在「团队成员」页重置密码"
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : "提交失败，请稍后重试");
     } finally {
@@ -73,8 +86,13 @@ export default function ForgotPasswordPage() {
             disabled={loading}
             className="w-full h-11 rounded-xl bg-[#2563EB] hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-medium"
           >
-            {loading ? "提交中..." : "发送重置链接"}
+            {loading ? `提交中...${elapsed > 0 ? ` 已等待 ${elapsed} 秒` : ""}` : "发送重置链接"}
           </button>
+          {loading && elapsed >= 3 && (
+            <p className="text-[11px] text-amber-300/90 leading-relaxed">
+              服务响应较慢（可能是首次冷启动），正在继续等待，请勿关闭页面...
+            </p>
+          )}
         </form>
 
         <div className="flex items-center justify-between text-[11px] text-slate-400">
@@ -87,7 +105,7 @@ export default function ForgotPasswordPage() {
         </div>
         <p className="text-[10px] text-slate-500 flex items-start gap-1.5 leading-relaxed">
           <Sparkles className="w-3 h-3 mt-0.5 shrink-0" />
-          若未收到邮件（未绑定邮箱或平台未配置邮件服务），请联系团队所有者/管理员在「团队成员」页为你重置登录密码；全局管理员也可在「管理控制台 → 用户管理」重置。
+          若未收到邮件（未绑定邮箱或平台未配置邮件服务），请联系团队所有者/管理员在「团队成员」页（团队概况与管理入口）为你重置登录密码；全局管理员也可在「管理控制台 → 用户管理」重置。单成员团队无法由他人重置时，可联系全局管理员协助。
         </p>
       </div>
     </div>

@@ -288,6 +288,26 @@ public class AuthController {
         return ApiResponse.ok(Map.of("revoked", updated));
     }
 
+    /** 清理历史/命令行设备会话：超过 days 天未活跃，或 User-Agent 为命令行客户端（PowerShell/curl/Python 等），保留当前设备 */
+    @DeleteMapping("/sessions/stale")
+    public ApiResponse<Map<String, Object>> revokeStaleSessions(@RequestParam(required = false) Integer days,
+                                                               HttpServletRequest request) {
+        Long userId = TenantContext.getUserId();
+        int keepDays = days == null ? 30 : Math.min(Math.max(days, 1), 3650);
+        String currentJti = currentJti(request);
+        String sql = "UPDATE sys_session SET revoked = TRUE WHERE user_id = ? AND revoked = FALSE "
+                + (currentJti == null ? "" : "AND jti <> ? ")
+                + "AND (last_seen_at < NOW() - (? * INTERVAL '1 day') "
+                + "OR COALESCE(user_agent, '') ~* '(powershell|curl|python|postman|httpie|wget|node|axios|okhttp|java/|go-http)')";
+        int updated;
+        if (currentJti == null) {
+            updated = jdbcTemplate.update(sql, userId, keepDays);
+        } else {
+            updated = jdbcTemplate.update(sql, userId, currentJti, keepDays);
+        }
+        return ApiResponse.ok(Map.of("revoked", updated));
+    }
+
     /** 个人操作日志：仅返回当前账号作为操作人的审计记录 */
     @GetMapping("/audit-logs")
     public ApiResponse<java.util.Map<String, Object>> myAuditLogs(@RequestParam(required = false) Integer page,
@@ -384,11 +404,14 @@ public class AuthController {
         }
         if (req.getNickname() != null) {
             String nickname = req.getNickname().trim();
-            if (nickname.length() > 32) {
-                throw new BizException(400, "昵称不能超过 32 个字符");
+            if (nickname.isEmpty()) {
+                throw new BizException(400, "昵称不能为空");
             }
-            update.setNickname(nickname.isEmpty() ? null : nickname);
-            user.setNickname(nickname.isEmpty() ? null : nickname);
+            if (nickname.length() > 30) {
+                throw new BizException(400, "昵称不能超过 30 个字符");
+            }
+            update.setNickname(nickname);
+            user.setNickname(nickname);
             changed = true;
         }
         if (req.getAvatar() != null && !req.getAvatar().isBlank()) {
@@ -450,13 +473,11 @@ public class AuthController {
         Map<String, Object> data = new java.util.LinkedHashMap<>();
         data.put("mailConfigured", mailConfigured);
         data.put("emailSent", emailSent);
-        data.put("message", emailSent
-                ? "重置链接已发送到账号绑定邮箱，请 30 分钟内完成重置"
-                : !mailConfigured
-                ? "当前未配置邮件服务，请联系团队所有者/管理员在「团队成员」页重置密码"
-                : sendFailed
-                ? "重置邮件发送失败（邮件服务暂时不可用或超时），请联系团队所有者/管理员在「团队成员」页重置密码"
-                : "未找到绑定该账号的邮箱，请联系团队所有者/管理员在「团队成员」页重置密码");
+        // 防账号枚举：无论账号是否存在/是否绑定邮箱/发送是否成功，统一返回相同文案，
+        // 不暴露账号存在性或邮箱绑定状态。
+        data.put("message", mailConfigured
+                ? "如果该账号已绑定邮箱，重置链接将在 30 分钟内发送至该邮箱，请留意查收；如未收到，请联系团队所有者/管理员重置密码"
+                : "当前平台未配置邮件服务，请联系团队所有者/管理员重置密码");
         return ApiResponse.ok(data);
     }
 
@@ -507,6 +528,11 @@ public class AuthController {
             jdbcTemplate.update("DELETE FROM api_key WHERE user_id = ?", userId);
             jdbcTemplate.update("DELETE FROM rag_trace WHERE user_id = ?", userId);
             jdbcTemplate.update("DELETE FROM rag_eval WHERE user_id = ?", userId);
+            jdbcTemplate.update("DELETE FROM rag_eval_batch_item WHERE batch_id IN "
+                    + "(SELECT id FROM rag_eval_batch WHERE user_id = ?)", userId);
+            jdbcTemplate.update("DELETE FROM rag_eval_batch WHERE user_id = ?", userId);
+            jdbcTemplate.update("DELETE FROM sys_session WHERE user_id = ?", userId);
+            jdbcTemplate.update("DELETE FROM password_reset_token WHERE user_id = ?", userId);
             jdbcTemplate.update("DELETE FROM sys_user WHERE id = ?", userId);
             clearAuthCookie(request, response);
             return ApiResponse.ok(null);

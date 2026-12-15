@@ -26,9 +26,13 @@ interface WorkspaceState {
   sidebarOpen: boolean;
 
   conversations: Conversation[];
+  conversationsLoading: boolean;
+  conversationsLoaded: boolean;
   activeConversationId: number | null;
 
   knowledgeBases: KnowledgeBase[];
+  knowledgeBasesLoading: boolean;
+  knowledgeBasesLoaded: boolean;
   selectedKbId: number | null;
 
   streaming: boolean;
@@ -46,6 +50,7 @@ interface WorkspaceState {
   clearToast: () => void;
 
   setConversations: (conversations: Conversation[]) => void;
+  patchConversationKb: (id: number, kbId: number | null) => void;
   setActiveConversationId: (id: number | null) => void;
   loadConversations: () => Promise<void>;
 
@@ -106,9 +111,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   sidebarOpen: false,
 
   conversations: [],
+  conversationsLoading: false,
+  conversationsLoaded: false,
   activeConversationId: null,
 
   knowledgeBases: [],
+  knowledgeBasesLoading: false,
+  knowledgeBasesLoaded: false,
   selectedKbId: null,
 
   streaming: false,
@@ -152,6 +161,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   clearToast: () => set({ toast: null }),
 
   setConversations: (conversations) => set({ conversations }),
+  patchConversationKb: (id, kbId) =>
+    set((state) => ({
+      conversations: state.conversations.map((c) => (c.id === id ? { ...c, kbId } : c)),
+    })),
   setActiveConversationId: (activeConversationId) => {
     set({ activeConversationId });
     // 刷新后恢复上次会话（B-2 相关：避免历史点击状态丢失）
@@ -168,10 +181,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     if (typeof window !== "undefined" && !get().username && !localStorage.getItem("nexusrag_user")) {
       return;
     }
+    set({ conversationsLoading: true });
     try {
       const list = await api.listConversations();
-      set({ conversations: list });
+      set({ conversations: list, conversationsLoading: false, conversationsLoaded: true });
     } catch (err) {
+      set({ conversationsLoading: false, conversationsLoaded: true });
       get().showToast(err instanceof Error ? err.message : "加载对话列表失败");
     }
   },
@@ -183,11 +198,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     if (typeof window !== "undefined" && !get().username && !localStorage.getItem("nexusrag_user")) {
       return;
     }
+    set({ knowledgeBasesLoading: true });
     try {
       const list = await api.listKbs();
       const currentSelected = get().selectedKbId;
       set({
         knowledgeBases: list,
+        knowledgeBasesLoading: false,
+        knowledgeBasesLoaded: true,
         selectedKbId:
           currentSelected && list.some((kb) => kb.id === currentSelected)
             ? currentSelected
@@ -196,6 +214,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
             : null,
       });
     } catch (err) {
+      set({ knowledgeBasesLoading: false, knowledgeBasesLoaded: true });
       get().showToast(err instanceof Error ? err.message : "加载知识库列表失败");
     }
   },
@@ -213,8 +232,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       username: null,
       role: null,
       conversations: [],
+      conversationsLoading: false,
+      conversationsLoaded: false,
       activeConversationId: null,
       knowledgeBases: [],
+      knowledgeBasesLoading: false,
+      knowledgeBasesLoaded: false,
       selectedKbId: null,
       streaming: false,
     });

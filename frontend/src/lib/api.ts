@@ -114,6 +114,8 @@ export interface RagTrace {
   /** 所属知识库 ID（一键沉淀评估用例用） */
   kbId?: number | null;
   conversationId?: number | null;
+  conversationTitle?: string | null;
+  kbName?: string | null;
   createdAt: string;
   chunkDetails?: Array<{
     chunkId: number;
@@ -392,7 +394,7 @@ export function friendlyModelMessage(msg: string): string {
 async function request<T>(
   path: string,
   options: RequestInit = {},
-  opts: { withAuth?: boolean; timeoutMs?: number } = {}
+  opts: { withAuth?: boolean; timeoutMs?: number; signal?: AbortSignal } = {}
 ): Promise<T> {
   const withAuth = opts.withAuth !== false;
   const headers: Record<string, string> = {
@@ -408,10 +410,20 @@ async function request<T>(
     headers["Content-Type"] = "application/json";
   }
 
-  // 请求超时上限（P0-2）：默认 45s，防止冷启动期间请求无限挂起导致界面卡死
+  // 请求超时上限（P0-2）：默认 45s，防止请求无限挂起导致界面卡死
   const timeoutMs = opts.timeoutMs ?? 45_000;
   const abortController = new AbortController();
-  const timeoutTimer = setTimeout(() => abortController.abort(), timeoutMs);
+  let timedOut = false;
+  const timeoutTimer = setTimeout(() => {
+    timedOut = true;
+    abortController.abort();
+  }, timeoutMs);
+  const externalSignal = opts.signal;
+  const onExternalAbort = () => abortController.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) abortController.abort();
+    else externalSignal.addEventListener("abort", onExternalAbort);
+  }
 
   const doneSlow = noteSlowStart();
   try {
@@ -439,13 +451,18 @@ async function request<T>(
     return json.data as T;
   } catch (err) {
     if (err instanceof DOMException && err.name === "AbortError") {
-      throw new Error(
-        `请求超时（${Math.round(timeoutMs / 1000)} 秒）：后端可能正在冷启动唤醒中，请稍后重试`
-      );
+      if (externalSignal?.aborted) {
+        throw err;
+      }
+      if (timedOut) {
+        throw new Error(`请求超时（${Math.round(timeoutMs / 1000)} 秒），请检查网络连接或稍后重试`);
+      }
+      throw new Error(`请求超时（${Math.round(timeoutMs / 1000)} 秒），请检查网络连接或稍后重试`);
     }
     throw err;
   } finally {
     clearTimeout(timeoutTimer);
+    externalSignal?.removeEventListener("abort", onExternalAbort);
     doneSlow?.();
   }
 }
@@ -478,7 +495,7 @@ async function fetchWithRetry(
       await new Promise((r) => setTimeout(r, 1500));
       return fetchWithRetry(url, options, retries - 1);
     }
-    throw new Error("网络请求失败，后端服务可能正在冷启动唤醒中，请稍后重试");
+    throw new Error("网络请求失败，请检查网络连接或稍后重试");
   }
 }
 
@@ -559,6 +576,9 @@ export const api = {
   revokeOtherSessions: () =>
     request<{ revoked: number }>("/api/auth/sessions", { method: "DELETE" }),
 
+  revokeStaleSessions: (days = 30) =>
+    request<{ revoked: number }>(`/api/auth/sessions/stale?days=${days}`, { method: "DELETE" }),
+
   forgotPassword: (account: string) =>
     request<{ mailConfigured: boolean; emailSent: boolean; message: string }>("/api/auth/forgot", {
       method: "POST",
@@ -619,6 +639,10 @@ export const api = {
       `/api/admin/audit-logs${qs ? `?${qs}` : ""}`
     );
   },
+  adminDeleteTenant: (tenantId: number) =>
+    request<{ tenantId: number; deletedUsers: number }>(`/api/admin/tenants/${tenantId}`, {
+      method: "DELETE",
+    }),
   adminTenants: (params: { q?: string; page?: number; size?: number } = {}) => {
     const search = new URLSearchParams();
     if (params.q) search.set("q", params.q);
@@ -676,10 +700,14 @@ export const api = {
       body: JSON.stringify(data),
     }),
 
-  deleteKnowledgeBase: (kbId: number) =>
-    request<void>(`/api/kb/${kbId}`, {
-      method: "DELETE",
-    }),
+  deleteKnowledgeBase: (kbId: number, opts?: { signal?: AbortSignal; timeoutMs?: number }) =>
+    request<void>(
+      `/api/kb/${kbId}`,
+      {
+        method: "DELETE",
+      },
+      { timeoutMs: opts?.timeoutMs, signal: opts?.signal }
+    ),
 
   listDocs: (kbId: number) => request<KbDocument[]>(`/api/kb/${kbId}/documents`),
 
@@ -688,13 +716,13 @@ export const api = {
       method: "DELETE",
     }),
 
-  uploadDoc: (kbId: number, file: File, overwrite = false) => {
+  uploadDoc: (kbId: number, file: File, overwrite = false, signal?: AbortSignal) => {
     const formData = new FormData();
     formData.append("file", file);
     return request<KbDocument>(`/api/kb/${kbId}/documents${overwrite ? "?overwrite=true" : ""}`, {
       method: "POST",
       body: formData,
-    });
+    }, { signal });
   },
 
   batchMoveDocuments: (kbId: number, docIds: number[], targetKbId: number) =>
@@ -721,12 +749,13 @@ export const api = {
       `/api/kb/${kbId}/uploads/resume?fileName=${encodeURIComponent(fileName)}&fileSize=${fileSize}`
     ),
 
-  uploadChunk: (kbId: number, uploadId: string, index: number, chunk: Blob) => {
+  uploadChunk: (kbId: number, uploadId: string, index: number, chunk: Blob, signal?: AbortSignal) => {
     const formData = new FormData();
     formData.append("file", chunk, `part-${index}`);
     return request<{ index: number; uploadedParts: number[] }>(
       `/api/kb/${kbId}/uploads/${uploadId}/parts/${index}`,
-      { method: "PUT", body: formData }
+      { method: "PUT", body: formData },
+      { signal }
     );
   },
 
@@ -953,6 +982,16 @@ export const api = {
       body: JSON.stringify({ newPassword }),
     }),
 
+  transferTenantOwnership: (id: number) =>
+    request<{ id: number; tenantRole: string }>(`/api/tenant/members/${id}/transfer-ownership`, {
+      method: "POST",
+    }),
+
+  leaveTenant: () =>
+    request<{ tenantId: number; tenantRole: string }>("/api/tenant/leave", {
+      method: "POST",
+    }),
+
   /* ---------------- MCP 工具 ---------------- */
   listMcpTools: () => request<McpTool[]>("/api/mcp/tools"),
 
@@ -981,10 +1020,11 @@ export const api = {
       body: JSON.stringify({ enabled }),
     }),
 
-  testMcpTool: (name: string, args: Record<string, unknown> = {}) =>
+  testMcpTool: (name: string, args: Record<string, unknown> = {}, toolTimeoutMs?: number) =>
     request<{ name: string; ok: boolean; result: string }>(
       `/api/mcp/tools/${encodeURIComponent(name)}/test`,
-      { method: "POST", body: JSON.stringify({ arguments: args }) }
+      { method: "POST", body: JSON.stringify({ arguments: args }) },
+      { timeoutMs: Math.max(15000, (toolTimeoutMs ?? 10000) + 5000) }
     ),
 
   deleteMcpTool: (name: string) =>
@@ -1021,6 +1061,17 @@ export const api = {
     precisionK: number | null;
     mrr: number | null;
   }) => request<RagEval>("/api/evaluations", { method: "POST", body: JSON.stringify(data) }),
+
+  updateEvaluation: (
+    id: number,
+    data: {
+      query?: string;
+      topK?: number;
+      annotations?: EvalAnnotation[];
+      precisionK?: number | null;
+      mrr?: number | null;
+    }
+  ) => request<RagEval>(`/api/evaluations/${id}`, { method: "PUT", body: JSON.stringify(data) }),
 
   deleteEvaluation: (id: number) => request<void>(`/api/evaluations/${id}`, { method: "DELETE" }),
 
@@ -1111,7 +1162,9 @@ export async function streamChat(
   /** 重试/重新生成时传 false：后端不再重复落库用户消息（严重 #4） */
   persistUserMessage?: boolean,
   /** 本次请求的相关性阈值（缺失内容 #10）：不传跟随服务端默认 */
-  minScore?: number | null
+  minScore?: number | null,
+  /** 本次会话临时禁用的工具名列表（仅影响本次调用） */
+  disabledTools?: string[]
 ) {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -1134,6 +1187,7 @@ export async function streamChat(
       carryHistory: carryHistory ?? undefined,
       persistUserMessage: persistUserMessage === false ? false : undefined,
       minScore: minScore ?? undefined,
+      disabledTools: disabledTools && disabledTools.length > 0 ? disabledTools : undefined,
     }),
     signal,
   });

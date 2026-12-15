@@ -12,8 +12,24 @@ import {
 import { api } from "../../lib/api";
 import { AutoTranslate } from "../../components/AutoTranslate";
 
-const CHANGELOG_VERSION = "v2.4.0";
+const CHANGELOG_VERSION = "v2.5.0";
 const CHANGELOG_ITEMS = [
+  {
+    version: "v2.5.0",
+    date: "2026-12-15",
+    notes: [
+      "问答：生成中点击停止不再覆盖答案或截断内容、历史记录完整落库；无知识库时走通用问答并明确提示；会话切换知识库服务端持久化；重新生成超时 90 秒可重试并显示等待时长",
+      "知识库：首屏骨架屏与加载态；大文件分片上传显示已用时间/速率/剩余时间/重试并可取消；删除知识库超时控制与错误提示；新增中文校验（空名称/路径字符/扩展名）与 Markdown 原文预览；下载原文档真实触发文件保存",
+      "会话侧栏：文件夹重命名支持回车提交、悬浮操作与计数刷新；会话标签超 16 字前端拦截；会话头部保留知识库上下文",
+      "分享与导出：分享列表加载态/失败重试/防重复生成；Markdown/JSON 导出立即下载；PDF 打印给出明确操作引导",
+      "检索调试：评估用例支持编辑复核标注并重算指标；删除评估/批次二次确认；批次回归明确 Top-K 与无知识库校验；Trace 详情展示会话标题/知识库名/文件名并隐藏原始 JSON；修复零差值显示与 Token 统计",
+      "MCP 工具：试运行遵循端点超时并展示等待上限；删除后清理试运行面板；注册/保存/注销统一成功反馈；按 Schema 描述、枚举、默认值生成示例参数",
+      "管理控制台：支持删除废弃租户并清理其全量数据；配置阈值/限流超范围不再静默截断；统计范围切换加载态；角色中文展示；禁止当前账号自行降级/禁用/删除并给出规则说明；分页切换保留旧数据加载态；导出明确成功提示",
+      "个人中心：语言切换当前页立即生效；英文模式补齐设置/知识库/帮助等页面残留文案；昵称/邮箱校验；退出其他设备、注销单设备、清理历史命令行会话均支持确认与忙碌态；设备列表分组筛选与分页",
+      "团队协作：团队概况与管理入口常显；所有者邮箱缺失给出补充指引；支持转让所有权与退出团队（含确认/忙碌态/限制说明）",
+      "登录与找回：忘记密码防账号枚举统一文案；登录/找回显示等待进度且不误报冷启动；字段校验不再重复提示；帮助页代码复制带成功/失败反馈；主题同步 html.dark；菜单补充 ARIA 角色",
+    ],
+  },
   {
     version: "v2.4.0",
     date: "2026-12-15",
@@ -235,6 +251,7 @@ export default function WorkspaceLayout({
       api
         .me()
         .then((profile) => {
+          if (profile.username) setUsername(profile.username);
           setRole(profile.role);
           setProfileDisplay({ nickname: profile.nickname, avatar: profile.avatar });
         })
@@ -256,6 +273,7 @@ export default function WorkspaceLayout({
       api
         .me()
         .then((profile) => {
+          if (profile.username) setUsername(profile.username);
           setRole(profile.role);
           setProfileDisplay({ nickname: profile.nickname, avatar: profile.avatar });
           loadKnowledgeBases();
@@ -342,7 +360,7 @@ export default function WorkspaceLayout({
           className="fixed top-3 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 px-4 py-2 rounded-xl bg-amber-500/95 text-amber-950 text-xs font-medium shadow-lg"
         >
           <span className="inline-block w-3 h-3 rounded-full border-2 border-amber-950/40 border-t-amber-950 animate-spin" aria-hidden="true" />
-          <span>后端正在唤醒或响应缓慢（免费实例冷启动约 1 分钟），请稍候…</span>
+          <span>请求响应较慢，仍在等待服务器返回，请稍候…</span>
         </div>
       )}
       {toast && (

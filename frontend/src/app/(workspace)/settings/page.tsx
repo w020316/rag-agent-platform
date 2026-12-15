@@ -33,11 +33,19 @@ export default function SettingsPage() {
   const [nickname, setNickname] = useState("");
   const [avatar, setAvatar] = useState("robot");
   const [emailError, setEmailError] = useState("");
+  const [nicknameError, setNicknameError] = useState("");
   const [savingProfile, setSavingProfile] = useState(false);
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(false);
-  /** P2-21：登录设备默认折叠，避免十几条记录占满页面 */
-  const [sessionsExpanded, setSessionsExpanded] = useState(false);
+  const [sessionFilter, setSessionFilter] = useState<"all" | "browser" | "cli">("all");
+  const [sessionPage, setSessionPage] = useState(1);
+  const [sessionRevokeTarget, setSessionRevokeTarget] = useState<SessionInfo | null>(null);
+  const [sessionRevokeBusy, setSessionRevokeBusy] = useState(false);
+  const [revokeOthersOpen, setRevokeOthersOpen] = useState(false);
+  const [revokeOthersBusy, setRevokeOthersBusy] = useState(false);
+  const [staleCleanupOpen, setStaleCleanupOpen] = useState(false);
+  const [staleCleanupBusy, setStaleCleanupBusy] = useState(false);
+  const SESSION_PAGE_SIZE = 5;
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
 
   const [oldPassword, setOldPassword] = useState("");
@@ -98,23 +106,48 @@ export default function SettingsPage() {
     }
   }
 
-  async function handleRevokeSession(id: number) {
+  async function handleRevokeSession() {
+    if (!sessionRevokeTarget || sessionRevokeBusy) return;
+    setSessionRevokeBusy(true);
     try {
-      await api.revokeSession(id);
+      await api.revokeSession(sessionRevokeTarget.id);
       await loadSessions();
+      setSessionRevokeTarget(null);
       showToast("该设备会话已注销", "success");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "注销会话失败");
+    } finally {
+      setSessionRevokeBusy(false);
     }
   }
 
   async function handleRevokeOtherSessions() {
+    if (revokeOthersBusy) return;
+    setRevokeOthersBusy(true);
     try {
       const res = await api.revokeOtherSessions();
       await loadSessions();
+      setRevokeOthersOpen(false);
       showToast(`已注销其他 ${res?.revoked ?? 0} 个设备会话`, "success");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "注销其他设备失败");
+    } finally {
+      setRevokeOthersBusy(false);
+    }
+  }
+
+  async function handleCleanupStaleSessions() {
+    if (staleCleanupBusy) return;
+    setStaleCleanupBusy(true);
+    try {
+      const res = await api.revokeStaleSessions(30);
+      await loadSessions();
+      setStaleCleanupOpen(false);
+      showToast(`已清理 ${res?.revoked ?? 0} 条超过 30 天未活跃的命令行/API 会话`, "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "清理历史设备会话失败");
+    } finally {
+      setStaleCleanupBusy(false);
     }
   }
 
@@ -141,10 +174,17 @@ export default function SettingsPage() {
       return;
     }
     const nick = nickname.trim();
+    if (!nick) {
+      setNicknameError("昵称不能为空");
+      showToast("昵称不能为空", "error");
+      return;
+    }
     if (nick.length > 30) {
+      setNicknameError("昵称最多 30 个字符");
       showToast("昵称最多 30 个字符");
       return;
     }
+    setNicknameError("");
     setEmailError("");
     setSavingProfile(true);
     try {
@@ -237,17 +277,38 @@ export default function SettingsPage() {
     URL.revokeObjectURL(url);
   }
 
+  function isCliUserAgent(ua?: string | null): boolean {
+    if (!ua) return false;
+    const lower = ua.toLowerCase();
+    return (
+      lower.includes("powershell") ||
+      lower.includes("curl") ||
+      lower.includes("python") ||
+      lower.includes("postman") ||
+      lower.includes("httpie") ||
+      lower.includes("wget") ||
+      lower.includes("node") ||
+      lower.includes("axios") ||
+      lower.includes("okhttp") ||
+      lower.includes("go-http") ||
+      lower.includes("java")
+    );
+  }
+
   /** P2-21：把原始 User-Agent 归一为可读设备名 */
   function deviceLabel(ua?: string | null): string {
-    if (!ua) return "未知设备";
+    const en = language === "en";
+    if (!ua) return en ? "Unknown device" : "未知设备";
     const lower = ua.toLowerCase();
-    if (lower.includes("powershell")) return "命令行客户端（PowerShell）";
-    if (lower.includes("curl")) return "命令行客户端（curl）";
-    if (lower.includes("python")) return "Python 客户端";
-    if (lower.includes("edg/")) return "Microsoft Edge 浏览器";
-    if (lower.includes("chrome/")) return "Chrome 浏览器";
-    if (lower.includes("firefox/")) return "Firefox 浏览器";
-    if (lower.includes("safari/")) return "Safari 浏览器";
+    if (lower.includes("powershell")) return en ? "CLI client (PowerShell)" : "命令行客户端（PowerShell）";
+    if (lower.includes("curl")) return en ? "CLI client (curl)" : "命令行客户端（curl）";
+    if (lower.includes("python")) return en ? "Python client" : "Python 客户端";
+    if (lower.includes("postman")) return en ? "Postman" : "Postman 客户端";
+    if (lower.includes("httpie")) return en ? "HTTPie CLI" : "HTTPie 命令行";
+    if (lower.includes("edg/")) return en ? "Microsoft Edge" : "Microsoft Edge 浏览器";
+    if (lower.includes("chrome/")) return en ? "Google Chrome" : "Chrome 浏览器";
+    if (lower.includes("firefox/")) return en ? "Mozilla Firefox" : "Firefox 浏览器";
+    if (lower.includes("safari/")) return en ? "Safari" : "Safari 浏览器";
     return ua.length > 48 ? `${ua.slice(0, 48)}…` : ua;
   }
 
@@ -334,9 +395,31 @@ export default function SettingsPage() {
   const cardBg = darkMode
     ? "bg-[#1E293B] border-slate-800"
     : "bg-white border-slate-200";
-  const subtleText = darkMode ? "text-slate-400" : "text-slate-500";
+  const subtleText = darkMode ? "text-slate-400" : "text-slate-600";
   const inputCls =
     "px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]";
+
+  function roleLabel(role?: string | null): string {
+    const en = language === "en";
+    const map: Record<string, string> = en
+      ? { user: "User", admin: "Admin", OWNER: "Owner", ADMIN: "Admin", MEMBER: "Member", VIEWER: "Viewer" }
+      : { user: "普通用户", admin: "管理员", OWNER: "所有者", ADMIN: "管理员", MEMBER: "成员", VIEWER: "只读成员" };
+    return (role && map[role]) || role || "-";
+  }
+
+  const cliSessions = sessions.filter((s) => isCliUserAgent(s.userAgent));
+  const filteredSessions =
+    sessionFilter === "cli"
+      ? cliSessions
+      : sessionFilter === "browser"
+      ? sessions.filter((s) => !isCliUserAgent(s.userAgent))
+      : sessions;
+  const totalSessionPages = Math.max(1, Math.ceil(filteredSessions.length / SESSION_PAGE_SIZE));
+  const currentSessionPage = Math.min(sessionPage, totalSessionPages);
+  const pagedSessions = filteredSessions.slice(
+    (currentSessionPage - 1) * SESSION_PAGE_SIZE,
+    currentSessionPage * SESSION_PAGE_SIZE
+  );
 
   return (
     <div
@@ -415,11 +498,20 @@ export default function SettingsPage() {
                     name="nickname"
                     value={nickname}
                     maxLength={30}
-                    onChange={(e) => setNickname(e.target.value)}
+                    onChange={(e) => {
+                      setNickname(e.target.value);
+                      if (nicknameError) setNicknameError("");
+                    }}
                     placeholder="展示在侧边栏与团队成员列表"
-                    className={`w-full ${inputCls}`}
+                    aria-invalid={nicknameError ? true : undefined}
+                    className={`w-full ${inputCls} ${nicknameError ? "border-[#DC2626]" : ""}`}
                   />
-                  <p className={`text-[10px] text-right ${subtleText}`}>{nickname.length}/30</p>
+                  {nicknameError && (
+                    <p role="alert" className="text-[11px] text-[#DC2626]">
+                      {nicknameError}
+                    </p>
+                  )}
+                  <p className={`text-[11px] text-right ${subtleText}`}>{nickname.length}/30</p>
                 </label>
               </div>
               <div className="space-y-1.5">
@@ -461,14 +553,14 @@ export default function SettingsPage() {
                     </button>
                   ))}
                 </div>
-                <p className={`text-[11px] ${subtleText}`}>
-                  切换后全站界面文案立即生效；专业术语、用户输入与代码块保持原样。
+                <p className={`text-xs ${subtleText}`}>
+                  切换后全站界面文案立即生效（含当前页面）；专业术语、用户输入与代码块保持原样。
                 </p>
               </div>
               <div className="flex items-center justify-between">
                 <span className={`text-[11px] ${subtleText}`}>
-                  租户 ID：{profile?.tenantId ?? "-"} · 全局角色：{profile?.role ?? "user"}
-                  {profile?.tenantRole ? ` · 团队角色：${profile.tenantRole}` : ""}
+                  租户 ID：{profile?.tenantId ?? "-"} · 全局角色：{roleLabel(profile?.role)}
+                  {profile?.tenantRole ? ` · 团队角色：${roleLabel(profile.tenantRole)}` : ""}
                 </span>
                 <button
                   type="button"
@@ -532,7 +624,7 @@ export default function SettingsPage() {
                   />
                   {pwdErrors.confirm && <p className="text-[11px] text-[#DC2626]">{pwdErrors.confirm}</p>}
                 </div>
-                <p className={`text-[11px] ${subtleText}`}>
+                <p className={`text-xs ${subtleText}`}>
                   密码要求：至少 6 位，且同时包含字母和数字；修改成功后当前登录状态保持有效。
                 </p>
               </div>
@@ -549,23 +641,72 @@ export default function SettingsPage() {
             </section>
 
             <section className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold">登录设备</h2>
-                <button
-                  type="button"
-                  onClick={handleRevokeOtherSessions}
-                  className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] hover:border-[#DC2626] hover:text-[#DC2626] transition-colors"
-                >
-                  退出其他设备
-                </button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {cliSessions.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setStaleCleanupOpen(true)}
+                      disabled={staleCleanupBusy}
+                      className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] hover:border-[#2563EB] hover:text-[#2563EB] transition-colors disabled:opacity-50"
+                      title="批量清理 30 天前未活跃的命令行/API 客户端会话，保留当前设备"
+                    >
+                      清理历史命令行会话
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setRevokeOthersOpen(true)}
+                    disabled={revokeOthersBusy || sessions.filter((s) => !s.current).length === 0}
+                    className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] hover:border-[#DC2626] hover:text-[#DC2626] transition-colors disabled:opacity-50"
+                  >
+                    {revokeOthersBusy ? "处理中..." : "退出其他设备"}
+                  </button>
+                </div>
               </div>
+              {sessions.length > 0 && (
+                <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="设备类型筛选">
+                  {(
+                    [
+                      { key: "all", label: "全部设备", count: sessions.length },
+                      {
+                        key: "browser",
+                        label: "浏览器设备",
+                        count: sessions.filter((s) => !isCliUserAgent(s.userAgent)).length,
+                      },
+                      { key: "cli", label: "命令行/API", count: cliSessions.length },
+                    ] as const
+                  ).map(({ key, label, count }) => (
+                    <button
+                      key={key}
+                      type="button"
+                      role="tab"
+                      aria-selected={sessionFilter === key}
+                      onClick={() => {
+                        setSessionFilter(key);
+                        setSessionPage(1);
+                      }}
+                      className={`px-2.5 py-1 rounded-lg border text-[11px] transition-colors ${
+                        sessionFilter === key
+                          ? "border-[#2563EB] bg-[#2563EB]/12 text-[#2563EB] font-medium"
+                          : "border-slate-300 dark:border-slate-700 hover:border-[#2563EB]/60"
+                      }`}
+                    >
+                      {label}（{count}）
+                    </button>
+                  ))}
+                </div>
+              )}
               {sessionsLoading ? (
                 <p className={`text-xs py-2 text-center ${subtleText}`}>加载中...</p>
               ) : sessions.length === 0 ? (
                 <p className={`text-xs py-2 text-center ${subtleText}`}>暂无登录设备记录</p>
+              ) : filteredSessions.length === 0 ? (
+                <p className={`text-xs py-2 text-center ${subtleText}`}>该分类下暂无设备记录</p>
               ) : (
                 <div className="space-y-2">
-                  {(sessionsExpanded ? sessions : sessions.slice(0, 5)).map((s) => (
+                  {pagedSessions.map((s) => (
                     <div
                       key={s.id}
                       className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-3 ${
@@ -588,22 +729,37 @@ export default function SettingsPage() {
                       {!s.current && (
                         <button
                           type="button"
-                          onClick={() => handleRevokeSession(s.id)}
-                          className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[10px] hover:text-[#DC2626] shrink-0"
+                          onClick={() => setSessionRevokeTarget(s)}
+                          disabled={sessionRevokeBusy}
+                          className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[10px] hover:text-[#DC2626] shrink-0 disabled:opacity-50"
                         >
                           注销
                         </button>
                       )}
                     </div>
                   ))}
-                  {sessions.length > 5 && (
-                    <button
-                      type="button"
-                      onClick={() => setSessionsExpanded((v) => !v)}
-                      className={`w-full py-1.5 text-[11px] rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] ${subtleText}`}
-                    >
-                      {sessionsExpanded ? "收起" : `展开全部 ${sessions.length} 条设备记录`}
-                    </button>
+                  {totalSessionPages > 1 && (
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setSessionPage((p) => Math.max(1, currentSessionPage - 1))}
+                        disabled={currentSessionPage <= 1}
+                        className="px-2.5 py-1 text-[11px] rounded-lg border border-slate-300 dark:border-slate-700 disabled:opacity-40"
+                      >
+                        上一页
+                      </button>
+                      <span className={`text-[11px] tabular-nums ${subtleText}`}>
+                        {`第 ${currentSessionPage} / ${totalSessionPages} 页 · 共 ${filteredSessions.length} 条`}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setSessionPage((p) => Math.min(totalSessionPages, currentSessionPage + 1))}
+                        disabled={currentSessionPage >= totalSessionPages}
+                        className="px-2.5 py-1 text-[11px] rounded-lg border border-slate-300 dark:border-slate-700 disabled:opacity-40"
+                      >
+                        下一页
+                      </button>
+                    </div>
                   )}
                 </div>
               )}
@@ -783,6 +939,35 @@ export default function SettingsPage() {
         )}
       </div>
 
+      <ConfirmDialog
+        open={sessionRevokeTarget != null}
+        title="注销设备会话"
+        description={`确定注销「${deviceLabel(sessionRevokeTarget?.userAgent)}」的登录会话吗？该设备需要重新登录。`}
+        confirmLabel="注销"
+        danger
+        busy={sessionRevokeBusy}
+        onConfirm={handleRevokeSession}
+        onCancel={() => !sessionRevokeBusy && setSessionRevokeTarget(null)}
+      />
+      <ConfirmDialog
+        open={revokeOthersOpen}
+        title="退出其他设备"
+        description={`将注销除当前设备外的其他 ${sessions.filter((s) => !s.current).length} 个登录会话，其他设备需重新登录。`}
+        confirmLabel="退出其他设备"
+        danger
+        busy={revokeOthersBusy}
+        onConfirm={handleRevokeOtherSessions}
+        onCancel={() => !revokeOthersBusy && setRevokeOthersOpen(false)}
+      />
+      <ConfirmDialog
+        open={staleCleanupOpen}
+        title="清理历史命令行会话"
+        description={`将批量删除超过 30 天未活跃的命令行/API 客户端会话（当前共 ${cliSessions.length} 条命令行记录），当前浏览器设备不受影响。`}
+        confirmLabel="清理"
+        busy={staleCleanupBusy}
+        onConfirm={handleCleanupStaleSessions}
+        onCancel={() => !staleCleanupBusy && setStaleCleanupOpen(false)}
+      />
       <ConfirmDialog
         open={deleteAccountOpen}
         title="注销账号"

@@ -304,17 +304,29 @@ public class AdminController {
     }
 
     @PutMapping("/config")
+    @Transactional
     public ApiResponse<Map<String, Object>> updateConfig(@RequestBody ConfigReq req) {
         requireAdmin();
-        if (req != null && req.getMinScore() != null) {
-            double score = Math.max(0, Math.min(1, req.getMinScore()));
-            runtimeConfig.set(com.ragagent.config.RuntimeConfigService.KEY_MIN_SCORE, String.valueOf(score));
-            auditService.log("SYSTEM_CONFIG", "CONFIG", "min-score", "相关性阈值调整为 " + score);
+        if (req == null) {
+            throw new BizException(400, "缺少配置参数");
         }
-        if (req != null && req.getRateLimitPerMinute() != null) {
-            int limit = Math.max(1, Math.min(600, req.getRateLimitPerMinute()));
-            runtimeConfig.set(com.ragagent.config.RuntimeConfigService.KEY_RATE_LIMIT, String.valueOf(limit));
-            auditService.log("SYSTEM_CONFIG", "CONFIG", "rate-limit", "每分钟请求上限调整为 " + limit);
+        Double rawScore = req.getMinScore();
+        Integer rawLimit = req.getRateLimitPerMinute();
+        if (rawScore != null) {
+            if (Double.isNaN(rawScore) || Double.isInfinite(rawScore) || rawScore < 0 || rawScore > 1) {
+                throw new BizException(400, "相关性阈值需在 0 到 1 之间，当前值：" + rawScore);
+            }
+        }
+        if (rawLimit != null && (rawLimit < 1 || rawLimit > 600)) {
+            throw new BizException(400, "每分钟请求上限需在 1 到 600 之间，当前值：" + rawLimit);
+        }
+        if (rawScore != null) {
+            runtimeConfig.set(com.ragagent.config.RuntimeConfigService.KEY_MIN_SCORE, String.valueOf(rawScore));
+            auditService.log("SYSTEM_CONFIG", "CONFIG", "min-score", "相关性阈值调整为 " + rawScore);
+        }
+        if (rawLimit != null) {
+            runtimeConfig.set(com.ragagent.config.RuntimeConfigService.KEY_RATE_LIMIT, String.valueOf(rawLimit));
+            auditService.log("SYSTEM_CONFIG", "CONFIG", "rate-limit", "每分钟请求上限调整为 " + rawLimit);
         }
         return config();
     }
@@ -400,6 +412,10 @@ public class AdminController {
                     jdbcTemplate.update("DELETE FROM rag_eval WHERE user_id = ?", id);
                     jdbcTemplate.update("DELETE FROM rag_trace WHERE user_id = ?", id);
                     jdbcTemplate.update("DELETE FROM sys_session WHERE user_id = ?", id);
+                    jdbcTemplate.update("DELETE FROM password_reset_token WHERE user_id = ?", id);
+                    jdbcTemplate.update("DELETE FROM rag_eval_batch_item WHERE batch_id IN "
+                            + "(SELECT id FROM rag_eval_batch WHERE user_id = ?)", id);
+                    jdbcTemplate.update("DELETE FROM rag_eval_batch WHERE user_id = ?", id);
                     if (lastMember) {
                         Long tenantId = target.getTenantId();
                         jdbcTemplate.update("DELETE FROM kb_chunk WHERE tenant_id = ?", tenantId);
@@ -485,6 +501,9 @@ public class AdminController {
         if ("admin".equalsIgnoreCase(target.getRole()) && "user".equals(role) && enabledAdminCount() <= 1) {
             throw new BizException(400, "至少需要保留一个启用状态的管理员账号");
         }
+        if (id.equals(TenantContext.getUserId()) && "user".equals(role)) {
+            throw new BizException(400, "不能降级当前登录的管理员账号，请由其他管理员操作");
+        }
         SysUser update = new SysUser();
         update.setId(id);
         update.setRole(role);
@@ -534,6 +553,11 @@ public class AdminController {
         jdbcTemplate.update("DELETE FROM api_key WHERE user_id = ?", id);
         jdbcTemplate.update("DELETE FROM rag_eval WHERE user_id = ?", id);
         jdbcTemplate.update("DELETE FROM rag_trace WHERE user_id = ?", id);
+        jdbcTemplate.update("DELETE FROM sys_session WHERE user_id = ?", id);
+        jdbcTemplate.update("DELETE FROM password_reset_token WHERE user_id = ?", id);
+        jdbcTemplate.update("DELETE FROM rag_eval_batch_item WHERE batch_id IN "
+                + "(SELECT id FROM rag_eval_batch WHERE user_id = ?)", id);
+        jdbcTemplate.update("DELETE FROM rag_eval_batch WHERE user_id = ?", id);
         if (lastMember) {
             Long tenantId = target.getTenantId();
             jdbcTemplate.update("DELETE FROM kb_chunk WHERE tenant_id = ?", tenantId);
@@ -544,6 +568,72 @@ public class AdminController {
         }
         userMapper.deleteById(id);
         return ApiResponse.ok(null);
+    }
+
+    /** 删除租户及其全部数据（清理测试租户/残留账号），当前管理员所属租户不可删除 */
+    @DeleteMapping("/tenants/{tenantId}")
+    @Transactional
+    public ApiResponse<Map<String, Object>> deleteTenant(@PathVariable Long tenantId) {
+        requireAdmin();
+        if (tenantId == null || tenantId <= 0) {
+            throw new BizException(400, "租户 ID 无效");
+        }
+        TenantContext.UserPrincipal principal = TenantContext.get();
+        if (principal != null && tenantId.equals(principal.getTenantId())) {
+            throw new BizException(400, "不能删除当前登录账号所属租户");
+        }
+        Long members = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM sys_user WHERE tenant_id = ?", Long.class, tenantId);
+        if (members == null || members == 0) {
+            // 仍清理可能残留的数据
+        }
+        Long adminCount = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM sys_user WHERE tenant_id = ? AND LOWER(role) = 'admin'", Long.class, tenantId);
+        if (adminCount != null && adminCount > 0) {
+            throw new BizException(400, "该租户内存在全局管理员账号，请先调整其角色后再删除租户");
+        }
+        String ownerName = null;
+        try {
+            ownerName = jdbcTemplate.queryForObject(
+                    "SELECT username FROM sys_user WHERE tenant_id = ? ORDER BY id ASC LIMIT 1", String.class, tenantId);
+        } catch (Exception ignored) {
+        }
+        List<Long> userIds = jdbcTemplate.queryForList(
+                "SELECT id FROM sys_user WHERE tenant_id = ?", Long.class, tenantId);
+        int deletedUsers = userIds.size();
+        jdbcTemplate.update("DELETE FROM message WHERE conversation_id IN "
+                + "(SELECT id FROM conversation WHERE tenant_id = ?)", tenantId);
+        jdbcTemplate.update("DELETE FROM conversation WHERE tenant_id = ?", tenantId);
+        jdbcTemplate.update("DELETE FROM chat_message WHERE session_id IN "
+                + "(SELECT id FROM chat_session WHERE tenant_id = ?)", tenantId);
+        jdbcTemplate.update("DELETE FROM chat_session WHERE tenant_id = ?", tenantId);
+        jdbcTemplate.update("DELETE FROM conversation_folder WHERE tenant_id = ?", tenantId);
+        jdbcTemplate.update("DELETE FROM kb_chunk WHERE tenant_id = ?", tenantId);
+        jdbcTemplate.update("DELETE FROM kb_document WHERE tenant_id = ?", tenantId);
+        jdbcTemplate.update("DELETE FROM kb_upload_session WHERE tenant_id = ?", tenantId);
+        jdbcTemplate.update("DELETE FROM knowledge_base WHERE tenant_id = ?", tenantId);
+        jdbcTemplate.update("DELETE FROM mcp_tool WHERE tenant_id = ?", tenantId);
+        jdbcTemplate.update("DELETE FROM tenant_invite WHERE tenant_id = ?", tenantId);
+        jdbcTemplate.update("DELETE FROM rag_eval_batch_item WHERE batch_id IN "
+                + "(SELECT id FROM rag_eval_batch WHERE tenant_id = ?)", tenantId);
+        jdbcTemplate.update("DELETE FROM rag_eval_batch WHERE tenant_id = ?", tenantId);
+        jdbcTemplate.update("DELETE FROM rag_eval WHERE tenant_id = ?", tenantId);
+        jdbcTemplate.update("DELETE FROM rag_trace WHERE tenant_id = ?", tenantId);
+        jdbcTemplate.update("DELETE FROM api_key WHERE tenant_id = ?", tenantId);
+        if (!userIds.isEmpty()) {
+            String placeholders = userIds.stream().map(x -> "?").collect(java.util.stream.Collectors.joining(","));
+            jdbcTemplate.update("DELETE FROM sys_session WHERE user_id IN (" + placeholders + ")", userIds.toArray());
+            jdbcTemplate.update("DELETE FROM password_reset_token WHERE user_id IN (" + placeholders + ")", userIds.toArray());
+        }
+        jdbcTemplate.update("DELETE FROM audit_log WHERE tenant_id = ?", tenantId);
+        jdbcTemplate.update("DELETE FROM sys_user WHERE tenant_id = ?", tenantId);
+        auditService.log("TENANT_DELETE", "TENANT", tenantId,
+                "删除租户 " + tenantId + (ownerName != null ? "（原用户：" + ownerName + "）" : "")
+                        + "，共清理 " + deletedUsers + " 个账号及全部租户数据");
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("tenantId", tenantId);
+        data.put("deletedUsers", deletedUsers);
+        return ApiResponse.ok(data);
     }
 
     /** 重置用户密码：生成随机临时密码返回给管理员（M-3 忘记密码的兜底通道） */

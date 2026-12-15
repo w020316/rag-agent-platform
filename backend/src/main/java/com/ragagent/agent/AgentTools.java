@@ -66,7 +66,17 @@ public class AgentTools {
 
     @Tool("列出当前租户已启用的外部 MCP 工具及其功能描述与参数 Schema")
     public String listMcpTools() {
+        return listMcpTools( java.util.Set.of());
+    }
+
+    /** 供会话级临时禁用工具时过滤展示列表（非 @Tool 方法，不暴露给模型） */
+    public String listMcpTools(java.util.Set<String> excluded) {
         List<McpToolRegistry.McpToolDefinition> tools = mcpToolRegistry.listEnabledTools(TenantContext.getTenantId());
+        if (excluded != null && !excluded.isEmpty()) {
+            tools = tools.stream()
+                    .filter(t -> !excluded.contains(t.getName()) && !excluded.contains("callMcpTool:" + t.getName()))
+                    .toList();
+        }
         if (tools.isEmpty()) {
             return "当前没有已启用的外部 MCP 工具。";
         }
