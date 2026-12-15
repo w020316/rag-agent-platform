@@ -62,9 +62,12 @@
 
 ## 五、构建与验证
 
-- 前端：`npm run build`（Next.js 静态导出 + TypeScript 类型检查）通过，产物输出至 `frontend/out`。
+- 前端：`npm run build` 与 `STATIC_EXPORT=true npm run build`（Next.js 静态导出 + TypeScript 类型检查）均通过，产物输出至 `frontend/out`。
 - 后端：`mvn -q -DskipTests package` 通过。
-- 说明：本轮已完成编译、静态类型检查与代码级复核；尚未在本次会话中重新部署到 Vercel/Render，也未执行云端真实浏览器端到端回归，上线后建议按测试报告路径复测移动端布局、邮件 SMTP 与流式问答。
+- 部署（2026-12-15 20:00 commit `1385f8d` 推送 `origin/master`，Render `autoDeploy` 生效）：
+  - 前端：Render 静态站 `nexusrag-app` 与 Vercel `rag-agent-platform-ten` 均已发布 v2.4.0（线上 layout chunk 含 `v2.4.0` 版本公告），`/register` 与 `/help` 均返回 200。
+  - 后端：`rag-agent-backend` 已切换新版本——`POST /api/share/{token}/access` 对新路由返回 `{"code":404,"message":"分享链接无效或已取消"}`（旧版无该映射会返回资源不存在）；未登录访问 `/api/tenant/members` 返回统一 401 JSON；`/api/health` 返回 200 `UP`。
+  - 说明：本轮已完成编译、静态导出与线上部署指纹验证；未使用测试账号执行云端浏览器端到端回归，上线后建议按测试报告路径复测移动端布局、邮件 SMTP 与流式问答。
 - 变更文件：
   - 后端：`DocumentIngestService`、`KnowledgeBaseController`、`EvaluationController`、`ConversationService`、`ChatController`、`AuthController`、`TenantController`、`McpToolRegistry`、`ShareController`、`HealthController`、`SecurityConfig`、`TraceController`、`TraceService`、`schema.sql`
   - 前端：`kb`/`chat`/`team`/`settings`/`debug`/`tools`/`help`/`forgot`/`login`/`page`/`not-found`/`share`/`register`/`layout`、`Sidebar`、`AutoTranslate`、`api.ts`、`useWorkspaceStore.ts`
