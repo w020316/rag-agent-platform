@@ -24,7 +24,7 @@ const AVATAR_EMOJI: Record<string, string> = {
 
 export default function SettingsPage() {
   const router = useRouter();
-  const { darkMode, username, setUsername, language, setLanguage, setSidebarOpen, showToast, logout } =
+  const { darkMode, username, setUsername, setProfileDisplay, language, setLanguage, setSidebarOpen, showToast, logout } =
     useWorkspaceStore();
 
   const [tab, setTab] = useState<Tab>("profile");
@@ -68,6 +68,7 @@ export default function SettingsPage() {
         setEmail(p.email || "");
         setNickname(p.nickname || p.username || "");
         setAvatar(p.avatar || "robot");
+        setProfileDisplay({ nickname: p.nickname || null, avatar: p.avatar || "robot" });
       })
       .catch(() => {});
     loadKeys();
@@ -131,8 +132,17 @@ export default function SettingsPage() {
 
   async function handleSaveProfile() {
     const trimmed = email.trim();
+    if (trimmed.length > 128) {
+      setEmailError("邮箱长度不能超过 128 个字符");
+      return;
+    }
     if (trimmed && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(trimmed)) {
       setEmailError("邮箱格式不正确");
+      return;
+    }
+    const nick = nickname.trim();
+    if (nick.length > 30) {
+      showToast("昵称最多 30 个字符");
       return;
     }
     setEmailError("");
@@ -140,10 +150,12 @@ export default function SettingsPage() {
     try {
       const res = await api.updateProfile({
         email: trimmed,
-        nickname: nickname.trim(),
+        nickname: nick,
         avatar,
       });
       showToast("资料已更新", "success");
+      const nextNickname = res?.nickname ?? nick;
+      const nextAvatar = res?.avatar ?? avatar;
       setProfile((p) =>
         p
           ? {
@@ -154,6 +166,9 @@ export default function SettingsPage() {
             }
           : p
       );
+      setNickname(nextNickname);
+      setAvatar(nextAvatar);
+      setProfileDisplay({ nickname: nextNickname || null, avatar: nextAvatar || null });
     } catch (err) {
       showToast(err instanceof Error ? err.message : "更新资料失败");
     } finally {
@@ -387,7 +402,8 @@ export default function SettingsPage() {
                       setEmail(e.target.value);
                       if (emailError) setEmailError("");
                     }}
-                    placeholder="用于接收通知（可选）"
+                    placeholder="用于接收通知（可选，最多 128 字符）"
+                    maxLength={128}
                     className={`w-full ${inputCls} ${emailError ? "border-[#DC2626]" : ""}`}
                   />
                   {emailError && <p className="text-[11px] text-[#DC2626]">{emailError}</p>}
@@ -398,11 +414,12 @@ export default function SettingsPage() {
                     id="profile-nickname"
                     name="nickname"
                     value={nickname}
-                    maxLength={32}
+                    maxLength={30}
                     onChange={(e) => setNickname(e.target.value)}
                     placeholder="展示在侧边栏与团队成员列表"
                     className={`w-full ${inputCls}`}
                   />
+                  <p className={`text-[10px] text-right ${subtleText}`}>{nickname.length}/30</p>
                 </label>
               </div>
               <div className="space-y-1.5">
@@ -445,7 +462,7 @@ export default function SettingsPage() {
                   ))}
                 </div>
                 <p className={`text-[11px] ${subtleText}`}>
-                  当前已覆盖导航与登录界面；业务页文案将逐步补全英文。
+                  切换后全站界面文案立即生效；专业术语、用户输入与代码块保持原样。
                 </p>
               </div>
               <div className="flex items-center justify-between">

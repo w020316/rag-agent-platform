@@ -35,7 +35,7 @@ import {
 import { api, Conversation, ConversationFolder, MessageSearchHit } from "../lib/api";
 import { t } from "../lib/i18n";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { useWorkspaceStore, type ThemeMode } from "../stores/useWorkspaceStore";
+import { useWorkspaceStore, AVATAR_EMOJI, type ThemeMode } from "../stores/useWorkspaceStore";
 
 const THEME_OPTIONS: { value: ThemeMode; label: string; icon: React.ElementType }[] = [
   { value: "light", label: "浅色", icon: Sun },
@@ -49,6 +49,8 @@ export function Sidebar() {
 
   const {
     username,
+    nickname,
+    avatar,
     role,
     darkMode,
     sidebarOpen,
@@ -79,6 +81,7 @@ export function Sidebar() {
   const [activeFolder, setActiveFolder] = useState<"all" | "none" | number>("all");
   const [folderFormOpen, setFolderFormOpen] = useState(false);
   const [folderName, setFolderName] = useState("");
+  const [folderDeleteTarget, setFolderDeleteTarget] = useState<ConversationFolder | null>(null);
   const [organizeTarget, setOrganizeTarget] = useState<Conversation | null>(null);
   const [organizeFolder, setOrganizeFolder] = useState<number | null>(null);
   const [organizeTag, setOrganizeTag] = useState("");
@@ -300,7 +303,7 @@ export function Sidebar() {
   async function handleSaveRename(id: number) {
     const trimmed = editingTitle.trim();
     if (!trimmed) {
-      setEditingId(null);
+      showToast("对话标题不能为空", "error");
       return;
     }
     try {
@@ -364,7 +367,7 @@ export function Sidebar() {
       )}
 
       <aside
-        className={`fixed lg:static inset-y-0 left-0 z-40 w-[240px] shrink-0 border-r flex flex-col transition-transform duration-200 ${panelBg} ${
+        className={`fixed lg:static inset-y-0 left-0 z-40 w-[280px] max-w-[85vw] lg:w-[240px] shrink-0 border-r flex flex-col transition-transform duration-200 ${panelBg} ${
           sidebarOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"
         }`}
       >
@@ -498,7 +501,7 @@ export function Sidebar() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleDeleteFolder(f)}
+                      onClick={() => setFolderDeleteTarget(f)}
                       className={`px-1 py-0.5 rounded-r text-[10px] border border-slate-300 dark:border-slate-700 ${subtleText} hover:text-[#DC2626]`}
                       aria-label={`删除文件夹 ${f.name}`}
                       title="删除文件夹"
@@ -708,10 +711,19 @@ export function Sidebar() {
             className="flex items-center gap-2 min-w-0 rounded-lg px-1 py-1 -ml-1 hover:bg-slate-500/10 transition-colors"
             title="个人中心"
           >
-            <div className="w-6 h-6 rounded-full bg-[#2563EB]/15 text-[#2563EB] flex items-center justify-center text-[11px] font-semibold shrink-0">
-              {(username?.[0] || "U").toUpperCase()}
+            <div className="w-6 h-6 rounded-full bg-[#2563EB]/15 text-[#2563EB] flex items-center justify-center text-[11px] font-semibold shrink-0 overflow-hidden">
+              {avatar && AVATAR_EMOJI[avatar] ? (
+                <span className="text-xs leading-none">{AVATAR_EMOJI[avatar]}</span>
+              ) : avatar && /^https?:\/\//.test(avatar) ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={avatar} alt="" className="w-full h-full object-cover" />
+              ) : (
+                (username?.[0] || "U").toUpperCase()
+              )}
             </div>
-            <span className="truncate font-medium">{username || "未登录"}</span>
+            <span className="truncate font-medium" title={nickname || username || undefined}>
+              {nickname || username || "未登录"}
+            </span>
           </Link>
           <div ref={themeMenuRef} className="flex items-center gap-0.5 shrink-0 relative">
             <button
@@ -922,6 +934,19 @@ export function Sidebar() {
       )}
 
       {/* B-12：自定义确认框替代原生 confirm */}
+      <ConfirmDialog
+        open={folderDeleteTarget != null}
+        title="删除文件夹"
+        description={`确定删除文件夹「${folderDeleteTarget?.name ?? ""}」吗？文件夹内的会话将移出到「未分组」，会话本身不会被删除。`}
+        confirmLabel="确认删除"
+        danger
+        onConfirm={() => {
+          const target = folderDeleteTarget;
+          setFolderDeleteTarget(null);
+          if (target) void handleDeleteFolder(target);
+        }}
+        onCancel={() => setFolderDeleteTarget(null)}
+      />
       <ConfirmDialog
         open={deleteTarget != null}
         title="删除对话"

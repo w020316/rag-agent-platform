@@ -17,24 +17,39 @@ const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "CODE", "PRE", "TEXTAREA", "KBD"])
 const zhCharRe = /[\u4e00-\u9fff]/;
 const ATTRS = ["placeholder", "title", "aria-label"] as const;
 
-/** 预排序：长 key 优先，避免「知识库」先于「知识库管理」命中 */
-const SORTED_KEYS = Object.keys(ZH_EN)
-  .filter((k) => zhCharRe.test(k))
-  .sort((a, b) => b.length - a.length);
-
 /** 记录原始中文文案，切回中文时还原（否则 DOM 只能刷新后才恢复） */
 const textOriginals = new WeakMap<Text, string>();
 const attrOriginals = new WeakMap<Element, Record<string, string>>();
 
+/**
+ * 仅做「整段精确匹配」：避免子串替换污染动态数据（文件名、数字、模型输出等）。
+ * 允许前后空白保留，并支持少量带数字的固定句式。
+ */
+const EXACT_PATTERNS: Array<[RegExp, string]> = [
+  [/^成员（(\d+)）$/, "Members ($1)"],
+  [/^有效邀请（(\d+)）$/, "Active invites ($1)"],
+  [/^共 (\d+) 条消息$/, "$1 messages"],
+  [/^第 (\d+) \/ (\d+) 页 · 共 (\d+) 人$/, "Page $1 / $2 · $3 people"],
+  [/^([\d.]+) 秒$/, "$1 s"],
+  [/^(\d+) 个分片$/, "$1 chunks"],
+  [/^(\d+) 份文档$/, "$1 documents"],
+  [/^(\d+) 个文件$/, "$1 files"],
+];
+
 function replaceZh(value: string): string {
   if (!zhCharRe.test(value)) return value;
-  let out = value;
-  for (const key of SORTED_KEYS) {
-    if (out.includes(key)) {
-      out = out.split(key).join(ZH_EN[key]);
-    }
+  const leadMatch = value.match(/^\s*/);
+  const trailMatch = value.match(/\s*$/);
+  const lead = leadMatch ? leadMatch[0] : "";
+  const trail = trailMatch ? trailMatch[0] : "";
+  const core = value.slice(lead.length, value.length - trail.length);
+  if (!core) return value;
+  const exact = ZH_EN[core];
+  if (exact !== undefined) return `${lead}${exact}${trail}`;
+  for (const [pattern, replacement] of EXACT_PATTERNS) {
+    if (pattern.test(core)) return `${lead}${core.replace(pattern, replacement)}${trail}`;
   }
-  return out;
+  return value;
 }
 
 function translateElementAttributes(el: Element) {

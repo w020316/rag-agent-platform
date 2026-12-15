@@ -400,6 +400,9 @@ export default function McpToolsPage() {
                 </option>
               </select>
             </div>
+            <p className={`text-[11px] leading-relaxed ${subtleText}`}>
+              {`调用约定：POST 会以 JSON-RPC 2.0 请求体（{"jsonrpc":"2.0","id":...,"method":"tools/call","params":{"name":"工具名","arguments":{...}}}）发送到端点；GET 会将参数作为查询字符串拼接到端点 URL（按 UTF-8 编码）。失败时试运行与问答页会展示 HTTP 状态与上游响应摘要。`}
+            </p>
             <input
               id="mcp-endpoint-url"
               name="mcpEndpointUrl"

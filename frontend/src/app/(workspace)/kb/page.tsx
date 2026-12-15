@@ -90,13 +90,17 @@ export default function KnowledgeBasePage() {
       if (e.key !== "Escape") return;
       if (originalPreview) {
         setOriginalPreview(null);
+      } else if (chunkEditKb) {
+        setChunkEditKb(null);
+      } else if (moveOpen) {
+        setMoveOpen(false);
       } else if (previewDoc) {
         setPreviewDoc(null);
       }
     }
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [previewDoc, originalPreview]);
+  }, [previewDoc, originalPreview, chunkEditKb, moveOpen]);
 
   const docsLoadFailedRef = useRef(false);
   /** 文档列表是否已完成一次加载：未完成时不要用 0 覆盖服务端统计 */
@@ -272,9 +276,27 @@ export default function KnowledgeBasePage() {
     const partSize = 4 * 1024 * 1024;
     const totalParts = Math.ceil(file.size / partSize);
     uploadAbortRef.current = false;
-    setChunkProgress(`准备上传「${file.name}」（${(file.size / 1024 / 1024).toFixed(1)}MB）...`);
+    const startedAt = Date.now();
+    const formatEta = (seconds: number) => {
+      if (!Number.isFinite(seconds) || seconds <= 0) return "";
+      if (seconds < 60) return `约剩 ${Math.ceil(seconds)} 秒`;
+      return `约剩 ${Math.ceil(seconds / 60)} 分钟`;
+    };
+    const buildProgressText = (doneParts: number, total: number, extra?: string) => {
+      const pct = Math.min(100, Math.round((doneParts / total) * 100));
+      const doneBytes = Math.min(file.size, doneParts * partSize);
+      const elapsedSec = Math.max(0.1, (Date.now() - startedAt) / 1000);
+      const speed = doneBytes / elapsedSec;
+      const remaining = speed > 0 ? (file.size - doneBytes) / speed : NaN;
+      const base = `上传中 ${doneParts}/${total}（${pct}%） · ${(doneBytes / 1024 / 1024).toFixed(1)}/${(file.size / 1024 / 1024).toFixed(1)}MB`
+        + ` · 已用 ${Math.floor(elapsedSec)}s · ${(speed / 1024 / 1024).toFixed(2)}MB/s`
+        + (formatEta(remaining) ? ` · ${formatEta(remaining)}` : "");
+      return extra ? `${base} · ${extra}` : base;
+    };
+    setChunkProgress(`准备上传「${file.name}」（${(file.size / 1024 / 1024).toFixed(1)}MB，共 ${totalParts} 片）...`);
+    let session: Awaited<ReturnType<typeof api.resumeChunkedUpload>> = null;
     try {
-      let session = await api.resumeChunkedUpload(kbId, file.name, file.size);
+      session = await api.resumeChunkedUpload(kbId, file.name, file.size);
       if (!session) {
         session = await api.initChunkedUpload(kbId, file.name, file.size, totalParts);
       }
@@ -283,24 +305,28 @@ export default function KnowledgeBasePage() {
         if (uploaded.has(i)) continue;
         if (uploadAbortRef.current) {
           showToast(`已取消上传「${file.name}」`, "info");
+          void api.cancelChunkedUpload(kbId, session.uploadId).catch(() => {});
+          session = null;
           return false;
         }
         const chunk = file.slice(i * partSize, Math.min(file.size, (i + 1) * partSize));
         let lastError: unknown = null;
         for (let attempt = 1; attempt <= 3; attempt++) {
           try {
+            setChunkProgress(buildProgressText(i, totalParts, attempt > 1 ? `第 ${attempt}/3 次重试` : undefined));
             await api.uploadChunk(kbId, session.uploadId, i, chunk);
             lastError = null;
             break;
           } catch (e) {
             lastError = e;
-            await new Promise((r) => setTimeout(r, 600 * attempt));
+            if (attempt < 3) {
+              setChunkProgress(buildProgressText(i, totalParts, `第 ${attempt}/3 次失败，正在自动重试...`));
+              await new Promise((r) => setTimeout(r, 600 * attempt));
+            }
           }
         }
         if (lastError) throw lastError;
-        setChunkProgress(
-          `上传中 ${i + 1}/${totalParts}（${Math.round(((i + 1) / totalParts) * 100)}%）`
-        );
+        setChunkProgress(buildProgressText(i + 1, totalParts));
       }
       setChunkProgress("分片上传完成，正在合并并解析...");
       try {
@@ -847,11 +873,7 @@ export default function KnowledgeBasePage() {
                     min={0}
                     max={Math.floor(newKbChunkSize / 2)}
                     value={newKbChunkOverlap}
-                    onChange={(e) =>
-                      setNewKbChunkOverlap(
-                        Math.min(Math.floor(newKbChunkSize / 2), Math.max(0, Number(e.target.value) || 0))
-                      )
-                    }
+                    onChange={(e) => setNewKbChunkOverlap(Number(e.target.value))}
                     className="w-full px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB] tabular-nums"
                   />
                 </label>
@@ -1189,13 +1211,13 @@ export default function KnowledgeBasePage() {
                     <div
                       key={doc.id}
                       onClick={() => handlePreviewDoc(doc)}
-                      className={`px-4 py-3 rounded-xl border text-xs flex items-center justify-between gap-3 ${cardBg} ${
+                      className={`px-4 py-3 rounded-xl border text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3 ${cardBg} ${
                         doc.status === "READY"
                           ? "cursor-pointer hover:border-[#2563EB]/60 transition-colors"
                           : ""
                       }`}
                     >
-                      <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="flex items-start sm:items-center gap-2.5 min-w-0 w-full sm:w-auto flex-1">
                         <input
                           type="checkbox"
                           checked={selectedDocIds.includes(doc.id)}
@@ -1204,8 +1226,8 @@ export default function KnowledgeBasePage() {
                           className="w-3.5 h-3.5 shrink-0 accent-[#2563EB]"
                           aria-label={`选择文档 ${doc.fileName}`}
                         />
-                        <FileText className={`w-4 h-4 shrink-0 ${subtleText}`} />
-                        <div className="min-w-0">
+                        <FileText className={`w-4 h-4 shrink-0 mt-0.5 sm:mt-0 ${subtleText}`} />
+                        <div className="min-w-0 flex-1">
                           {isEditingDoc ? (
                             <div className="space-y-1">
                               <input
@@ -1244,9 +1266,9 @@ export default function KnowledgeBasePage() {
                               </div>
                             </div>
                           ) : (
-                            <div className="truncate font-medium">{doc.fileName}</div>
+                            <div className="font-medium break-all line-clamp-2" title={doc.fileName}>{doc.fileName}</div>
                           )}
-                          <div className={`text-[11px] tabular-nums ${subtleText}`}>
+                          <div className={`text-[11px] tabular-nums break-words ${subtleText}`}>
                             {doc.fileType} ·{" "}
                             {isProcessingStatus(doc.status) && (doc.chunkCount ?? 0) > 0
                               ? `已向量化 ${doc.chunkCount} 个分片`
@@ -1272,7 +1294,7 @@ export default function KnowledgeBasePage() {
                           )}
                         </div>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 w-full sm:w-auto shrink-0">
                         <span
                           className={`px-2 py-0.5 rounded-md text-[10px] font-semibold tracking-wide ${
                             doc.status === "READY"
@@ -1296,7 +1318,7 @@ export default function KnowledgeBasePage() {
                             ? "向量化中"
                             : "处理中"}
                         </span>
-                        <div className="flex items-center gap-0.5">
+                        <div className="flex flex-wrap items-center gap-0.5">
                           <button
                             type="button"
                             onClick={(e) => {
@@ -1529,8 +1551,17 @@ export default function KnowledgeBasePage() {
 
       {/* 批量移动文档 */}
       {moveOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]">
-          <div className={`w-full max-w-sm rounded-2xl border p-5 space-y-3 shadow-2xl ${cardBg}`}>
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]"
+          onClick={() => setMoveOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="批量移动文档"
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-sm rounded-2xl border p-5 space-y-3 shadow-2xl ${cardBg}`}
+          >
             <h3 className="text-sm font-semibold">批量移动文档</h3>
             <p className={`text-xs ${subtleText}`}>
               将选中的 {selectedDocIds.length} 份文档移动到目标知识库，分块与向量索引一并迁移。
@@ -1572,8 +1603,17 @@ export default function KnowledgeBasePage() {
 
       {/* P3-19：创建后调整分块参数 */}
       {chunkEditKb && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]">
-          <div className={`w-full max-w-md rounded-2xl border p-5 space-y-4 shadow-2xl ${cardBg}`}>
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]"
+          onClick={() => setChunkEditKb(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="分块参数编辑"
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-md rounded-2xl border p-5 space-y-4 shadow-2xl ${cardBg}`}
+          >
             <div className="flex items-center justify-between border-b border-inherit pb-3">
               <h3 className="text-sm font-semibold">分块参数 · {chunkEditKb.name}</h3>
               <button

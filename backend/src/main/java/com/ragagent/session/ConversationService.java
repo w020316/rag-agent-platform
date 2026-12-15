@@ -115,7 +115,27 @@ public class ConversationService {
     }
 
     public Message saveAssistantMessage(Long conversationId, String content, Object citations, Object toolCalls) {
+        return saveAssistantMessage(conversationId, content, citations, toolCalls, false);
+    }
+
+    /**
+     * 重新生成时（replaceLast=true）：若会话最后一条消息是助手消息则原地替换，
+     * 避免历史记录出现重复回答；否则退化为新增。
+     */
+    public Message saveAssistantMessage(Long conversationId, String content, Object citations, Object toolCalls,
+                                        boolean replaceLast) {
         Message message = new Message();
+        if (replaceLast) {
+            List<Message> tail = messageMapper.selectList(new LambdaQueryWrapper<Message>()
+                    .eq(Message::getConversationId, conversationId)
+                    .orderByDesc(Message::getId)
+                    .last("LIMIT 1"));
+            if (!tail.isEmpty() && "assistant".equals(tail.get(0).getRole())) {
+                message = tail.get(0);
+            } else {
+                message = new Message();
+            }
+        }
         message.setConversationId(conversationId);
         message.setRole("assistant");
         message.setContent(content != null ? content : "");
@@ -138,7 +158,11 @@ public class ConversationService {
                 log.warn("Failed to serialize toolCalls for conversationId={}", conversationId, e);
             }
         }
-        messageMapper.insert(message);
+        if (message.getId() != null) {
+            messageMapper.updateById(message);
+        } else {
+            messageMapper.insert(message);
+        }
         return message;
     }
 

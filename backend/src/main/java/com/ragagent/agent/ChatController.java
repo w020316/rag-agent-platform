@@ -100,7 +100,13 @@ public class ChatController {
         String historySection = "";
         if (conversationId != null && req.resolveCarryHistory()) {
             conversationService.getConversation(conversationId, tenantId, userId);
-            List<Message> recentMessages = conversationService.loadRecentMessages(conversationId, HISTORY_LIMIT);
+            List<Message> recentMessages = new java.util.ArrayList<>(
+                    conversationService.loadRecentMessages(conversationId, HISTORY_LIMIT));
+            // 重新生成：旧助手回答不应再进入上下文，否则模型会复述上一次回答
+            if (!req.resolvePersistUserMessage() && !recentMessages.isEmpty()
+                    && "assistant".equals(recentMessages.get(recentMessages.size() - 1).getRole())) {
+                recentMessages.remove(recentMessages.size() - 1);
+            }
             if (!recentMessages.isEmpty()) {
                 historySection = "### 对话历史：\n" + recentMessages.stream()
                         .map(m -> ("user".equals(m.getRole()) ? "用户" : "助手") + ": " + m.getContent())
@@ -237,6 +243,7 @@ public class ChatController {
         }
 
         StringBuilder fullResponse = new StringBuilder();
+        java.util.concurrent.atomic.AtomicInteger emittedLength = new java.util.concurrent.atomic.AtomicInteger(0);
         AtomicBoolean saved = new AtomicBoolean(false);
         java.util.concurrent.atomic.AtomicInteger tokenUsage = new java.util.concurrent.atomic.AtomicInteger(0);
         /** 本次落库的助手消息 ID：随 done 事件回传前端，用于点赞/点踩反馈定位 */
@@ -246,9 +253,11 @@ public class ChatController {
         Runnable persistAssistant = () -> {
             if (saved.compareAndSet(false, true)) {
                 if (conversationId != null) {
-                    String content = fullResponse.toString();
+                    String content = sanitizeAssistantText(fullResponse.toString());
                     if (!content.isEmpty()) {
-                        Message savedMsg = conversationService.saveAssistantMessage(conversationId, content, chunks, toolCallRecords);
+                        Message savedMsg = conversationService.saveAssistantMessage(
+                                conversationId, content, chunks, toolCallRecords,
+                                !req.resolvePersistUserMessage());
                         if (savedMsg != null && savedMsg.getId() != null) {
                             savedMessageId.set(savedMsg.getId());
                         }
@@ -290,7 +299,14 @@ public class ChatController {
                 .onPartialResponse(partialResponse -> {
                     fullResponse.append(partialResponse);
                     try {
-                        emitter.send(SseEmitter.event().name("token").data(Map.of("text", partialResponse)));
+                        String clean = sanitizeAssistantText(fullResponse.toString());
+                        int safeEnd = safeEmitEnd(clean);
+                        int already = emittedLength.get();
+                        if (safeEnd > already) {
+                            String delta = clean.substring(already, safeEnd);
+                            emittedLength.set(safeEnd);
+                            emitter.send(SseEmitter.event().name("token").data(Map.of("text", delta)));
+                        }
                     } catch (IOException e) {
                         persistAssistant.run();
                         emitter.completeWithError(e);
@@ -306,9 +322,25 @@ public class ChatController {
                         if (result.length() > 500) {
                             result = result.substring(0, 500) + "...";
                         }
+                        String effectiveName = toolName;
+                        String effectiveArgs = args != null ? args : "";
+                        // callMcpTool 是统一包装器：气泡上展示真实 MCP 工具名与其入参
+                        if (toolName.endsWith("callMcpTool")) {
+                            try {
+                                Map<?, ?> parsed = JSON.readValue(effectiveArgs.isBlank() ? "{}" : effectiveArgs, Map.class);
+                                if (parsed.get("toolName") != null) {
+                                    effectiveName = String.valueOf(parsed.get("toolName"));
+                                    Object innerArgs = parsed.get("argumentsJson");
+                                    if (innerArgs != null) {
+                                        effectiveArgs = String.valueOf(innerArgs);
+                                    }
+                                }
+                            } catch (Exception ignored) {
+                            }
+                        }
                         Map<String, Object> record = new java.util.LinkedHashMap<>();
-                        record.put("name", toolName);
-                        record.put("arguments", args != null ? args : "");
+                        record.put("name", effectiveName);
+                        record.put("arguments", effectiveArgs);
                         record.put("result", result);
                         toolCallRecords.add(record);
                         emitter.send(SseEmitter.event().name("tool_call").data(record));
@@ -320,6 +352,16 @@ public class ChatController {
                     if (completeResponse != null && completeResponse.tokenUsage() != null
                             && completeResponse.tokenUsage().totalTokenCount() != null) {
                         tokenUsage.set(completeResponse.tokenUsage().totalTokenCount());
+                    }
+                    try {
+                        String clean = sanitizeAssistantText(fullResponse.toString());
+                        int already = emittedLength.get();
+                        if (clean.length() > already) {
+                            emittedLength.set(clean.length());
+                            emitter.send(SseEmitter.event().name("token")
+                                    .data(Map.of("text", clean.substring(already))));
+                        }
+                    } catch (IOException ignored) {
                     }
                     persistAssistant.run();
                     try {
@@ -346,6 +388,38 @@ public class ChatController {
                 .start();
 
         return emitter;
+    }
+
+    private static final com.fasterxml.jackson.databind.ObjectMapper JSON = new com.fasterxml.jackson.databind.ObjectMapper();
+    /** 提示词内部标记：模型偶尔会原样输出，需从流式与落库内容中剔除 */
+    private static final String[] INTERNAL_MARKERS = {
+            "[身份设定]", "[系统设定]", "[系统提示]", "[身份要求]", "[引用要求]",
+            "[检索状态]", "[工具使用提示]", "[参考资料]", "[对话历史]", "[用户问题]"
+    };
+
+    private static String sanitizeAssistantText(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        String out = raw;
+        for (String marker : INTERNAL_MARKERS) {
+            if (out.contains(marker)) {
+                out = out.replace(marker, "");
+            }
+        }
+        return out;
+    }
+
+    /** 若结尾可能是内部标记的前半段（如 "[身份"），暂缓发送，避免标记被拆成半截漏出 */
+    private static int safeEmitEnd(String clean) {
+        int end = clean.length();
+        int lastBracket = clean.lastIndexOf('[');
+        if (lastBracket < 0) return end;
+        String tail = clean.substring(lastBracket);
+        for (String marker : INTERNAL_MARKERS) {
+            if (marker.startsWith(tail)) {
+                return lastBracket;
+            }
+        }
+        return end;
     }
 
     /** 总结/概览型问题识别：这类问题用 Top-K 相似度检索通常必然未命中 */

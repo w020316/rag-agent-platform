@@ -27,6 +27,7 @@ import { api, Citation, friendlyModelMessage, streamChat, ToolCallEvent } from "
 import type { SharedConversationInfo, ShareListItem } from "../../../lib/api";
 import { formatDateTime } from "../../../lib/time";
 import { MarkdownView } from "../../../components/MarkdownView";
+import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
 
 interface ChatMessage {
@@ -124,6 +125,9 @@ export default function ChatPage() {
   const [shareBusy, setShareBusy] = useState(false);
   /** 分享生成失败信息（P0-2）：持久展示在面板内，支持直接重试 */
   const [shareError, setShareError] = useState<string | null>(null);
+  const [shareRevokeTarget, setShareRevokeTarget] = useState<
+    { kind: "current" } | { kind: "item"; id: number; title?: string } | null
+  >(null);
   /** 当前租户已启用的 MCP 工具名（Agent 能力可见化） */
   const [availableTools, setAvailableTools] = useState<string[]>([]);
   /** 引用阈值：0 表示展示全部引用；勾选「仅展示达标引用」时使用服务端阈值 */
@@ -366,10 +370,12 @@ export default function ChatPage() {
       createdAt: new Date().toISOString(),
     };
 
-    // B-10：重新生成时截断旧回答（truncateFrom），替换而非追加
+    // B-10：重新生成时截断旧回答（truncateFrom），替换而非追加；用户消息已存在，不再重复追加
     setMessages((prev) => {
-      const base = opts?.truncateFrom != null ? prev.slice(0, opts.truncateFrom) : prev;
-      return [...base, userMsg, assistantMsg];
+      if (opts?.truncateFrom != null) {
+        return [...prev.slice(0, opts.truncateFrom), assistantMsg];
+      }
+      return [...prev, userMsg, assistantMsg];
     });
     setInput("");
     setStreaming(true);
@@ -652,7 +658,7 @@ ${rows}
     loadShareList();
   }
 
-  async function handleRevokeShareItem(id: number) {
+  async function doRevokeShareItem(id: number) {
     try {
       await api.unshareConversation(id);
       setShareList((prev) => prev.filter((s) => s.id !== id));
@@ -666,7 +672,12 @@ ${rows}
     }
   }
 
-  async function handleRevokeShare() {
+  function handleRevokeShareItem(id: number) {
+    const item = shareList.find((s) => s.id === id);
+    setShareRevokeTarget({ kind: "item", id, title: item?.title });
+  }
+
+  async function doRevokeShare() {
     if (!activeConversationId) return;
     setShareBusy(true);
     try {
@@ -679,6 +690,22 @@ ${rows}
       showToast(err instanceof Error ? err.message : "取消分享失败");
     } finally {
       setShareBusy(false);
+    }
+  }
+
+  function handleRevokeShare() {
+    if (!activeConversationId) return;
+    setShareRevokeTarget({ kind: "current" });
+  }
+
+  async function handleConfirmRevokeShare() {
+    const target = shareRevokeTarget;
+    setShareRevokeTarget(null);
+    if (!target) return;
+    if (target.kind === "current") {
+      await doRevokeShare();
+    } else {
+      await doRevokeShareItem(target.id);
     }
   }
 
@@ -928,8 +955,24 @@ ${rows}
                         ""
                       )}
                       {msg.stopped && (
-                        <div className="mt-2 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-400 text-[11px] font-medium">
-                          <span>已停止生成</span>
+                        <div className="mt-2 flex flex-wrap items-center gap-2">
+                          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-400 text-[11px] font-medium">
+                            <span>已停止生成</span>
+                          </span>
+                          {!msg.content && (
+                            <span className={`text-[11px] ${subtleText}`}>
+                              本次未输出内容，可重新生成
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleRegenerate(msgIdx)}
+                            disabled={streaming}
+                            className="px-2.5 py-1 rounded-lg border border-amber-500/40 text-amber-400 hover:bg-amber-500/10 disabled:opacity-40 text-[11px] font-medium inline-flex items-center gap-1 transition-colors"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            重新生成
+                          </button>
                         </div>
                       )}
                       {msg.error && (
@@ -949,9 +992,18 @@ ${rows}
                           </button>
                         </div>
                       )}
-                      {!msg.content && !msg.error && !streaming && (
-                        <div role="alert" className="text-rose-400 text-xs">
-                          回答未生成，请重试
+                      {!msg.content && !msg.error && !streaming && !msg.stopped && (
+                        <div role="alert" className="flex flex-wrap items-center gap-2 text-rose-400 text-xs">
+                          <span>回答未生成，请重试</span>
+                          <button
+                            type="button"
+                            onClick={() => handleRegenerate(msgIdx)}
+                            disabled={streaming}
+                            className="px-2.5 py-1 rounded-lg bg-rose-500 hover:bg-rose-400 disabled:opacity-40 text-white text-[11px] font-medium inline-flex items-center gap-1 transition-colors"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            重试
+                          </button>
                         </div>
                       )}
                       {msg.kbUsed &&
@@ -1166,7 +1218,7 @@ ${rows}
                 autoResizeComposer(e.target);
               }}
               onKeyDown={handleComposerKeyDown}
-              placeholder="输入你的问题，按 Enter 发送，Shift+Enter 换行..."
+              placeholder="输入问题，Enter 发送"
               className="flex-1 min-w-[140px] bg-transparent px-3 py-2 text-sm focus:outline-none resize-none max-h-36 leading-relaxed"
             />
             {coldStartHint && streaming && (
@@ -1178,7 +1230,7 @@ ${rows}
                 onClick={handleStop}
                 className="px-3.5 h-10 rounded-xl bg-[#DC2626] hover:bg-red-500 text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors shrink-0"
                 aria-label="停止生成"
-                title="停止生成：中断本次请求，已输出的内容会保留"
+                title={messages[messages.length - 1]?.content ? "停止生成：中断本次请求，已输出的内容会保留" : "停止生成：中断本次请求（尚未输出内容时将不会保存回答，可点击重新生成）"}
               >
                 <Square className="w-3.5 h-3.5 fill-current" />
                 <span>停止</span>
@@ -1277,7 +1329,7 @@ ${rows}
               </label>
               <label
                 className={`flex items-center gap-1.5 text-xs cursor-pointer select-none ${subtleText}`}
-                title="仅展示达到服务端相关性阈值的引用来源"
+                title="开启后按本次提问的相关性阈值过滤引用来源：优先使用「高级」中自定义的阈值，否则使用服务端默认阈值（当前约 0.20）"
               >
                 <input
                   type="checkbox"
@@ -1285,15 +1337,18 @@ ${rows}
                   onChange={(e) => {
                     const checked = e.target.checked;
                     setCitationOnlyQualified(checked);
-                    setCitationThreshold(checked ? retrievalMeta?.minScore ?? 0.2 : 0);
+                    setCitationThreshold(checked ? (minScore ?? retrievalMeta?.minScore ?? 0.2) : 0);
                   }}
                   className="accent-[#2563EB]"
                 />
                 仅展示达标引用
               </label>
               {citationOnlyQualified && (
-                <span className={`text-[11px] tabular-nums ${subtleText}`}>
-                  阈值 {citationThreshold.toFixed(2)}
+                <span
+                  className={`text-[11px] tabular-nums ${subtleText}`}
+                  title="过滤依据：优先使用本次提问自定义的相关性阈值，未自定义时使用服务端默认阈值"
+                >
+                  过滤阈值 {citationThreshold.toFixed(2)}（{minScore != null ? "自定义" : "服务端"}）
                 </span>
               )}
               {selectedKbId != null && retrievalMeta && (
@@ -1334,7 +1389,7 @@ ${rows}
                   className={`text-xs py-1 px-1.5 rounded-md bg-transparent focus:outline-none ${subtleText}`}
                 >
                   <option value="">默认（服务端配置）</option>
-                  {[0.05, 0.1, 0.15, 0.3, 0.35, 0.5].map((v) => (
+                  {[0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.5].map((v) => (
                     <option key={v} value={v}>
                       {v.toFixed(2)}
                     </option>
@@ -1579,6 +1634,19 @@ ${rows}
           </div>
         </div>
       )}
+      <ConfirmDialog
+        open={shareRevokeTarget != null}
+        title="取消分享"
+        description={
+          shareRevokeTarget?.kind === "item"
+            ? `确定取消分享「${shareRevokeTarget.title || `对话 #${shareRevokeTarget.id}`}」吗？取消后旧分享链接立即失效，访问者将无法再查看。`
+            : "确定取消当前会话的分享吗？取消后旧分享链接立即失效，访问者将无法再查看。"
+        }
+        confirmLabel="确认取消分享"
+        danger
+        onConfirm={handleConfirmRevokeShare}
+        onCancel={() => setShareRevokeTarget(null)}
+      />
     </div>
   );
 }

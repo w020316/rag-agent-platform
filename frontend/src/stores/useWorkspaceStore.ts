@@ -14,6 +14,9 @@ interface ToastState {
 
 interface WorkspaceState {
   username: string | null;
+  /** 个人资料展示字段（侧边栏头像/昵称，来自 /api/auth/me 并随保存同步） */
+  nickname: string | null;
+  avatar: string | null;
   /** 用户角色：user / admin（管理员控制台入口用） */
   role: string | null;
   themeMode: ThemeMode;
@@ -32,6 +35,7 @@ interface WorkspaceState {
   toast: ToastState | null;
 
   setUsername: (username: string | null) => void;
+  setProfileDisplay: (data: { nickname?: string | null; avatar?: string | null }) => void;
   setRole: (role: string | null) => void;
   setThemeMode: (mode: ThemeMode) => void;
   setLanguage: (language: Language) => void;
@@ -80,8 +84,21 @@ export function loadStoredLanguage(): Language {
   return localStorage.getItem("nexusrag_lang") === "en" ? "en" : "zh";
 }
 
+export const AVATAR_EMOJI: Record<string, string> = {
+  robot: "🤖",
+  cat: "🐱",
+  fox: "🦊",
+  panda: "🐼",
+  owl: "🦉",
+  rocket: "🚀",
+  leaf: "🌿",
+  star: "⭐",
+};
+
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   username: null,
+  nickname: null,
+  avatar: null,
   role: null,
   themeMode: "system",
   darkMode: true,
@@ -98,6 +115,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   toast: null,
 
   setUsername: (username) => set({ username }),
+  setProfileDisplay: ({ nickname, avatar }) =>
+    set((state) => ({
+      nickname: nickname === undefined ? state.nickname : nickname,
+      avatar: avatar === undefined ? state.avatar : avatar,
+    })),
   setRole: (role) => set({ role }),
   setThemeMode: (themeMode) => {
     if (typeof window !== "undefined") {

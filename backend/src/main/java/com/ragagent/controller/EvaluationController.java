@@ -161,6 +161,7 @@ public class EvaluationController {
         // itemCount 为实际执行的题目数；assessed 仅统计有期望分块的题目（留空题不参与 Precision/MRR 均值）
         int itemCount = 0;
         int assessed = 0;
+        java.util.Set<Long> staleExpected = new java.util.LinkedHashSet<>();
         for (BatchItemReq item : req.getItems()) {
             if (item == null || item.getQuery() == null || item.getQuery().isBlank()) {
                 continue;
@@ -179,6 +180,9 @@ public class EvaluationController {
             long latency = System.currentTimeMillis() - start;
             java.util.Set<Long> expected = item.getExpectedChunkIds() == null
                     ? java.util.Set.of() : new java.util.HashSet<>(item.getExpectedChunkIds());
+            // 期望分块 ID 可能因文档重建/删除而失效，执行前先核验并记录
+            java.util.Set<Long> missingExpected = new java.util.HashSet<>(findMissingChunkIds(tenantId, expected));
+            staleExpected.addAll(missingExpected);
             boolean assessedItem = !expected.isEmpty();
             long matched = hitIds.stream().filter(expected::contains).count();
             // P2-15：期望分块留空时不计算指标（显示 --），与单点评估口径一致
@@ -230,6 +234,8 @@ public class EvaluationController {
         data.put("assessedCount", assessed);
         data.put("avgPrecision", avgPrecision);
         data.put("avgMrr", avgMrr);
+        data.put("staleExpectedChunkIds", new java.util.ArrayList<>(staleExpected));
+        data.put("staleExpectedCount", staleExpected.size());
         return ApiResponse.ok(data);
     }
 
@@ -275,6 +281,7 @@ public class EvaluationController {
         if (batches.isEmpty()) {
             throw new com.ragagent.common.BizException(404, "评测批次不存在");
         }
+        Long tenantId = TenantContext.getTenantId();
         List<Map<String, Object>> items = jdbcTemplate.query(
                 "SELECT id, query, expected_chunk_ids, hit_chunk_ids, precision_k, mrr, latency_ms "
                         + "FROM rag_eval_batch_item WHERE batch_id = ? ORDER BY id ASC",
@@ -282,8 +289,12 @@ public class EvaluationController {
                     Map<String, Object> m = new java.util.LinkedHashMap<>();
                     m.put("id", rs.getLong("id"));
                     m.put("query", rs.getString("query"));
-                    m.put("expectedChunkIds", parseLongArray(rs.getString("expected_chunk_ids")));
+                    List<Long> expectedIds = parseLongArray(rs.getString("expected_chunk_ids"));
+                    m.put("expectedChunkIds", expectedIds);
                     m.put("hitChunkIds", parseLongArray(rs.getString("hit_chunk_ids")));
+                    List<Long> staleIds = findMissingChunkIds(tenantId, expectedIds);
+                    m.put("staleExpectedChunkIds", staleIds);
+                    m.put("stale", !staleIds.isEmpty());
                     m.put("precisionK", rs.getObject("precision_k") != null ? rs.getDouble("precision_k") : null);
                     m.put("mrr", rs.getObject("mrr") != null ? rs.getDouble("mrr") : null);
                     m.put("latencyMs", rs.getLong("latency_ms"));
@@ -330,7 +341,74 @@ public class EvaluationController {
                 - (lp instanceof Number ln ? ln.doubleValue() : 0.0));
         data.put("mrrDelta", (rm instanceof Number rn2 ? rn2.doubleValue() : 0.0)
                 - (lm instanceof Number ln2 ? ln2.doubleValue() : 0.0));
+        // 基线 = left，对比 = right；逐题给出命中变化，便于定位退化题目
+        data.put("baselineId", left);
+        data.put("compareId", right);
+        data.put("items", compareItems(left, right));
         return ApiResponse.ok(data);
+    }
+
+    private List<Map<String, Object>> compareItems(Long baselineId, Long compareId) {
+        java.util.LinkedHashMap<String, Map<String, Object>> leftMap = batchItemsByQuery(baselineId);
+        java.util.LinkedHashMap<String, Map<String, Object>> rightMap = batchItemsByQuery(compareId);
+        java.util.LinkedHashSet<String> queries = new java.util.LinkedHashSet<>();
+        queries.addAll(leftMap.keySet());
+        queries.addAll(rightMap.keySet());
+        List<Map<String, Object>> diff = new java.util.ArrayList<>();
+        for (String query : queries) {
+            Map<String, Object> l = leftMap.get(query);
+            Map<String, Object> r = rightMap.get(query);
+            double lp = l != null && l.get("precisionK") instanceof Number n ? n.doubleValue() : 0.0;
+            double rp = r != null && r.get("precisionK") instanceof Number n ? n.doubleValue() : 0.0;
+            double lm = l != null && l.get("mrr") instanceof Number n ? n.doubleValue() : 0.0;
+            double rm = r != null && r.get("mrr") instanceof Number n ? n.doubleValue() : 0.0;
+            Double delta = r == null ? null : (l == null ? rp : rp - lp);
+            String status;
+            if (l == null) status = "added";
+            else if (r == null) status = "removed";
+            else if (delta != null && delta > 1e-9) status = "improved";
+            else if (delta != null && delta < -1e-9) status = "regressed";
+            else status = "same";
+            Map<String, Object> row = new java.util.LinkedHashMap<>();
+            row.put("query", query);
+            row.put("status", status);
+            row.put("baselinePrecision", l != null ? lp : null);
+            row.put("comparePrecision", r != null ? rp : null);
+            row.put("baselineMrr", l != null ? lm : null);
+            row.put("compareMrr", r != null ? rm : null);
+            row.put("precisionDelta", delta);
+            row.put("mrrDelta", r == null ? null : (l == null ? rm : rm - lm));
+            row.put("baselineHitChunkIds", l != null ? l.get("hitChunkIds") : List.of());
+            row.put("compareHitChunkIds", r != null ? r.get("hitChunkIds") : List.of());
+            diff.add(row);
+        }
+        return diff;
+    }
+
+    private java.util.LinkedHashMap<String, Map<String, Object>> batchItemsByQuery(Long batchId) {
+        java.util.LinkedHashMap<String, Map<String, Object>> map = new java.util.LinkedHashMap<>();
+        jdbcTemplate.query(
+                "SELECT query, hit_chunk_ids, precision_k, mrr FROM rag_eval_batch_item WHERE batch_id = ? ORDER BY id ASC",
+                rs -> {
+                    Map<String, Object> row = new java.util.LinkedHashMap<>();
+                    row.put("hitChunkIds", parseLongArray(rs.getString("hit_chunk_ids")));
+                    row.put("precisionK", rs.getObject("precision_k") != null ? rs.getDouble("precision_k") : null);
+                    row.put("mrr", rs.getObject("mrr") != null ? rs.getDouble("mrr") : null);
+                    map.putIfAbsent(rs.getString("query"), row);
+                }, batchId);
+        return map;
+    }
+
+    private java.util.List<Long> findMissingChunkIds(Long tenantId, java.util.Collection<Long> ids) {
+        if (ids == null || ids.isEmpty()) return List.of();
+        String placeholders = String.join(",", java.util.Collections.nCopies(ids.size(), "?"));
+        java.util.List<Object> args = new java.util.ArrayList<>();
+        args.add(tenantId);
+        args.addAll(ids);
+        java.util.Set<Long> existing = new java.util.HashSet<>(jdbcTemplate.queryForList(
+                "SELECT id FROM kb_chunk WHERE tenant_id = ? AND id IN (" + placeholders + ")",
+                Long.class, args.toArray()));
+        return ids.stream().filter(id -> !existing.contains(id)).toList();
     }
 
     private Map<String, Object> batchSummary(Long id) {

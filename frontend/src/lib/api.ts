@@ -115,6 +115,15 @@ export interface RagTrace {
   kbId?: number | null;
   conversationId?: number | null;
   createdAt: string;
+  chunkDetails?: Array<{
+    chunkId: number;
+    docId?: number | null;
+    kbId?: number | null;
+    chunkIndex?: number | null;
+    fileName?: string | null;
+    missing?: boolean;
+  }>;
+  rerankScores?: Array<Record<string, unknown>>;
 }
 
 export interface McpTool {
@@ -205,6 +214,21 @@ export interface EvalBatchItem {
   precisionK?: number | null;
   mrr?: number | null;
   latencyMs?: number;
+  staleExpectedChunkIds?: number[];
+  stale?: boolean;
+}
+
+export interface EvalBatchCompareItem {
+  query: string;
+  status: "improved" | "regressed" | "same" | "added" | "removed";
+  baselinePrecision?: number | null;
+  comparePrecision?: number | null;
+  baselineMrr?: number | null;
+  compareMrr?: number | null;
+  precisionDelta?: number | null;
+  mrrDelta?: number | null;
+  baselineHitChunkIds?: number[];
+  compareHitChunkIds?: number[];
 }
 
 export interface EvalBatch {
@@ -289,6 +313,7 @@ export interface TenantInvite {
   id: number;
   code: string;
   role: string;
+  email?: string | null;
   note?: string | null;
   department?: string | null;
   createdAt?: string | null;
@@ -476,10 +501,10 @@ export const api = {
     return res;
   },
 
-  register: async (username: string, password: string, inviteCode?: string) => {
+  register: async (username: string, password: string, inviteCode?: string, email?: string) => {
     const res = await request<{ token: string; username: string; tenantId?: number }>(
       "/api/auth/register",
-      { method: "POST", body: JSON.stringify({ username, password, inviteCode }) },
+      { method: "POST", body: JSON.stringify({ username, password, inviteCode, email }) },
       { withAuth: false }
     );
     authMode = await detectAuthMode();
@@ -828,8 +853,10 @@ export const api = {
         createdAt?: string | null;
       }>;
     }>(
-      `/api/share/${encodeURIComponent(token)}${password ? `?password=${encodeURIComponent(password)}` : ""}`,
-      {},
+      `/api/share/${encodeURIComponent(token)}${password ? "/access" : ""}`,
+      password
+        ? { method: "POST", body: JSON.stringify({ password }) }
+        : {},
       { withAuth: false }
     ),
 
@@ -896,6 +923,8 @@ export const api = {
       email?: string;
       /** true=邀请邮件已直发；false=未配置邮件或发送失败，走链接分享 */
       emailSent?: boolean;
+      /** 邮件发送失败时的原因提示（如 SMTP 不可用/超时），供前端显式提示 */
+      emailError?: string | null;
     }>(
       "/api/tenant/invites",
       {
@@ -917,6 +946,12 @@ export const api = {
 
   removeTenantMember: (id: number) =>
     request<void>(`/api/tenant/members/${id}`, { method: "DELETE" }),
+
+  resetTenantMemberPassword: (id: number, newPassword: string) =>
+    request<void>(`/api/tenant/members/${id}/password`, {
+      method: "PUT",
+      body: JSON.stringify({ newPassword }),
+    }),
 
   /* ---------------- MCP 工具 ---------------- */
   listMcpTools: () => request<McpTool[]>("/api/mcp/tools"),
@@ -974,6 +1009,8 @@ export const api = {
 
   listTraces: () => request<RagTrace[]>("/api/traces"),
 
+  getTraceDetail: (id: number | string) => request<RagTrace>(`/api/traces/${id}`),
+
   listEvaluations: () => request<RagEval[]>("/api/evaluations"),
 
   saveEvaluation: (data: {
@@ -992,7 +1029,10 @@ export const api = {
     kbId: number;
     topK: number;
     items: Array<{ query: string; expectedChunkIds: number[] }>;
-  }) => request<EvalBatch>("/api/evaluations/batch", { method: "POST", body: JSON.stringify(data) }),
+  }) => request<EvalBatch & { staleExpectedChunkIds?: number[]; staleExpectedCount?: number }>(
+    "/api/evaluations/batch",
+    { method: "POST", body: JSON.stringify(data) }
+  ),
 
   listEvalBatches: () => request<EvalBatch[]>("/api/evaluations/batches"),
 
@@ -1007,6 +1047,9 @@ export const api = {
       right: EvalBatch;
       precisionDelta: number;
       mrrDelta: number;
+      baselineId: number;
+      compareId: number;
+      items: EvalBatchCompareItem[];
     }>(`/api/evaluations/batches/compare?left=${left}&right=${right}`),
 
   /* ---------------- 开放 API Key（M-12） ---------------- */

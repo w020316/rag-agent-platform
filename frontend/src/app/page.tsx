@@ -21,12 +21,12 @@ const CAPABILITIES = [
   {
     icon: Database,
     title: "多租户知识库",
-    desc: "按租户隔离的知识库与文档管理，支持 md / pdf / docx / csv / json 多格式解析与自动切片。",
+    desc: "按租户隔离的知识库与文档管理，支持 md / txt / pdf / docx / csv / json 多格式解析与自动切片，大文件自动分片续传。",
   },
   {
     icon: FileSearch,
     title: "混合检索",
-    desc: "向量余弦相似度 + 全文检索双通道融合，内置相关性阈值，未命中时不会硬塞无关引用。",
+    desc: "向量检索 + 全文检索 + 重排三路融合，内置相关性阈值，未命中时不会硬塞无关引用。",
   },
   {
     icon: MessageSquare,
@@ -116,10 +116,10 @@ export default function HomePage() {
               登录
             </Link>
             <Link
-              href="/login"
+              href="/login?mode=register"
               className="px-3.5 py-2 rounded-xl bg-[#2563EB] hover:bg-blue-500 text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
             >
-              进入控制台
+              免费注册
               <ArrowRight className="w-3.5 h-3.5" />
             </Link>
           </div>
@@ -141,7 +141,7 @@ export default function HomePage() {
           </p>
           <div className="mt-8 flex flex-col sm:flex-row items-center justify-center gap-3">
             <Link
-              href="/login"
+              href="/login?mode=register"
               className="w-full sm:w-auto px-6 py-3 rounded-xl bg-[#2563EB] hover:bg-blue-500 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors"
             >
               免费注册并进入控制台
@@ -238,7 +238,7 @@ export default function HomePage() {
               <Link href="/legal#privacy" className="hover:text-slate-200 transition-colors">隐私政策</Link>
               <Link href="/legal#terms" className="hover:text-slate-200 transition-colors">服务条款</Link>
               <Link href="/login" className="hover:text-slate-200 transition-colors">登录</Link>
-              <Link href="/login" className="hover:text-slate-200 transition-colors">注册</Link>
+              <Link href="/login?mode=register" className="hover:text-slate-200 transition-colors">注册</Link>
             </div>
           </div>
         </footer>

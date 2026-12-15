@@ -39,7 +39,7 @@ export default function ForgotPasswordPage() {
           </div>
           <div>
             <h1 className="text-lg font-semibold tracking-tight">找回密码</h1>
-            <p className="text-xs text-slate-400">通过账号绑定邮箱接收重置链接</p>
+            <p className="text-xs text-slate-400">通过账号绑定邮箱接收重置链接，或由团队管理员重置</p>
           </div>
         </div>
 
@@ -85,9 +85,9 @@ export default function ForgotPasswordPage() {
             查看找回说明
           </Link>
         </div>
-        <p className="text-[10px] text-slate-500 flex items-center gap-1.5">
-          <Sparkles className="w-3 h-3" />
-          未配置邮件服务时，请联系团队管理员在管理控制台重置密码
+        <p className="text-[10px] text-slate-500 flex items-start gap-1.5 leading-relaxed">
+          <Sparkles className="w-3 h-3 mt-0.5 shrink-0" />
+          若未收到邮件（未绑定邮箱或平台未配置邮件服务），请联系团队所有者/管理员在「团队成员」页为你重置登录密码；全局管理员也可在「管理控制台 → 用户管理」重置。
         </p>
       </div>
     </div>

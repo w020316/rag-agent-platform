@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Check, Copy, Menu, Plus, ShieldCheck, Trash2, UserPlus, Users } from "lucide-react";
+import { Check, Copy, KeyRound, Menu, Plus, ShieldCheck, Trash2, UserPlus, Users } from "lucide-react";
 import { api, TenantInvite, TenantMember, UserProfile } from "../../../lib/api";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
@@ -52,12 +52,17 @@ export default function TeamPage() {
   const [creatingInvite, setCreatingInvite] = useState(false);
   /** 最近生成的邀请码：在表单下方给出「复制链接」的直接引导 */
   const [latestInviteCode, setLatestInviteCode] = useState<string | null>(null);
+  const [latestInviteNotice, setLatestInviteNotice] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
   const [roleBusyId, setRoleBusyId] = useState<number | null>(null);
   const [roleTarget, setRoleTarget] = useState<{ member: TenantMember; nextRole: string } | null>(null);
   const [removeTarget, setRemoveTarget] = useState<TenantMember | null>(null);
   const [revokeTarget, setRevokeTarget] = useState<TenantInvite | null>(null);
+  const [resetTarget, setResetTarget] = useState<TenantMember | null>(null);
+  const [resetPassword, setResetPassword] = useState("");
+  const [resetBusy, setResetBusy] = useState(false);
+  const [resetError, setResetError] = useState<string | null>(null);
 
   const canManage = me != null && (me.role === "admin" || ["OWNER", "ADMIN"].includes(me.tenantRole ?? ""));
   const isOwner = me != null && (me.role === "admin" || me.tenantRole === "OWNER");
@@ -113,6 +118,7 @@ export default function TeamPage() {
           id: res.id,
           code: res.code,
           role: res.role,
+          email: res.email ?? (email || null),
           note: res.note ?? null,
           department: res.department ?? null,
           // P1-4：立即按有效期计算过期时间，避免列表初始渲染出现「过期：-」
@@ -121,10 +127,14 @@ export default function TeamPage() {
         },
         ...prev,
       ]);
+      setInvites((prev) => prev.filter((i) => i.id !== res.id));
+      const emailNotice = res.emailSent
+        ? `邀请邮件已发送至 ${res.email ?? email}`
+        : (res.emailError ?? (email ? "邮件服务未配置或发送失败，请复制链接发给对方" : null));
       if (res.emailSent) {
         showToast(`邀请邮件已发送至 ${res.email ?? email}`, "success");
       } else if (email) {
-        showToast(`邀请码已生成：${res.code}（邮件服务未配置或发送失败，请复制链接发给对方）`, "success");
+        showToast(`邀请码已生成：${res.code}（${emailNotice ?? "请复制链接发给对方"}）`, res.emailError ? "error" : "success");
       } else {
         showToast(`邀请码已生成：${res.code}`, "success");
       }
@@ -132,7 +142,8 @@ export default function TeamPage() {
       setInviteDepartment("");
       setInviteEmail("");
       setLatestInviteCode(res.code);
-      loadAll();
+      setLatestInviteNotice(emailNotice);
+      void loadAll();
     } catch (err) {
       showToast(err instanceof Error ? err.message : "生成邀请码失败");
     } finally {
@@ -178,9 +189,36 @@ export default function TeamPage() {
     try {
       await api.removeTenantMember(target.id);
       setMembers((prev) => prev.filter((m) => m.id !== target.id));
+      setMemberTotal((prev) => Math.max(0, prev - 1));
       showToast(`已移除成员「${target.username}」`, "success");
+      if (members.length <= 1 && memberPage > 1) {
+        setMemberPage((p) => Math.max(1, p - 1));
+      } else {
+        void loadAll();
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : "移除成员失败");
+    }
+  }
+
+  async function handleResetMemberPassword(e: React.FormEvent) {
+    e.preventDefault();
+    if (!resetTarget) return;
+    if (resetPassword.length < 8) {
+      setResetError("新密码至少 8 位，且需包含字母与数字");
+      return;
+    }
+    setResetBusy(true);
+    setResetError(null);
+    try {
+      await api.resetTenantMemberPassword(resetTarget.id, resetPassword);
+      showToast(`已重置「${resetTarget.username}」的登录密码，其现有会话已失效`, "success");
+      setResetTarget(null);
+      setResetPassword("");
+    } catch (err) {
+      setResetError(err instanceof Error ? err.message : "重置密码失败");
+    } finally {
+      setResetBusy(false);
     }
   }
 
@@ -234,7 +272,7 @@ export default function TeamPage() {
           <button
             type="button"
             onClick={() => setShowInviteForm((v) => !v)}
-            className="px-3.5 py-2 rounded-xl bg-[#2563EB] hover:bg-blue-500 text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
+            className="px-3.5 py-2 rounded-xl bg-[#2563EB] hover:bg-blue-500 text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
           >
             <UserPlus className="w-4 h-4" />
             邀请成员
@@ -343,9 +381,14 @@ export default function TeamPage() {
                 className="px-4 py-1.5 text-xs font-medium rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white disabled:opacity-50 inline-flex items-center gap-1.5"
               >
                 <Plus className="w-3.5 h-3.5" />
-                {creatingInvite ? "生成中..." : "生成邀请码"}
+                {creatingInvite ? "生成并发送中..." : "生成邀请码"}
               </button>
             </div>
+            {creatingInvite && inviteEmail.trim() && (
+              <p className={`text-[11px] ${subtleText}`}>
+                正在生成邀请码并尝试发送邮件，SMTP 响应较慢时最长约需 15 秒，请稍候...
+              </p>
+            )}
           </form>
         )}
 
@@ -366,6 +409,11 @@ export default function TeamPage() {
             <code className="block px-3 py-2 rounded-lg bg-[#059669]/10 border border-[#059669]/30 font-mono text-xs select-all break-all">
               {`${typeof window !== "undefined" ? window.location.origin : ""}/login?invite=${latestInviteCode}`}
             </code>
+            {latestInviteNotice && (
+              <div className={`text-[11px] ${latestInviteNotice.includes("已发送") ? "text-[#059669]" : "text-amber-600 dark:text-amber-400"}`}>
+                {latestInviteNotice}
+              </div>
+            )}
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
@@ -395,8 +443,8 @@ export default function TeamPage() {
               <input
                 value={memberQuery}
                 onChange={(e) => setMemberQuery(e.target.value)}
-                placeholder="搜索用户名或邮箱"
-                className="w-40 px-2.5 py-1.5 rounded-lg text-xs bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+                placeholder="搜索用户名、昵称或邮箱"
+                className="w-44 sm:w-52 px-2.5 py-1.5 rounded-lg text-xs bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
               />
               <button
                 type="submit"
@@ -409,8 +457,10 @@ export default function TeamPage() {
           {loading ? (
             <p className={`text-xs py-4 text-center ${subtleText}`}>加载中...</p>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
+            <>
+            <p className={`sm:hidden text-[11px] ${subtleText}`}>左右滑动表格查看完整列</p>
+            <div className="overflow-x-auto -mx-1 px-1">
+              <table className="w-full min-w-[720px] text-left text-xs">
                 <thead>
                   <tr className={`border-b border-inherit ${subtleText}`}>
                     <th className="py-2.5 pr-4 font-medium">用户名</th>
@@ -448,10 +498,27 @@ export default function TeamPage() {
                   {members.map((m) => (
                     <tr key={m.id} className="hover:bg-slate-500/5 transition-colors">
                       <td className="py-2.5 pr-4 font-medium">
-                        {m.username}
-                        {me?.username === m.username && (
-                          <span className={`ml-1 text-[10px] ${subtleText}`}>（我）</span>
-                        )}
+                        <div className="flex items-center gap-2">
+                          {m.avatar ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img src={m.avatar} alt={m.username} className="w-6 h-6 rounded-full object-cover shrink-0 border border-slate-200 dark:border-slate-700" />
+                          ) : (
+                            <span className="w-6 h-6 rounded-full bg-[#2563EB]/15 text-[#2563EB] text-[10px] font-semibold flex items-center justify-center shrink-0">
+                              {(m.nickname || m.username || "?").slice(0, 1).toUpperCase()}
+                            </span>
+                          )}
+                          <div className="min-w-0">
+                            <div className="flex items-center flex-wrap gap-1">
+                              <span>{m.username}</span>
+                              {me?.username === m.username && (
+                                <span className={`text-[10px] ${subtleText}`}>（我）</span>
+                              )}
+                            </div>
+                            {m.nickname && m.nickname !== m.username && (
+                              <div className={`text-[10px] ${subtleText}`}>{m.nickname}</div>
+                            )}
+                          </div>
+                        </div>
                       </td>
                       <td
                         className={`py-2.5 pr-4 ${subtleText}`}
@@ -499,15 +566,30 @@ export default function TeamPage() {
                       </td>
                       <td className="py-2.5">
                         {canManage && m.tenantRole !== "OWNER" && me?.username !== m.username && (
-                          <button
-                            type="button"
-                            onClick={() => setRemoveTarget(m)}
-                            className="p-1.5 rounded-lg hover:bg-[#DC2626]/15 text-slate-400 hover:text-[#DC2626] transition-colors"
-                            aria-label={`移除成员 ${m.username}`}
-                            title="移出团队"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          <div className="flex items-center gap-0.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setResetTarget(m);
+                                setResetPassword("");
+                                setResetError(null);
+                              }}
+                              className="p-1.5 rounded-lg hover:bg-[#2563EB]/15 text-slate-400 hover:text-[#2563EB] transition-colors"
+                              aria-label={`重置成员 ${m.username} 的密码`}
+                              title="重置密码"
+                            >
+                              <KeyRound className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setRemoveTarget(m)}
+                              className="p-1.5 rounded-lg hover:bg-[#DC2626]/15 text-slate-400 hover:text-[#DC2626] transition-colors"
+                              aria-label={`移除成员 ${m.username}`}
+                              title="移出团队"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         )}
                       </td>
                     </tr>
@@ -515,6 +597,7 @@ export default function TeamPage() {
                 </tbody>
               </table>
             </div>
+            </>
           )}
           {!loading && memberTotal > memberPageSize && (
             <div className="flex items-center justify-between text-[11px]">
@@ -568,6 +651,7 @@ export default function TeamPage() {
                       <div className="font-mono font-medium">{inv.code}</div>
                       <div className={`text-[11px] mt-0.5 ${subtleText}`}>
                         角色：{ROLE_LABELS[inv.role] ?? inv.role} · 过期：{formatTime(inv.expiresAt)}
+                        {inv.email ? ` · 邮箱：${inv.email}` : ""}
                         {inv.department ? ` · 部门：${inv.department}` : ""}
                         {inv.note ? ` · 备注：${inv.note}` : ""}
                       </div>
@@ -582,7 +666,7 @@ export default function TeamPage() {
                         {copiedCode === inv.code ? "已复制" : "复制链接"}
                       </button>
                       <a
-                        href={`mailto:?subject=${encodeURIComponent("邀请加入 NexusRAG 团队")}&body=${encodeURIComponent(
+                        href={`mailto:${encodeURIComponent(inv.email ?? "")}?subject=${encodeURIComponent("邀请加入 NexusRAG 团队")}&body=${encodeURIComponent(
                           `你好，请通过以下链接注册并加入团队：${window.location.origin}/login?invite=${inv.code}`
                         )}`}
                         className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-[11px] inline-flex items-center gap-1"
@@ -638,6 +722,57 @@ export default function TeamPage() {
         onConfirm={handleRevokeInvite}
         onCancel={() => setRevokeTarget(null)}
       />
+
+      {resetTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]"
+          onClick={() => !resetBusy && setResetTarget(null)}
+        >
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-label="重置成员密码"
+            onSubmit={handleResetMemberPassword}
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-sm rounded-2xl border p-5 space-y-3 shadow-2xl ${cardBg}`}
+          >
+            <h3 className="text-sm font-semibold">重置「{resetTarget.username}」的登录密码</h3>
+            <p className={`text-[11px] leading-relaxed ${subtleText}`}>
+              重置后该成员现有登录会话将全部失效，请通过安全渠道将新密码告知对方；对方登录后可在设置中自行修改。
+            </p>
+            <label className="text-[11px] space-y-1 block">
+              <span className={subtleText}>新密码（至少 8 位，需包含字母与数字）</span>
+              <input
+                type="password"
+                autoFocus
+                value={resetPassword}
+                onChange={(e) => setResetPassword(e.target.value)}
+                maxLength={64}
+                placeholder="输入新密码"
+                className="w-full px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+              />
+            </label>
+            {resetError && <p className="text-[11px] text-[#DC2626]">{resetError}</p>}
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={resetBusy}
+                onClick={() => setResetTarget(null)}
+                className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-500/10 disabled:opacity-50"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                disabled={resetBusy || !resetPassword}
+                className="px-4 py-1.5 text-xs font-medium rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white disabled:opacity-50"
+              >
+                {resetBusy ? "重置中..." : "确认重置"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

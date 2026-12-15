@@ -33,6 +33,7 @@ public class TenantController {
     private final AuditService auditService;
     /** 邮件服务（可选）：配置 spring.mail.* 后可用于直发邀请邮件（缺失功能 #1） */
     private final org.springframework.beans.factory.ObjectProvider<org.springframework.mail.javamail.JavaMailSender> mailSenderProvider;
+    private final org.springframework.security.crypto.password.PasswordEncoder passwordEncoder;
 
     @org.springframework.beans.factory.annotation.Value("${spring.mail.host:}")
     private String mailHost;
@@ -69,7 +70,8 @@ public class TenantController {
         java.util.List<Object> countArgs = new java.util.ArrayList<>();
         countArgs.add(tenantId);
         if (!keyword.isEmpty()) {
-            where += " AND (u.username ILIKE ? OR u.email ILIKE ?)";
+            where += " AND (u.username ILIKE ? OR u.email ILIKE ? OR u.nickname ILIKE ?)";
+            countArgs.add("%" + keyword + "%");
             countArgs.add("%" + keyword + "%");
             countArgs.add("%" + keyword + "%");
         }
@@ -140,23 +142,27 @@ public class TenantController {
         String code = randomCode();
         String note = req != null && req.getNote() != null ? req.getNote().trim() : null;
         String department = req != null && req.getDepartment() != null ? req.getDepartment().trim() : null;
+        String email = req != null && req.getEmail() != null ? req.getEmail().trim() : null;
+        if (email != null && !email.isEmpty()) {
+            com.ragagent.auth.AuthController.validateEmail(email);
+        } else {
+            email = null;
+        }
         Long id = jdbcTemplate.queryForObject(
-                "INSERT INTO tenant_invite (tenant_id, code, role, created_by, expires_at, note, department) "
-                        + "VALUES (?, ?, ?, ?, NOW() + (? || ' hours')::interval, ?, ?) RETURNING id",
+                "INSERT INTO tenant_invite (tenant_id, code, role, created_by, expires_at, note, department, email) "
+                        + "VALUES (?, ?, ?, ?, NOW() + (? || ' hours')::interval, ?, ?, ?) RETURNING id",
                 Long.class,
                 TenantContext.getTenantId(), code, role, principal.getUserId(), String.valueOf(hours),
                 note != null && !note.isEmpty() ? note : null,
-                department != null && !department.isEmpty() ? department : null);
+                department != null && !department.isEmpty() ? department : null,
+                email);
         auditService.log("TENANT_INVITE_CREATE", "TENANT_INVITE", id,
                 "生成邀请码（角色 " + role + "，有效期 " + hours + " 小时）");
 
         // 缺失功能 #1：邮箱直发邀请。邮件未配置或发送失败时优雅回退到链接分享（emailSent=false）
-        String email = req != null && req.getEmail() != null ? req.getEmail().trim() : null;
         boolean emailSent = false;
-        if (email != null && !email.isEmpty()) {
-            if (!email.matches("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")) {
-                throw new BizException(400, "邮箱格式不正确");
-            }
+        String emailError = null;
+        if (email != null) {
             var mailSender = mailSenderProvider.getIfAvailable();
             boolean mailConfigured = mailSender != null && mailHost != null && !mailHost.isBlank();
             if (mailConfigured) {
@@ -176,7 +182,10 @@ public class TenantController {
                 } catch (Exception e) {
                     // 发送失败不阻断邀请创建，前端提示改走链接分享；记录原因便于诊断 SMTP 配置
                     log.warn("邀请邮件发送失败 email={} code={} err={}", email, code, e.getMessage());
+                    emailError = "邮件发送失败（SMTP 不可用或超时），请复制邀请链接发送给成员";
                 }
+            } else {
+                emailError = "当前未配置邮件服务，请复制邀请链接发送给成员";
             }
         }
 
@@ -189,6 +198,7 @@ public class TenantController {
         data.put("department", department);
         data.put("email", email);
         data.put("emailSent", emailSent);
+        data.put("emailError", emailError);
         return ApiResponse.ok(data);
     }
 
@@ -197,7 +207,7 @@ public class TenantController {
     public ApiResponse<List<Map<String, Object>>> invites() {
         requireManager();
         List<Map<String, Object>> invites = jdbcTemplate.query(
-                "SELECT id, code, role, created_at, expires_at, note, department FROM tenant_invite "
+                "SELECT id, code, role, created_at, expires_at, note, department, email FROM tenant_invite "
                         + "WHERE tenant_id = ? AND used_by IS NULL AND expires_at > NOW() ORDER BY id DESC",
                 (rs, rowNum) -> {
                     Map<String, Object> m = new LinkedHashMap<>();
@@ -206,6 +216,7 @@ public class TenantController {
                     m.put("role", rs.getString("role"));
                     m.put("note", rs.getString("note"));
                     m.put("department", rs.getString("department"));
+                    m.put("email", rs.getString("email"));
                     m.put("createdAt", rs.getTimestamp("created_at") != null
                             ? rs.getTimestamp("created_at").toLocalDateTime().toString() : null);
                     m.put("expiresAt", rs.getTimestamp("expires_at") != null
@@ -265,6 +276,38 @@ public class TenantController {
         auditService.log("TENANT_MEMBER_ROLE", "USER", id,
                 "成员「" + target.getUsername() + "」租户角色变更为 " + role);
         return ApiResponse.ok(Map.of("id", id, "tenantRole", role));
+    }
+
+    @Data
+    public static class ResetMemberPasswordReq {
+        private String newPassword;
+    }
+
+    /** 重置团队成员密码（租户所有者/管理员）：直接设置新密码并吊销该成员全部登录会话 */
+    @PutMapping("/members/{id}/password")
+    public ApiResponse<Void> resetMemberPassword(@PathVariable Long id,
+                                                 @RequestBody ResetMemberPasswordReq req) {
+        TenantContext.UserPrincipal principal = requireManager();
+        String newPassword = req != null && req.getNewPassword() != null ? req.getNewPassword() : "";
+        com.ragagent.auth.AuthController.validatePasswordStrength(newPassword);
+        SysUser target = userMapper.selectById(id);
+        if (target == null || !TenantContext.getTenantId().equals(target.getTenantId())) {
+            throw new BizException(404, "成员不存在或不属于当前租户");
+        }
+        if ("OWNER".equalsIgnoreCase(target.getTenantRole()) && !principal.isTenantOwner()) {
+            throw new BizException(403, "只有租户所有者可以重置所有者密码");
+        }
+        if (id.equals(principal.getUserId())) {
+            throw new BizException(400, "请前往个人中心修改自己的密码");
+        }
+        SysUser update = new SysUser();
+        update.setId(id);
+        update.setPasswordHash(passwordEncoder.encode(newPassword));
+        userMapper.updateById(update);
+        jdbcTemplate.update("UPDATE sys_session SET revoked = TRUE WHERE user_id = ?", id);
+        auditService.log("TENANT_MEMBER_RESET_PASSWORD", "USER", id,
+                "重置成员「" + target.getUsername() + "」的登录密码");
+        return ApiResponse.ok(null);
     }
 
     /** 移除成员（OWNER/ADMIN；不可移除所有者或自己） */

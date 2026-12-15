@@ -305,6 +305,7 @@ ALTER TABLE conversation ADD COLUMN IF NOT EXISTS share_last_viewed_at TIMESTAMP
 -- 邀请备注与部门
 ALTER TABLE tenant_invite ADD COLUMN IF NOT EXISTS note VARCHAR(255);
 ALTER TABLE tenant_invite ADD COLUMN IF NOT EXISTS department VARCHAR(64);
+ALTER TABLE tenant_invite ADD COLUMN IF NOT EXISTS email VARCHAR(128);
 
 -- 批量回归评测：批次与逐题结果
 CREATE TABLE IF NOT EXISTS rag_eval_batch (

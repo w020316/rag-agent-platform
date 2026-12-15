@@ -223,7 +223,6 @@ public class KnowledgeBaseController {
                 "UPDATE kb_document SET file_content = ?, file_type = ?, status = 'PENDING', chunk_count = 0, "
                         + "total_chunks = 0, error_message = NULL, version = version + 1, updated_at = NOW() WHERE id = ?",
                 fileBytes, ext, existing.getId());
-        jdbcTemplate.update("DELETE FROM kb_chunk WHERE doc_id = ? AND tenant_id = ?", existing.getId(), tenantId);
         int chunkSize = kb.getChunkSize() != null ? kb.getChunkSize() : 500;
         int chunkOverlap = kb.getChunkOverlap() != null ? kb.getChunkOverlap() : 80;
         ingestService.ingestAsync(existing.getId(), kbId, tenantId, fileBytes, existing.getFileName(), chunkSize, chunkOverlap);

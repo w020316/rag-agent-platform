@@ -45,6 +45,13 @@ public class TraceService {
         }
     }
 
+    public RagTrace getTrace(Long id, Long tenantId) {
+        return traceMapper.selectOne(new LambdaQueryWrapper<RagTrace>()
+                .eq(RagTrace::getId, id)
+                .eq(RagTrace::getTenantId, tenantId)
+                .last("LIMIT 1"));
+    }
+
     public List<RagTrace> listTraces(Long tenantId, int limit) {
         int safeLimit = Math.min(Math.max(limit, 1), 100);
         return traceMapper.selectList(new LambdaQueryWrapper<RagTrace>()

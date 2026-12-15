@@ -170,14 +170,28 @@ export default function SharedConversationPage() {
                 </div>
                 <MarkdownView content={m.content} citations={m.citations} />
                 {m.toolCalls && m.toolCalls.length > 0 && (
-                  <div className={`mt-3 pt-2 border-t border-inherit text-[11px] space-y-1 ${subtleText}`}>
-                    <div className="font-medium">工具调用</div>
-                    {m.toolCalls.map((tc, ti) => (
-                      <div key={`${tc.name}-${ti}`} className="truncate">
-                        {tc.name}：{tc.result || tc.arguments || "-"}
-                      </div>
-                    ))}
-                  </div>
+                  <details className={`mt-3 pt-2 border-t border-inherit text-[11px] ${subtleText}`}>
+                    <summary className="cursor-pointer font-medium select-none">
+                      工具调用（{m.toolCalls.length}）
+                    </summary>
+                    <div className="mt-1.5 space-y-1.5">
+                      {m.toolCalls.map((tc, ti) => (
+                        <div key={`${tc.name}-${ti}`} className="rounded-lg border border-inherit px-2.5 py-1.5">
+                          <div className="font-medium break-all">{tc.name}</div>
+                          {tc.arguments && (
+                            <div className="mt-0.5 break-all opacity-80 whitespace-pre-wrap line-clamp-3">
+                              参数：{tc.arguments.length > 200 ? `${tc.arguments.slice(0, 200)}…` : tc.arguments}
+                            </div>
+                          )}
+                          {tc.result && (
+                            <div className="mt-0.5 break-all opacity-80 whitespace-pre-wrap line-clamp-3">
+                              结果：{tc.result.length > 200 ? `${tc.result.slice(0, 200)}…` : tc.result}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </details>
                 )}
                 {m.citations && m.citations.length > 0 && (
                   <div className={`mt-3 pt-2 border-t border-inherit text-[11px] space-y-1 ${subtleText}`}>

@@ -288,7 +288,9 @@ public class McpToolRegistry {
             int timeout = def.getTimeoutMs() != null ? def.getTimeoutMs() : 10_000;
             RestTemplate restTemplate = buildRestTemplate(timeout);
             HttpHeaders headers = new HttpHeaders();
-            headers.setContentType(MediaType.APPLICATION_JSON);
+            if (!"GET".equalsIgnoreCase(def.getMethod())) {
+                headers.setContentType(MediaType.APPLICATION_JSON);
+            }
             applyCustomHeaders(headers, def.getHeaders());
 
             ResponseEntity<String> response;
@@ -299,8 +301,15 @@ public class McpToolRegistry {
                         builder.queryParam(entry.getKey(), String.valueOf(entry.getValue()));
                     }
                 }
+                // 显式 UTF-8 编码，避免参数含中文/空格/特殊字符时构建 URI 失败
+                java.net.URI uri;
+                try {
+                    uri = builder.build().encode(java.nio.charset.StandardCharsets.UTF_8).toUri();
+                } catch (IllegalArgumentException encodeError) {
+                    uri = builder.build(false).toUri();
+                }
                 response = restTemplate.exchange(
-                        builder.build().toUri(),
+                        uri,
                         org.springframework.http.HttpMethod.GET,
                         new HttpEntity<Void>(headers),
                         String.class);
@@ -332,15 +341,46 @@ public class McpToolRegistry {
                 return result.isTextual() ? result.asText() : result.toString();
             }
             return response.getBody();
+        } catch (org.springframework.web.client.RestClientResponseException e) {
+            String body = e.getResponseBodyAsString();
+            log.warn("Failed to invoke MCP tool {}: HTTP {} body={}", toolName, e.getRawStatusCode(), body);
+            return localizeInvokeError(toolName, e, e.getRawStatusCode(), body);
         } catch (Exception e) {
             log.warn("Failed to invoke MCP tool {}: {}", toolName, e.getMessage());
-            return localizeInvokeError(toolName, e);
+            return localizeInvokeError(toolName, e, null, null);
         }
     }
 
-    /** 调用失败信息本地化（C-8）：不把英文异常原文直接抛给用户面板 */
-    private String localizeInvokeError(String toolName, Exception e) {
+    /** 调用失败信息本地化（C-8）：不把英文异常原文直接抛给用户面板；保留 HTTP 状态与上游响应片段便于排障 */
+    private String localizeInvokeError(String toolName, Exception e, Integer httpStatus, String responseBody) {
         String msg = e.getMessage() != null ? e.getMessage().toLowerCase() : "";
+        String detail = "";
+        if (httpStatus != null) {
+            detail = "（HTTP " + httpStatus + "）";
+        }
+        if (responseBody != null && !responseBody.isBlank()) {
+            String trimmed = responseBody.trim();
+            if (trimmed.length() > 300) trimmed = trimmed.substring(0, 300) + "...";
+            detail += " 上游响应：" + trimmed.replaceAll("\\s+", " ");
+        }
+        if (httpStatus != null) {
+            if (httpStatus == 401) {
+                return "调用工具「" + toolName + "」失败：目标服务返回 401 未授权，请检查工具的自定义请求头中的鉴权配置（如 Authorization）。" + detail;
+            }
+            if (httpStatus == 403) {
+                return "调用工具「" + toolName + "」失败：目标服务返回 403 拒绝访问，请确认该端点允许当前来源访问或补充 API Key 等鉴权头。" + detail;
+            }
+            if (httpStatus == 404) {
+                return "调用工具「" + toolName + "」失败：目标端点返回 404，端点 URL 可能已失效，请检查后重新注册。" + detail;
+            }
+            if (httpStatus == 429) {
+                return "调用工具「" + toolName + "」失败：目标服务限流（429），公共 API 可能达到调用上限，请稍后重试。" + detail;
+            }
+            if (httpStatus == 400 || httpStatus == 405 || httpStatus == 422) {
+                return "调用工具「" + toolName + "」失败：目标服务返回 " + httpStatus + "，请检查请求方法（GET/POST）与参数/JSON-RPC 格式是否正确。" + detail;
+            }
+            return "调用工具「" + toolName + "」失败：目标服务返回 " + httpStatus + "。" + detail;
+        }
         if (msg.contains("401") || msg.contains("unauthorized")) {
             return "调用工具「" + toolName + "」失败：目标服务返回 401 未授权，请检查工具的自定义请求头中的鉴权配置（如 Authorization）。";
         }
@@ -361,6 +401,9 @@ public class McpToolRegistry {
         }
         if (e instanceof com.fasterxml.jackson.core.JsonProcessingException || msg.contains("json")) {
             return "调用工具「" + toolName + "」失败：参数不是合法的 JSON，请检查入参格式。";
+        }
+        if (e instanceof IllegalArgumentException) {
+            return "调用工具「" + toolName + "」失败：请求参数或端点 URL 不合法（" + e.getMessage() + "）。";
         }
         return "调用工具「" + toolName + "」失败：目标服务响应异常，请稍后重试或检查工具配置。";
     }

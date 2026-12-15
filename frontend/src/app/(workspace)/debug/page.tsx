@@ -1,8 +1,8 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Activity, Download, Menu, Play, RefreshCw, Save, Search, Trash2 } from "lucide-react";
-import { api, EvalAnnotation, EvalBatch, RagEval, RagTrace, SearchDebugChunk, SearchDebugResponse } from "../../../lib/api";
+import { Activity, Download, Menu, Play, RefreshCw, Save, Search, Trash2, X } from "lucide-react";
+import { api, EvalAnnotation, EvalBatch, EvalBatchCompareItem, RagEval, RagTrace, SearchDebugChunk, SearchDebugResponse } from "../../../lib/api";
 import { formatDateTime } from "../../../lib/time";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
 
@@ -92,7 +92,16 @@ export default function DebugPage() {
     right: EvalBatch;
     precisionDelta: number;
     mrrDelta: number;
+    baselineId?: number;
+    compareId?: number;
+    items?: EvalBatchCompareItem[];
   } | null>(null);
+  const [batchNotice, setBatchNotice] = useState<string | null>(null);
+  const [batchDetail, setBatchDetail] = useState<EvalBatch | null>(null);
+  const [batchDetailLoading, setBatchDetailLoading] = useState(false);
+  const [traceDetail, setTraceDetail] = useState<RagTrace | null>(null);
+  const [traceDetailLoading, setTraceDetailLoading] = useState(false);
+  const [traceDetailError, setTraceDetailError] = useState<string | null>(null);
 
   async function loadEvals() {
     setEvalsLoading(true);
@@ -147,9 +156,10 @@ export default function DebugPage() {
       return;
     }
     setBatchError(null);
+    setBatchNotice(null);
     setBatchRunning(true);
     try {
-      await api.runEvalBatch({
+      const res = await api.runEvalBatch({
         name: batchName.trim() || `回归批次 ${new Date().toLocaleString("zh-CN")}`,
         kbId: selectedKbId,
         topK,
@@ -157,6 +167,12 @@ export default function DebugPage() {
       });
       setBatchName("");
       await loadBatches();
+      if (res?.staleExpectedCount && res.staleExpectedCount > 0) {
+        const ids = (res.staleExpectedChunkIds ?? []).slice(0, 10).join(", ");
+        setBatchNotice(
+          `注意：本批次有 ${res.staleExpectedCount} 个期望分块 ID 已不存在（可能因文档重建/删除失效）：${ids}${res.staleExpectedCount > 10 ? " 等" : ""}。这些 ID 不会命中，建议更新评测集后重跑。`
+        );
+      }
       showToast(`批量回归完成：${items.length} 条问题`, "success");
     } catch (err) {
       setBatchError(err instanceof Error ? err.message : "批量回归失败");
@@ -175,6 +191,32 @@ export default function DebugPage() {
       setCompareResult(res);
     } catch (err) {
       showToast(err instanceof Error ? err.message : "批次对比失败");
+    }
+  }
+
+  async function openBatchDetail(id: number) {
+    setBatchDetailLoading(true);
+    try {
+      const detail = await api.getEvalBatch(id);
+      setBatchDetail(detail);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "加载批次明细失败");
+    } finally {
+      setBatchDetailLoading(false);
+    }
+  }
+
+  async function openTraceDetail(id: number | string) {
+    setTraceDetail({ id, query: "", latencyMs: 0, createdAt: "" } as RagTrace);
+    setTraceDetailError(null);
+    setTraceDetailLoading(true);
+    try {
+      const detail = await api.getTraceDetail(id);
+      setTraceDetail(detail);
+    } catch (err) {
+      setTraceDetailError(err instanceof Error ? err.message : "加载 Trace 详情失败");
+    } finally {
+      setTraceDetailLoading(false);
     }
   }
 
@@ -648,7 +690,7 @@ export default function DebugPage() {
               提示：表格可左右滑动查看「耗时 / Token / 命中分块 / 时间」等更多列
             </p>
             <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
+              <table className="w-full min-w-[720px] text-left text-xs">
                 <thead>
                   <tr className={`border-b border-inherit ${subtleText}`}>
                     <th className="py-2.5 pr-4 font-medium">Query</th>
@@ -666,8 +708,15 @@ export default function DebugPage() {
                       ((t.promptTokens ?? 0) + (t.completionTokens ?? 0) || "-");
                     return (
                       <tr key={`${t.id}-${traceIdx}`} className="hover:bg-slate-500/5 transition-colors">
-                        <td className="py-2.5 pr-4 max-w-xs truncate font-medium">
-                          {t.query}
+                        <td className="py-2.5 pr-4 max-w-xs">
+                          <button
+                            type="button"
+                            onClick={() => openTraceDetail(t.id)}
+                            className="text-left truncate max-w-xs hover:text-[#2563EB] hover:underline"
+                            title={`${t.query}（点击查看分块与重排详情）`}
+                          >
+                            {t.query}
+                          </button>
                         </td>
                         <td className="py-2.5 pr-4 whitespace-nowrap tabular-nums">
                           {t.latencyMs} ms
@@ -684,20 +733,29 @@ export default function DebugPage() {
                           {formatTraceTime(t.createdAt)}
                         </td>
                         <td className="py-2.5">
-                          <button
-                            type="button"
-                            onClick={() => handleSaveEvalFromTrace(t)}
-                            disabled={savingTraceId === t.id || !t.chunkIds || t.chunkIds.length === 0}
-                            className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] hover:text-[#2563EB] disabled:opacity-40 text-[11px] inline-flex items-center gap-1 whitespace-nowrap"
-                            title={
-                              t.chunkIds && t.chunkIds.length > 0
-                                ? "一键将该条问答沉淀为评估用例（命中分块默认标注为相关，可在评估历史中复核）"
-                                : "该 Trace 未命中任何分块，无法沉淀为评估用例"
-                            }
-                          >
-                            <Save className="w-3 h-3" />
-                            {savingTraceId === t.id ? "沉淀中..." : "沉淀"}
-                          </button>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openTraceDetail(t.id)}
+                              className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] hover:text-[#2563EB] text-[11px] whitespace-nowrap"
+                            >
+                              详情
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSaveEvalFromTrace(t)}
+                              disabled={savingTraceId === t.id || !t.chunkIds || t.chunkIds.length === 0}
+                              className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] hover:text-[#2563EB] disabled:opacity-40 text-[11px] inline-flex items-center gap-1 whitespace-nowrap"
+                              title={
+                                t.chunkIds && t.chunkIds.length > 0
+                                  ? "一键将该条问答沉淀为评估用例（命中分块默认标注为相关，可在评估历史中复核）"
+                                  : "该 Trace 未命中任何分块，无法沉淀为评估用例"
+                              }
+                            >
+                              <Save className="w-3 h-3" />
+                              {savingTraceId === t.id ? "沉淀中..." : "沉淀"}
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -708,7 +766,143 @@ export default function DebugPage() {
             </>
           )}
         </section>
-        {/* M-10：评估历史记录 */}
+        {traceDetail && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]"
+          onClick={() => setTraceDetail(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Trace 详情"
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-2xl max-h-[85vh] overflow-y-auto rounded-2xl border p-5 space-y-4 shadow-2xl ${cardBg}`}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold">Trace #{traceDetail.id}</h3>
+                <p className={`text-[11px] mt-0.5 ${subtleText}`}>{formatTraceTime(traceDetail.createdAt)}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTraceDetail(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-500/10"
+                aria-label="关闭详情"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {traceDetailLoading ? (
+              <p className={`text-xs py-6 text-center ${subtleText}`}>加载详情...</p>
+            ) : traceDetailError ? (
+              <p className="text-xs text-[#DC2626]">{traceDetailError}</p>
+            ) : (
+              <>
+                <div className={`p-3 rounded-xl border border-inherit text-xs leading-relaxed`}>
+                  <div className={`text-[11px] mb-1 ${subtleText}`}>用户问题</div>
+                  <div className="break-words">{traceDetail.query}</div>
+                </div>
+                <div className={`grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] tabular-nums ${subtleText}`}>
+                  <div>耗时：{traceDetail.latencyMs} ms</div>
+                  <div>Token：{traceDetail.tokenUsage ?? "-"}</div>
+                  <div>会话：{traceDetail.conversationId ?? "-"}</div>
+                  <div>知识库：{traceDetail.kbId ?? "-"}</div>
+                </div>
+                <div>
+                  <div className="text-xs font-semibold mb-1.5">命中的分块（{traceDetail.chunkDetails?.length ?? 0}）</div>
+                  {traceDetail.chunkDetails && traceDetail.chunkDetails.length > 0 ? (
+                    <div className="space-y-1.5">
+                      {traceDetail.chunkDetails.map((c) => (
+                        <div key={c.chunkId} className={`p-2.5 rounded-xl border text-[11px] ${darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"}`}>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono">Chunk #{c.chunkId}</span>
+                            {c.missing ? (
+                              <span className="text-[#DC2626]">（分块已失效/被删除）</span>
+                            ) : (
+                              <>
+                                <span>{c.fileName || "未知文档"}</span>
+                                {c.chunkIndex != null && <span className={subtleText}>· 第 {c.chunkIndex} 片</span>}
+                                {c.docId != null && <span className={subtleText}>· doc #{c.docId}</span>}
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className={`text-[11px] ${subtleText}`}>本次问答未命中任何知识库分块。</p>
+                  )}
+                </div>
+                {traceDetail.rerankScores && traceDetail.rerankScores.length > 0 && (
+                  <div>
+                    <div className="text-xs font-semibold mb-1.5">重排 / 召回得分</div>
+                    <pre className="p-2.5 rounded-xl border border-inherit text-[10px] overflow-x-auto whitespace-pre-wrap break-all">
+                      {JSON.stringify(traceDetail.rerankScores, null, 2)}
+                    </pre>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {batchDetail && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]"
+          onClick={() => setBatchDetail(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="评测批次明细"
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-2xl max-h-[85vh] overflow-y-auto rounded-2xl border p-5 space-y-3 shadow-2xl ${cardBg}`}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold">#{batchDetail.id} {batchDetail.name}</h3>
+                <p className={`text-[11px] mt-0.5 ${subtleText}`}>
+                  Top-{batchDetail.topK} · {batchDetail.itemCount} 题 · Precision{" "}
+                  {batchDetail.avgPrecision != null ? `${(batchDetail.avgPrecision * 100).toFixed(1)}%` : "--"} · MRR{" "}
+                  {batchDetail.avgMrr != null ? batchDetail.avgMrr.toFixed(2) : "--"}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBatchDetail(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-500/10"
+                aria-label="关闭批次明细"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {batchDetail.items && batchDetail.items.length > 0 ? (
+              <div className="space-y-1.5">
+                {batchDetail.items.map((it) => (
+                  <div key={it.id} className={`p-2.5 rounded-xl border text-[11px] ${darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"}`}>
+                    <div className="font-medium break-words">{it.query}</div>
+                    <div className={`mt-0.5 tabular-nums ${subtleText}`}>
+                      Precision {it.precisionK != null ? `${(it.precisionK * 100).toFixed(0)}%` : "--"} · MRR{" "}
+                      {it.mrr != null ? it.mrr.toFixed(2) : "--"} · 期望 [{it.expectedChunkIds.join(", ") || "-"}] · 命中 [
+                      {it.hitChunkIds.join(", ") || "-"}]
+                    </div>
+                    {it.stale && (
+                      <div className="mt-1 text-amber-600 dark:text-amber-400">
+                        期望分块 ID 已失效：{(it.staleExpectedChunkIds ?? []).join(", ")}（文档重建/删除后分块不存在）
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className={`text-xs ${subtleText}`}>该批次没有逐题记录。</p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* M-10：评估历史记录 */}
         <section className={`p-5 rounded-2xl border space-y-4 ${cardBg}`}>
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold flex items-center gap-2">
@@ -818,6 +1012,9 @@ export default function DebugPage() {
                 </button>
               </div>
               {batchError && <p className="text-[11px] text-[#DC2626]">{batchError}</p>}
+              {batchNotice && (
+                <p className="text-[11px] text-amber-600 dark:text-amber-400 leading-relaxed">{batchNotice}</p>
+              )}
             </div>
             <div className={`p-3 rounded-xl border space-y-2 ${darkMode ? "bg-[#0F172A]/40 border-slate-800" : "bg-[#F8FAFC] border-slate-200"}`}>
               <div className="text-[11px] font-medium">批次对比</div>
@@ -853,12 +1050,66 @@ export default function DebugPage() {
                 生成对比
               </button>
               {compareResult && (
-                <div className="text-[11px] space-y-1 tabular-nums">
-                  <div>Precision 差值：{(compareResult.precisionDelta * 100).toFixed(1)}%</div>
-                  <div>MRR 差值：{compareResult.mrrDelta.toFixed(3)}</div>
-                  <div className={compareResult.precisionDelta >= 0 ? "text-[#059669]" : "text-[#DC2626]"}>
-                    {compareResult.precisionDelta >= 0 ? "效果提升" : "效果下降"}
+                <div className="text-[11px] space-y-1.5 tabular-nums">
+                  <div className={`${subtleText}`}>
+                    基线 #{compareResult.baselineId ?? compareResult.left?.id ?? leftBatch} → 对比 #
+                    {compareResult.compareId ?? compareResult.right?.id ?? rightBatch}
                   </div>
+                  <div>Precision 差值（对比 − 基线）：{compareResult.precisionDelta >= 0 ? "+" : ""}{(compareResult.precisionDelta * 100).toFixed(1)}%</div>
+                  <div>MRR 差值（对比 − 基线）：{compareResult.mrrDelta >= 0 ? "+" : ""}{compareResult.mrrDelta.toFixed(3)}</div>
+                  <div className={compareResult.precisionDelta >= 0 ? "text-[#059669]" : "text-[#DC2626]"}>
+                    {compareResult.precisionDelta > 0
+                      ? "对比批次效果提升"
+                      : compareResult.precisionDelta < 0
+                      ? "对比批次效果下降"
+                      : "两批次整体持平"}
+                  </div>
+                  {compareResult.items && compareResult.items.length > 0 && (
+                    <div className="pt-1 space-y-1 max-h-48 overflow-y-auto">
+                      <div className={`text-[10px] font-medium ${subtleText}`}>逐题变化（仅显示有差异的题目）</div>
+                      {compareResult.items
+                        .filter((it) => it.status !== "same")
+                        .map((it, idx) => (
+                          <div key={`${it.query}-${idx}`} className="rounded-md border border-inherit px-2 py-1">
+                            <div className="truncate" title={it.query}>{it.query}</div>
+                            <div className="flex items-center flex-wrap gap-1 text-[10px]">
+                              <span
+                                className={
+                                  it.status === "improved" || it.status === "added"
+                                    ? "text-[#059669]"
+                                    : it.status === "regressed" || it.status === "removed"
+                                    ? "text-[#DC2626]"
+                                    : subtleText
+                                }
+                              >
+                                {it.status === "improved"
+                                  ? "↑ 提升"
+                                  : it.status === "regressed"
+                                  ? "↓ 下降"
+                                  : it.status === "added"
+                                  ? "+ 新增题"
+                                  : it.status === "removed"
+                                  ? "− 移除题"
+                                  : "持平"}
+                              </span>
+                              {it.precisionDelta != null && (
+                                <span className={subtleText}>
+                                  P {it.precisionDelta >= 0 ? "+" : ""}{(it.precisionDelta * 100).toFixed(0)}%
+                                </span>
+                              )}
+                              {it.mrrDelta != null && (
+                                <span className={subtleText}>
+                                  MRR {it.mrrDelta >= 0 ? "+" : ""}{it.mrrDelta.toFixed(2)}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      {compareResult.items.every((it) => it.status === "same") && (
+                        <div className={subtleText}>逐题结果完全一致</div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -899,14 +1150,24 @@ export default function DebugPage() {
                         {b.avgMrr != null ? b.avgMrr.toFixed(2) : "--"} · {formatDateTime(b.createdAt)}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteBatch(b.id)}
-                      className="p-1.5 rounded-lg hover:bg-[#DC2626]/15 text-slate-400 hover:text-[#DC2626] shrink-0"
-                      aria-label={`删除批次 ${b.name}`}
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openBatchDetail(b.id)}
+                        disabled={batchDetailLoading}
+                        className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-[11px] whitespace-nowrap disabled:opacity-50"
+                      >
+                        明细
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteBatch(b.id)}
+                        className="p-1.5 rounded-lg hover:bg-[#DC2626]/15 text-slate-400 hover:text-[#DC2626] shrink-0"
+                        aria-label={`删除批次 ${b.name}`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>

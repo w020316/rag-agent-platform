@@ -84,6 +84,10 @@ public class AuthController {
                                                      HttpServletResponse response) {
         String username = req.getUsername().trim();
         validatePasswordStrength(req.getPassword());
+        String registerEmail = req.getEmail() != null ? req.getEmail().trim() : "";
+        if (!registerEmail.isEmpty()) {
+            validateEmail(registerEmail);
+        }
         Long count = userMapper.selectCount(new LambdaQueryWrapper<SysUser>()
                 .eq(SysUser::getUsername, username));
         if (count > 0) {
@@ -115,7 +119,7 @@ public class AuthController {
         SysUser user = new SysUser();
         user.setUsername(username);
         user.setPasswordHash(passwordEncoder.encode(req.getPassword()));
-        user.setEmail(req.getEmail());
+        user.setEmail(registerEmail.isEmpty() ? null : registerEmail);
         user.setTenantId(0L);
         user.setRole("user");
         user.setTenantRole(invitedTenantId != null ? invitedRole : "OWNER");
@@ -162,11 +166,8 @@ public class AuthController {
             throw new BizException(403, "账号已被禁用，请联系管理员");
         }
         loginAttemptService.recordSuccess(username);
-        // 记录最后登录时间（管理员用户管理展示，P1-N2）
-        SysUser loginTouch = new SysUser();
-        loginTouch.setId(user.getId());
-        loginTouch.setLastLoginAt(java.time.LocalDateTime.now());
-        userMapper.updateById(loginTouch);
+        // 记录最后登录时间（管理员用户管理展示，P1-N2）：显式 SQL 避免 MyBatis-Plus 更新策略忽略字段
+        jdbcTemplate.update("UPDATE sys_user SET last_login_at = NOW() WHERE id = ?", user.getId());
         String token = issueTokenAndSession(user, request, response);
         return ApiResponse.ok(Map.of("token", token, "username", user.getUsername(), "tenantId", user.getTenantId()));
     }
@@ -376,9 +377,7 @@ public class AuthController {
         boolean changed = false;
         if (req.getEmail() != null && !req.getEmail().isBlank()) {
             String email = req.getEmail().trim();
-            if (!email.matches("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")) {
-                throw new BizException(400, "邮箱格式不正确");
-            }
+            validateEmail(email);
             update.setEmail(email);
             user.setEmail(email);
             changed = true;
@@ -427,7 +426,9 @@ public class AuthController {
         var mailSender = mailSenderProvider.getIfAvailable();
         boolean mailConfigured = mailSender != null && mailHost != null && !mailHost.isBlank();
         boolean emailSent = false;
-        if (user != null && user.getEmail() != null && !user.getEmail().isBlank() && mailConfigured) {
+        boolean hadEmail = user != null && user.getEmail() != null && !user.getEmail().isBlank();
+        boolean sendFailed = false;
+        if (user != null && hadEmail && mailConfigured) {
             String token = java.util.UUID.randomUUID().toString().replace("-", "");
             try {
                 jdbcTemplate.update(
@@ -441,7 +442,8 @@ public class AuthController {
                         + "\n\n如非本人操作，请忽略本邮件。");
                 mailSender.send(mail);
                 emailSent = true;
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                sendFailed = true;
                 // 邮件发送失败时回退到管理员重置通道
             }
         }
@@ -450,9 +452,11 @@ public class AuthController {
         data.put("emailSent", emailSent);
         data.put("message", emailSent
                 ? "重置链接已发送到账号绑定邮箱，请 30 分钟内完成重置"
-                : mailConfigured
-                ? "未找到绑定该账号的邮箱，请联系团队管理员重置密码"
-                : "当前未配置邮件服务，请联系团队管理员在管理控制台重置密码");
+                : !mailConfigured
+                ? "当前未配置邮件服务，请联系团队所有者/管理员在「团队成员」页重置密码"
+                : sendFailed
+                ? "重置邮件发送失败（邮件服务暂时不可用或超时），请联系团队所有者/管理员在「团队成员」页重置密码"
+                : "未找到绑定该账号的邮箱，请联系团队所有者/管理员在「团队成员」页重置密码");
         return ApiResponse.ok(data);
     }
 
@@ -524,7 +528,7 @@ public class AuthController {
     }
 
     /** 注册/改密码强度校验（C-3）：至少 6 位且同时包含字母与数字 */
-    static void validatePasswordStrength(String password) {
+    public static void validatePasswordStrength(String password) {
         if (password == null || password.length() < 6) {
             throw new BizException(400, "密码强度不足：至少需要 6 个字符");
         }
@@ -532,6 +536,17 @@ public class AuthController {
         boolean hasDigit = password.chars().anyMatch(Character::isDigit);
         if (!hasLetter || !hasDigit) {
             throw new BizException(400, "密码强度不足：需同时包含字母和数字");
+        }
+    }
+
+    /** 邮箱统一校验：格式 + 最长 128 字符（与数据库列宽一致，避免落库 500/误导性 409） */
+    public static void validateEmail(String email) {
+        if (email == null) return;
+        if (email.length() > 128) {
+            throw new BizException(400, "邮箱长度不能超过 128 个字符");
+        }
+        if (!email.matches("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$")) {
+            throw new BizException(400, "邮箱格式不正确");
         }
     }
 

@@ -37,6 +37,14 @@ public class SecurityConfig {
                 .cors(cors -> cors.configurationSource(corsConfigurationSource()))
                 .csrf(AbstractHttpConfigurer::disable)
                 .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .exceptionHandling(ex -> ex
+                        .authenticationEntryPoint((request, response, authException) -> {
+                            writeJsonError(response, 401, "未登录或登录已过期，请重新登录");
+                        })
+                        .accessDeniedHandler((request, response, accessDeniedException) -> {
+                            writeJsonError(response, 403, "无权限执行该操作");
+                        })
+                )
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/api/health", "/actuator/health", "/api/auth/**", "/api/share/**").permitAll()
                         .anyRequest().authenticated()
@@ -45,6 +53,13 @@ public class SecurityConfig {
                 .addFilterBefore(apiKeyAuthFilter, JwtAuthFilter.class)
                 .addFilterAfter(tenantWriteGuardFilter, JwtAuthFilter.class);
         return http.build();
+    }
+
+    private static void writeJsonError(jakarta.servlet.http.HttpServletResponse response,
+                                       int status, String message) throws java.io.IOException {
+        response.setStatus(status);
+        response.setContentType("application/json;charset=UTF-8");
+        response.getWriter().write("{\"code\":" + status + ",\"message\":\"" + message + "\"}");
     }
 
     @Bean

@@ -12,8 +12,24 @@ import {
 import { api } from "../../lib/api";
 import { AutoTranslate } from "../../components/AutoTranslate";
 
-const CHANGELOG_VERSION = "v2.3.0";
+const CHANGELOG_VERSION = "v2.4.0";
 const CHANGELOG_ITEMS = [
+  {
+    version: "v2.4.0",
+    date: "2026-12-15",
+    notes: [
+      "问答：重新生成不再追加重复用户消息；停止生成后可一键重试；内部提示词与身份设定标记不再泄露到回答正文",
+      "检索与评测：文档重建/覆盖/重新索引会保留分块 ID，历史评测期望分块不再失效；批次对比展示基线/对比方向与逐题升降明细，并提示已失效的期望分块",
+      "团队成员：支持重置成员密码、邀请邮箱持久保存与失败原因提示；移除成员后人数与列表即时同步；成员仅展示昵称/头像",
+      "登录与找回：注册可选填邮箱；忘记密码说明与团队重置路径闭环；登录后跳回原访问页面；新增 /register 直达注册",
+      "知识库：移动端文档行不再挤压操作按钮；分块编辑/移动弹窗支持 Esc 与遮罩关闭；分片上传显示百分比、速率、剩余时间与重试状态，取消时清理服务端会话",
+      "检索调试：Trace 支持点击查看命中分块的文件名/分片序号/失效状态与重排得分；批次可查看逐题明细",
+      "全站：英文切换改为整段精确匹配，不再出现子串误替换；邀请与个人资料同步到侧边栏头像/昵称",
+      "MCP 工具：GET 参数按 UTF-8 编码并拼接查询串；失败返回 HTTP 状态与上游响应摘要；工具注册页补充 JSON-RPC / GET 调用约定说明",
+      "分享与安全：分享密码改用 POST 访问；撤销分享增加二次确认；分享页工具调用默认折叠并截断长内容",
+      "帮助与首页文案对齐三路检索、上传大小限制与密码找回路径；未登录访问统一跳转并保留返回路径；API 401/403 返回 JSON 错误体；健康检查异常返回 503",
+    ],
+  },
   {
     version: "v2.3.0",
     date: "2026-12-10",
@@ -154,6 +170,7 @@ export default function WorkspaceLayout({
     language,
     setThemeMode,
     setUsername,
+    setProfileDisplay,
     setRole,
     setLanguage,
     showToast,
@@ -219,6 +236,7 @@ export default function WorkspaceLayout({
         .me()
         .then((profile) => {
           setRole(profile.role);
+          setProfileDisplay({ nickname: profile.nickname, avatar: profile.avatar });
         })
         .catch(() => {
           // me 失败（401）时 request() 会派发 unauthorized 事件统一处理
@@ -239,21 +257,25 @@ export default function WorkspaceLayout({
         .me()
         .then((profile) => {
           setRole(profile.role);
+          setProfileDisplay({ nickname: profile.nickname, avatar: profile.avatar });
           loadKnowledgeBases();
           loadConversations();
         })
         .catch(() => {
-          router.replace("/login");
+          const back = `${window.location.pathname}${window.location.search}`;
+          router.replace(`/login${back && back !== "/" ? `?redirect=${encodeURIComponent(back)}` : ""}`);
         })
         .finally(() => setRestoringSession(false));
     } else {
-      router.replace("/login");
+      const back = `${window.location.pathname}${window.location.search}`;
+      router.replace(`/login${back && back !== "/" ? `?redirect=${encodeURIComponent(back)}` : ""}`);
     }
 
     const onUnauthorized = () => {
       void logout();
       showToast("登录已过期，请重新登录");
-      router.replace("/login");
+      const back = `${window.location.pathname}${window.location.search}`;
+      router.replace(`/login${back && back !== "/" ? `?redirect=${encodeURIComponent(back)}` : ""}`);
     };
     window.addEventListener("nexusrag:unauthorized", onUnauthorized);
     return () => window.removeEventListener("nexusrag:unauthorized", onUnauthorized);
@@ -288,10 +310,32 @@ export default function WorkspaceLayout({
     info: "bg-blue-600 text-white",
   };
 
+  if (!username && restoringSession) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-zinc-950 text-zinc-100">
+        <div className="flex items-center gap-2 text-xs opacity-80">
+          <span className="inline-block w-4 h-4 rounded-full border-2 border-zinc-700 border-t-zinc-200 animate-spin" aria-hidden="true" />
+          正在恢复登录状态...
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className={`min-h-screen flex transition-colors duration-200 ${themeBg}`}>
-      <Sidebar />
-      <main className="flex-1 flex flex-col min-w-0">{children}</main>
+      {username ? (
+        <>
+          <Sidebar />
+          <main className="flex-1 flex flex-col min-w-0">{children}</main>
+        </>
+      ) : (
+        <div className="flex-1 flex items-center justify-center">
+          <div className="flex items-center gap-2 text-xs opacity-80">
+            <span className="inline-block w-4 h-4 rounded-full border-2 border-zinc-700 border-t-zinc-200 animate-spin" aria-hidden="true" />
+            正在跳转登录页...
+          </div>
+        </div>
+      )}
       {slowNetwork && (
         <div
           role="status"

@@ -73,7 +73,7 @@ public class DocumentIngestService {
             if (fileBytes == null || fileBytes.length == 0) {
                 throw new IllegalArgumentException("该文档未保留原始文件内容，无法重建索引，请删除后重新上传");
             }
-            jdbcTemplate.update("DELETE FROM kb_chunk WHERE doc_id = ? AND tenant_id = ?", docId, tenantId);
+            // 保留既有分块 ID：按 chunk_index 原地更新，避免已沉淀的评测期望分块失效
             updateStatus(docId, "PARSING", 0, null);
             updateTotalChunks(docId, 0);
             String ext = extractExtension(fileName);
@@ -151,10 +151,18 @@ public class DocumentIngestService {
 
             for (int i = 0; i < batch.size(); i++) {
                 String vectorLiteral = toPgVectorLiteral(embeddings.get(i).vector());
-                jdbcTemplate.update(
-                        "INSERT INTO kb_chunk (doc_id, kb_id, tenant_id, chunk_index, content, embedding) VALUES (?, ?, ?, ?, ?, ?::vector)",
-                        docId, kbId, tenantId, chunkIndex++, batch.get(i), vectorLiteral
+                int updated = jdbcTemplate.update(
+                        "UPDATE kb_chunk SET kb_id = ?, content = ?, embedding = ?::vector "
+                                + "WHERE doc_id = ? AND tenant_id = ? AND chunk_index = ?",
+                        kbId, batch.get(i), vectorLiteral, docId, tenantId, chunkIndex
                 );
+                if (updated == 0) {
+                    jdbcTemplate.update(
+                            "INSERT INTO kb_chunk (doc_id, kb_id, tenant_id, chunk_index, content, embedding) VALUES (?, ?, ?, ?, ?, ?::vector)",
+                            docId, kbId, tenantId, chunkIndex, batch.get(i), vectorLiteral
+                    );
+                }
+                chunkIndex++;
             }
             // 增量回写已完成的分片数（严重 #9：大文档「0 个分片」误导用户以为卡死）
             updateStatus(docId, "EMBEDDING", chunkIndex, null);
@@ -162,6 +170,10 @@ public class DocumentIngestService {
                 Thread.sleep(500);
             }
         }
+        // 清理本次切片后多出来的旧分块（例如重建后切片数减少）
+        jdbcTemplate.update(
+                "DELETE FROM kb_chunk WHERE doc_id = ? AND tenant_id = ? AND chunk_index >= ?",
+                docId, tenantId, chunks.size());
         updateStatus(docId, "READY", chunks.size(), null);
     }
 

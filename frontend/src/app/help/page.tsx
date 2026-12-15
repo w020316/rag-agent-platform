@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { BookOpen, CircleHelp, Code2, MessageSquare, Rocket } from "lucide-react";
-import { loadStoredTheme, resolveDark } from "../../stores/useWorkspaceStore";
+import { loadStoredTheme, resolveDark, useWorkspaceStore, loadStoredLanguage } from "../../stores/useWorkspaceStore";
 import { MarkdownView } from "../../components/MarkdownView";
 import { AutoTranslate } from "../../components/AutoTranslate";
 
@@ -18,7 +18,7 @@ const FAQ = [
   },
   {
     q: "登录失败次数限制是什么？",
-    a: "连续登录失败 5 次将临时锁定 15 分钟，锁定结束后可自动重试。忘记密码可联系管理员在「管理控制台」重置。",
+    a: "连续登录失败 5 次将临时锁定 15 分钟，锁定结束后可自动重试。忘记密码可通过登录页「忘记密码」用绑定邮箱找回（平台已配置邮件服务时），或联系团队所有者/管理员在「团队成员」页重置密码。",
   },
   {
     q: "如何让外部系统调用平台能力？",
@@ -124,6 +124,11 @@ const API_DOC = [
 export default function PublicHelpPage() {
   // 公开页面：不依赖登录态；主题从 localStorage 初始化并跟随系统
   const [darkMode, setDarkMode] = useState(false);
+  const { language, setLanguage } = useWorkspaceStore();
+
+  useEffect(() => {
+    setLanguage(loadStoredLanguage());
+  }, [setLanguage]);
 
   useEffect(() => {
     const stored = loadStoredTheme();
@@ -151,12 +156,43 @@ export default function PublicHelpPage() {
             <p className={`text-[11px] ${subtleText}`}>使用指南、常见问题与反馈渠道</p>
           </div>
         </div>
-        <Link
-          href="/chat"
-          className="px-3.5 py-1.5 rounded-xl bg-[#2563EB] hover:bg-blue-500 text-white text-xs font-medium transition-colors shrink-0"
-        >
-          进入工作台
-        </Link>
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1 text-[11px]">
+            <button
+              type="button"
+              onClick={() => {
+                const next = darkMode ? "light" : "dark";
+                localStorage.setItem("nexusrag_theme", next);
+                setDarkMode(next === "dark");
+              }}
+              className={`px-2 py-1 rounded-lg border transition-colors border-slate-300 dark:border-slate-700 ${subtleText}`}
+              aria-label="切换明暗主题"
+              title="切换主题"
+            >
+              {darkMode ? "浅色" : "深色"}
+            </button>
+            {(["zh", "en"] as const).map((lang) => (
+              <button
+                key={lang}
+                type="button"
+                onClick={() => setLanguage(lang)}
+                className={`px-2 py-1 rounded-lg border transition-colors ${
+                  language === lang
+                    ? "bg-[#2563EB] border-[#2563EB] text-white"
+                    : `border-slate-300 dark:border-slate-700 ${subtleText}`
+                }`}
+              >
+                {lang === "zh" ? "中文" : "EN"}
+              </button>
+            ))}
+          </div>
+          <Link
+            href="/chat"
+            className="px-3.5 py-1.5 rounded-xl bg-[#2563EB] hover:bg-blue-500 text-white text-xs font-medium transition-colors shrink-0"
+          >
+            进入工作台
+          </Link>
+        </div>
       </header>
 
       <main className="flex-1 overflow-y-auto p-4 md:p-8 max-w-3xl w-full mx-auto space-y-6">
@@ -168,7 +204,7 @@ export default function PublicHelpPage() {
           </h2>
           <ol className="list-decimal list-inside space-y-1.5 text-xs leading-relaxed">
             <li>创建知识库：进入「知识库管理」，点击「新建知识库」（可在高级配置中调整分块参数）。</li>
-            <li>上传文档：支持 .pdf / .docx / .md / .txt / .csv / .json，单文件 ≤ 10MB，支持批量拖拽上传。</li>
+            <li>上传文档：支持 .pdf / .docx / .md / .txt / .csv / .json；单文件 ≤ 10MB 直接上传，10MB–100MB 自动分片续传（中断可继续），支持批量拖拽上传。</li>
             <li>等待索引：文档状态从「排队中」流转到「已就绪」后即可检索；大文档会实时显示向量化进度，可随时取消。</li>
             <li>开始提问：在「智能问答」页选择知识库并提问，回答附带引用角标可点击溯源。</li>
             <li>调试与评估：在「检索调试」页可查看三路检索得分、标注相关性并沉淀 Precision@K / MRR 评估。</li>
@@ -226,8 +262,9 @@ export default function PublicHelpPage() {
           <h2 className="text-sm font-semibold">忘记密码怎么办</h2>
           <ol className="list-decimal list-inside space-y-1.5 text-xs leading-relaxed">
             <li>先确认账号未被临时锁定：连续登录失败 5 次会锁定 15 分钟，等待后自动解锁。</li>
-            <li>如确认忘记密码，请联系团队所有者/管理员在「管理控制台 → 用户管理」中重置密码。</li>
-            <li>重置后系统会生成一次性临时密码，请登录后立即在「个人中心」修改为自己的密码。</li>
+            <li>若注册时填写了邮箱且平台已配置邮件服务：在登录页点击「忘记密码」，输入用户名或邮箱获取重置链接。</li>
+            <li>否则请联系团队所有者/管理员在「团队成员」页重置你的登录密码；全局管理员也可在「管理控制台 → 用户管理」中重置（生成一次性临时密码）。</li>
+            <li>通过临时密码或管理员提供的密码登录后，请立即在「个人中心 → 修改密码」改为自己的密码。</li>
             <li>无法联系管理员时，可发邮件至
               <a href="mailto:support@nexusrag.app" className="text-[#2563EB] hover:underline mx-0.5">support@nexusrag.app</a>
               并附上用户名与注册时间。

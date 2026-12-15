@@ -15,21 +15,30 @@ export default function LoginPage() {
   const containerRef = useRef<HTMLDivElement>(null);
 
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
-  const [authForm, setAuthForm] = useState({ username: "", password: "", confirmPassword: "" });
+  const [authForm, setAuthForm] = useState({ username: "", password: "", confirmPassword: "", email: "" });
+  const [redirectTo, setRedirectTo] = useState("/chat");
   const [authError, setAuthErrorState] = useState("");
   /** 校验类错误点「重试」无意义，仅服务端错误显示重试按钮（中等 #8） */
   const [authErrorIsServer, setAuthErrorIsServer] = useState(false);
-  const [touched, setTouched] = useState({ username: false, password: false, confirmPassword: false });
+  const [touched, setTouched] = useState({ username: false, password: false, confirmPassword: false, email: false });
   const [submitting, setSubmitting] = useState(false);
   const [coldStartHint, setColdStartHint] = useState(false);
   /** 团队邀请码（通过邀请链接进入时自动切到注册并携带） */
   const [inviteCode, setInviteCode] = useState("");
 
   useEffect(() => {
-    const invite = new URLSearchParams(window.location.search).get("invite");
+    const params = new URLSearchParams(window.location.search);
+    const invite = params.get("invite");
     if (invite) {
       setInviteCode(invite);
       setAuthMode("register");
+    }
+    if (params.get("mode") === "register") {
+      setAuthMode("register");
+    }
+    const redirect = params.get("redirect");
+    if (redirect && redirect.startsWith("/") && !redirect.startsWith("//")) {
+      setRedirectTo(redirect);
     }
   }, []);
 
@@ -43,9 +52,21 @@ export default function LoginPage() {
     const user = localStorage.getItem("nexusrag_user");
     if (user && (token || mode === "cookie")) {
       setUsername(user);
-      router.replace("/chat");
+      const paramRedirect = new URLSearchParams(window.location.search).get("redirect");
+      const target =
+        paramRedirect && paramRedirect.startsWith("/") && !paramRedirect.startsWith("//")
+          ? paramRedirect
+          : redirectTo;
+      router.replace(target);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [router, setUsername]);
+
+  const emailValue = authForm.email.trim();
+  const emailInvalid =
+    touched.email &&
+    emailValue.length > 0 &&
+    (emailValue.length > 128 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(emailValue));
 
   const usernameInvalid = touched.username && authForm.username.trim().length < 2;
   const passwordInvalid = touched.password && authForm.password.length < 4;
@@ -74,7 +95,7 @@ export default function LoginPage() {
 
   async function handleAuth(e: React.FormEvent) {
     e.preventDefault();
-    setTouched({ username: true, password: true, confirmPassword: true });
+    setTouched({ username: true, password: true, confirmPassword: true, email: true });
     // 注册模式直接走 6 位强度校验，避免先弹出「至少 4 位」的矛盾提示（中等 #8）
     if (authMode === "login" && (authForm.username.trim().length < 2 || authForm.password.length < 4)) {
       setAuthError("请输入至少 2 位用户名和 4 位密码", false);
@@ -94,6 +115,10 @@ export default function LoginPage() {
         setAuthError("两次输入的密码不一致", false);
         return;
       }
+      if (emailValue && (emailValue.length > 128 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(emailValue))) {
+        setAuthError("邮箱格式不正确或超过 128 个字符", false);
+        return;
+      }
     }
 
     setAuthError("", false);
@@ -104,10 +129,10 @@ export default function LoginPage() {
       const res =
         authMode === "login"
           ? await api.login(authForm.username.trim(), authForm.password)
-          : await api.register(authForm.username.trim(), authForm.password, inviteCode || undefined);
+          : await api.register(authForm.username.trim(), authForm.password, inviteCode || undefined, emailValue || undefined);
       localStorage.setItem("nexusrag_user", res.username);
       setUsername(res.username);
-      router.replace("/chat");
+      router.replace(redirectTo);
     } catch (err: unknown) {
       let message = err instanceof Error ? err.message : "认证失败，请稍后重试";
       // P2-9：登录失败时说明锁定与恢复方式，避免用户只看到剩余次数
@@ -133,8 +158,8 @@ export default function LoginPage() {
     setAuthMode(mode);
     setAuthErrorState("");
     setAuthErrorIsServer(false);
-    setAuthForm({ username: "", password: "", confirmPassword: "" });
-    setTouched({ username: false, password: false, confirmPassword: false });
+    setAuthForm({ username: "", password: "", confirmPassword: "", email: "" });
+    setTouched({ username: false, password: false, confirmPassword: false, email: false });
   }
 
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -320,6 +345,36 @@ export default function LoginPage() {
             )}
           </div>
 
+          {authMode === "register" && (
+            <div className="space-y-1">
+              <label htmlFor="auth-email" className="text-xs font-medium text-slate-300">
+                邮箱（可选，用于找回密码）
+              </label>
+              <input
+                id="auth-email"
+                name="email"
+                type="email"
+                autoComplete="email"
+                value={authForm.email}
+                maxLength={128}
+                onBlur={() => setTouched((t) => ({ ...t, email: true }))}
+                onChange={(e) => {
+                  setAuthForm({ ...authForm, email: e.target.value });
+                  if (authError) setAuthError("", false);
+                }}
+                placeholder="name@company.com"
+                className={`w-full h-12 px-4 text-sm rounded-xl bg-[#090D16]/80 border transition-colors focus:outline-none ${
+                  emailInvalid
+                    ? "border-[#DC2626] focus:border-[#DC2626]"
+                    : "border-slate-700/80 focus:border-[#2563EB]"
+                }`}
+              />
+              {emailInvalid && (
+                <p className="text-[11px] text-red-400">邮箱格式不正确或超过 128 个字符</p>
+              )}
+            </div>
+          )}
+
           {/* C-3：注册模式确认密码 */}
           {authMode === "register" && (
             <div className="space-y-1">
@@ -366,6 +421,22 @@ export default function LoginPage() {
                 <AlertCircle className="w-4 h-4 shrink-0" />
                 <span>{authError}</span>
               </div>
+              {authMode === "login" && (usernameInvalid || passwordInvalid) && (
+                <span className="text-[11px] text-red-400">
+                  {usernameInvalid ? "用户名至少 2 位" : "密码至少 4 位"}
+                </span>
+              )}
+              {authMode === "register" && (usernameInvalid || passwordInvalid || confirmInvalid || emailInvalid) && (
+                <span className="text-[11px] text-red-400">
+                  {usernameInvalid
+                    ? "用户名至少 2 位"
+                    : emailInvalid
+                    ? "邮箱格式不正确"
+                    : confirmInvalid
+                    ? "两次密码不一致"
+                    : "密码至少 6 位且含字母和数字"}
+                </span>
+              )}
               {authErrorIsServer && (
                 <button
                   type="submit"
@@ -416,7 +487,7 @@ export default function LoginPage() {
           </div>
           {authMode === "login" && (
             <p className="text-[10px] text-slate-500 text-center">
-              安全提示：连续登录失败 5 次将临时锁定 15 分钟，锁定结束后可自动重试；忘记密码可由管理员在控制台重置。
+              安全提示：连续登录失败 5 次将临时锁定 15 分钟，锁定结束后可自动重试；忘记密码可通过「忘记密码」尝试邮件找回，或联系团队所有者/管理员在「团队成员」页重置。
             </p>
           )}
         </form>
