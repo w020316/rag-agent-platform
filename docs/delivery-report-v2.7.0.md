@@ -121,7 +121,13 @@
 | 项目 | 结果 |
 | --- | --- |
 | 前端构建（`npm run build`，含 TypeScript 类型检查） | 通过：`Compiled successfully`，类型检查与 19 个静态路由生成均成功 |
+| 前端静态导出（`STATIC_EXPORT=true npm run build`，Render 静态站构建命令） | 通过，产物输出至 `frontend/out` |
 | 后端单测（`mvn test`，含 `QueryRewriterTest`） | 通过：13 个测试类共 40 条用例全部通过（含新增 `QueryRewriterTest` 7 条），0 失败 0 错误 |
+
+部署（2026-12-17 16:07 commit `eed2739` 推送 `origin/master`，Render `autoDeploy` 生效）：
+- 前端：Render 静态站 `nexusrag-app` 与 Vercel `rag-agent-platform-ten` 均已发布 v2.7.0（`/chat` 引用的 workspace layout chunk 含 `v2.7.0` 版本公告）。
+- 后端：`rag-agent-backend` 已切换新版本——新增路由 `GET /api/auth/reset-password/validate?token=probe-not-a-real-token` 返回 `200 {"code":200,"message":"success","data":{"valid":false,"reason":"invalid"}}`（旧版无该映射）；`/api/health` 返回 `200 {"status":"UP","db":"UP"}`。
+- 说明：本轮已完成编译、静态导出、单测与线上部署指纹验证；未使用测试账号执行云端浏览器端到端回归，上线后建议按第六节路径复测。
 
 ## 六、建议复测路径
 
