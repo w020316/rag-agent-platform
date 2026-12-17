@@ -381,6 +381,13 @@ public class AdminController {
         }
         int affected = 0;
         List<String> skipped = new java.util.ArrayList<>();
+        List<Long> affectedIds = new java.util.ArrayList<>();
+        List<String> affectedNames = new java.util.ArrayList<>();
+        String actionLabel = switch (action) {
+            case "delete" -> "删除账号";
+            case "disable" -> "禁用账号";
+            default -> "启用账号";
+        };
         for (Long id : req.getIds()) {
             if (id == null) continue;
             SysUser target = userMapper.selectById(id);
@@ -425,6 +432,9 @@ public class AdminController {
                         jdbcTemplate.update("DELETE FROM tenant_invite WHERE tenant_id = ?", tenantId);
                     }
                     userMapper.deleteById(id);
+                    auditService.log("USER_DELETE", "USER", id,
+                            "批量删除用户「" + target.getUsername() + "」（租户 " + target.getTenantId()
+                                    + (lastMember ? "，并清理租户数据）" : "，保留团队数据）"));
                 } else {
                     boolean disabled = "disable".equals(action);
                     if (disabled && "admin".equalsIgnoreCase(target.getRole()) && enabledAdminCount() <= 1) {
@@ -435,13 +445,22 @@ public class AdminController {
                     update.setId(id);
                     update.setDisabled(disabled);
                     userMapper.updateById(update);
+                    auditService.log(disabled ? "USER_DISABLE" : "USER_ENABLE", "USER", id,
+                            "批量" + (disabled ? "禁用" : "启用") + "用户「" + target.getUsername() + "」");
                 }
                 affected++;
+                affectedIds.add(id);
+                affectedNames.add(target.getUsername());
             } catch (Exception e) {
                 skipped.add(target.getUsername() + "：" + e.getMessage());
             }
         }
-        auditService.log("USER_BATCH", "USER", req.getIds().size(), "批量 " + action + "，成功 " + affected + "，跳过 " + skipped.size());
+        String affectedIdText = affectedIds.isEmpty() ? "0"
+                : affectedIds.stream().limit(20).map(String::valueOf)
+                        .collect(java.util.stream.Collectors.joining(","));
+        String summary = "批量" + actionLabel + "：成功 " + affected + "，跳过 " + skipped.size()
+                + (affectedNames.isEmpty() ? "" : "（成功对象：" + String.join("、", affectedNames) + "）");
+        auditService.log("USER_BATCH", "USER", affectedIdText, summary);
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("affected", affected);
         data.put("skipped", skipped);
@@ -636,20 +655,40 @@ public class AdminController {
         return ApiResponse.ok(data);
     }
 
-    /** 重置用户密码：生成随机临时密码返回给管理员（M-3 忘记密码的兜底通道） */
+    @Data
+    public static class ResetPasswordReq {
+        /** 可选：管理员自定义新密码；留空则生成一次性临时密码 */
+        private String password;
+    }
+
+    /** 重置用户密码：支持管理员指定新密码，留空则生成含字母与数字的随机临时密码 */
     @PostMapping("/users/{id}/reset-password")
-    public ApiResponse<Map<String, Object>> resetPassword(@PathVariable Long id) {
+    public ApiResponse<Map<String, Object>> resetPassword(@PathVariable Long id,
+                                                          @RequestBody(required = false) ResetPasswordReq req) {
         requireAdmin();
         SysUser user = userMapper.selectById(id);
         if (user == null) {
             throw new BizException(404, "用户不存在");
         }
-        String tempPassword = "nxr-" + UUID.randomUUID().toString().substring(0, 8);
+        boolean custom = req != null && req.getPassword() != null && !req.getPassword().isBlank();
+        String newPassword;
+        if (custom) {
+            com.ragagent.auth.AuthController.validatePasswordStrength(req.getPassword());
+            newPassword = req.getPassword();
+        } else {
+            newPassword = "Nxr-" + UUID.randomUUID().toString().replace("-", "").substring(0, 7) + "9";
+        }
         SysUser update = new SysUser();
         update.setId(id);
-        update.setPasswordHash(passwordEncoder.encode(tempPassword));
+        update.setPasswordHash(passwordEncoder.encode(newPassword));
         userMapper.updateById(update);
-        auditService.log("USER_RESET_PASSWORD", "USER", id, "重置用户「" + user.getUsername() + "」的密码");
-        return ApiResponse.ok(Map.of("username", user.getUsername(), "tempPassword", tempPassword));
+        jdbcTemplate.update("UPDATE sys_session SET revoked = TRUE WHERE user_id = ?", id);
+        auditService.log("USER_RESET_PASSWORD", "USER", id,
+                (custom ? "按管理员指定密码重置用户「" : "重置用户「") + user.getUsername() + "」的密码");
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("username", user.getUsername());
+        data.put("tempPassword", custom ? null : newPassword);
+        data.put("custom", custom);
+        return ApiResponse.ok(data);
     }
 }

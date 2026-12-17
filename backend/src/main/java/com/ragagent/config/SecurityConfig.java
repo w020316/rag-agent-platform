@@ -1,6 +1,7 @@
 package com.ragagent.config;
 
 import com.ragagent.security.JwtAuthFilter;
+import com.ragagent.security.RateLimitFilter;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
@@ -27,6 +28,7 @@ public class SecurityConfig {
     private final JwtAuthFilter jwtAuthFilter;
     private final com.ragagent.security.ApiKeyAuthFilter apiKeyAuthFilter;
     private final com.ragagent.security.TenantWriteGuardFilter tenantWriteGuardFilter;
+    private final RuntimeConfigService runtimeConfigService;
 
     @Value("${app.cors.allowed-origins:http://localhost:3000,http://127.0.0.1:3000,https://rag-agent-platform-ten.vercel.app,https://nexusrag-app.onrender.com,https://rag-agent-frontend-s1h4.onrender.com,https://*.edgeone.app}")
     private String allowedOrigins;
@@ -46,12 +48,14 @@ public class SecurityConfig {
                         })
                 )
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/api/health", "/actuator/health", "/api/auth/**", "/api/share/**").permitAll()
+                        .requestMatchers("/api/health", "/actuator/health", "/actuator/health/**", "/api/auth/**", "/api/share/**").permitAll()
                         .anyRequest().authenticated()
                 )
                 .addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class)
                 .addFilterBefore(apiKeyAuthFilter, JwtAuthFilter.class)
-                .addFilterAfter(tenantWriteGuardFilter, JwtAuthFilter.class);
+                .addFilterAfter(tenantWriteGuardFilter, JwtAuthFilter.class)
+                // 限流必须位于 JwtAuthFilter 之后，执行时 TenantContext 才已注入
+                .addFilterAfter(new RateLimitFilter(runtimeConfigService), JwtAuthFilter.class);
         return http.build();
     }
 
@@ -68,7 +72,8 @@ public class SecurityConfig {
         config.setAllowedOriginPatterns(List.of(allowedOrigins.split(",")));
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         config.setAllowedHeaders(List.of("*"));
-        config.setExposedHeaders(List.of("X-Request-Id"));
+        config.setExposedHeaders(List.of("X-Request-Id", "X-RateLimit-Limit", "X-RateLimit-Remaining",
+                "X-RateLimit-Reset", "Retry-After"));
         config.setAllowCredentials(true);
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/**", config);

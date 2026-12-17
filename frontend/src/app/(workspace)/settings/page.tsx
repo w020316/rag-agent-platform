@@ -22,6 +22,58 @@ const AVATAR_EMOJI: Record<string, string> = {
   star: "⭐",
 };
 
+const AUDIT_ACTION_LABELS: Record<string, string> = {
+  USER_RESET_PASSWORD: "重置密码",
+  USER_DISABLE: "禁用账号",
+  USER_ENABLE: "启用账号",
+  USER_DELETE: "删除账号",
+  USER_ROLE_CHANGE: "角色变更",
+  USER_BATCH: "批量用户治理",
+  TENANT_DELETE: "删除租户",
+  TENANT_INVITE_CREATE: "生成邀请码",
+  TENANT_INVITE_REVOKE: "撤销邀请码",
+  TENANT_MEMBER_ROLE: "成员角色变更",
+  TENANT_MEMBER_REMOVE: "移除成员",
+  TENANT_MEMBER_RESET_PASSWORD: "重置成员密码",
+  TENANT_OWNERSHIP_TRANSFER: "转让所有权",
+  TENANT_LEAVE: "退出团队",
+  KB_DELETE: "删除知识库",
+  DOC_BATCH_DELETE: "批量删除文档",
+  SYSTEM_CONFIG: "系统配置",
+};
+
+const AUDIT_ACTION_LABELS_EN: Record<string, string> = {
+  USER_RESET_PASSWORD: "Reset password",
+  USER_DISABLE: "Disable account",
+  USER_ENABLE: "Enable account",
+  USER_DELETE: "Delete account",
+  USER_ROLE_CHANGE: "Role change",
+  USER_BATCH: "Batch user action",
+  TENANT_DELETE: "Delete tenant",
+  TENANT_INVITE_CREATE: "Create invite",
+  TENANT_INVITE_REVOKE: "Revoke invite",
+  TENANT_MEMBER_ROLE: "Member role change",
+  TENANT_MEMBER_REMOVE: "Remove member",
+  TENANT_MEMBER_RESET_PASSWORD: "Reset member password",
+  TENANT_OWNERSHIP_TRANSFER: "Transfer ownership",
+  TENANT_LEAVE: "Leave team",
+  KB_DELETE: "Delete knowledge base",
+  DOC_BATCH_DELETE: "Batch delete documents",
+  SYSTEM_CONFIG: "System config",
+};
+
+function normalizeAuditDetail(action: string, detail?: string | null): string {
+  if (!detail) return "";
+  let text = detail;
+  if (action === "USER_BATCH" || action.startsWith("USER_BATCH")) {
+    text = text
+      .replace(/批量\s*delete/gi, "批量删除")
+      .replace(/批量\s*disable/gi, "批量禁用")
+      .replace(/批量\s*enable/gi, "批量启用");
+  }
+  return text;
+}
+
 export default function SettingsPage() {
   const router = useRouter();
   const { darkMode, username, setUsername, setProfileDisplay, language, setLanguage, setSidebarOpen, showToast, logout } =
@@ -60,6 +112,7 @@ export default function SettingsPage() {
   const [creatingKey, setCreatingKey] = useState(false);
   const [keyNameError, setKeyNameError] = useState("");
   const [plainKey, setPlainKey] = useState<string | null>(null);
+  const [plainKeyId, setPlainKeyId] = useState<number | null>(null);
   const [copiedPlain, setCopiedPlain] = useState(false);
   const [revokeTarget, setRevokeTarget] = useState<ApiKeyItem | null>(null);
   /** 永久删除已吊销 Key */
@@ -340,6 +393,7 @@ export default function SettingsPage() {
     try {
       const res = await api.createApiKey(newKeyName.trim());
       setPlainKey(res.apiKey);
+      setPlainKeyId(res.id);
       setCopiedPlain(false);
       setNewKeyName("");
       await loadKeys();
@@ -357,6 +411,11 @@ export default function SettingsPage() {
     try {
       await api.revokeApiKey(id);
       await loadKeys();
+      // B22：吊销的正是当前展示明文的 Key 时立即收起明文区，不再等到刷新页面
+      if (plainKeyId === id) {
+        setPlainKey(null);
+        setPlainKeyId(null);
+      }
       showToast("API Key 已吊销", "success");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "吊销失败");
@@ -371,6 +430,10 @@ export default function SettingsPage() {
     try {
       await api.purgeApiKey(id);
       await loadKeys();
+      if (plainKeyId === id) {
+        setPlainKey(null);
+        setPlainKeyId(null);
+      }
       showToast("API Key 已删除", "success");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "删除 API Key 失败");
@@ -405,6 +468,11 @@ export default function SettingsPage() {
       ? { user: "User", admin: "Admin", OWNER: "Owner", ADMIN: "Admin", MEMBER: "Member", VIEWER: "Viewer" }
       : { user: "普通用户", admin: "管理员", OWNER: "所有者", ADMIN: "管理员", MEMBER: "成员", VIEWER: "只读成员" };
     return (role && map[role]) || role || "-";
+  }
+
+  function auditActionLabel(action: string): string {
+    if (language === "en") return AUDIT_ACTION_LABELS_EN[action] ?? AUDIT_ACTION_LABELS[action] ?? action;
+    return AUDIT_ACTION_LABELS[action] ?? action;
   }
 
   const cliSessions = sessions.filter((s) => isCliUserAgent(s.userAgent));
@@ -559,8 +627,9 @@ export default function SettingsPage() {
               </div>
               <div className="flex items-center justify-between">
                 <span className={`text-[11px] ${subtleText}`}>
-                  租户 ID：{profile?.tenantId ?? "-"} · 全局角色：{roleLabel(profile?.role)}
-                  {profile?.tenantRole ? ` · 团队角色：${roleLabel(profile.tenantRole)}` : ""}
+                  <span>{`租户 ID：${profile?.tenantId ?? "-"}`}</span>
+                  <span>{` · 全局角色：${roleLabel(profile?.role)}`}</span>
+                  {profile?.tenantRole ? <span>{` · 团队角色：${roleLabel(profile.tenantRole)}`}</span> : null}
                 </span>
                 <button
                   type="button"
@@ -665,6 +734,11 @@ export default function SettingsPage() {
                   </button>
                 </div>
               </div>
+              <p className={`text-[11px] ${subtleText}`}>
+                {sessions.length > 0
+                  ? `共 ${sessions.length} 个最近 30 天内创建的登录会话（每页显示 ${SESSION_PAGE_SIZE} 条，可分类筛选并翻页查看）；更早创建的会话不再显示。`
+                  : "仅展示最近 30 天内创建的登录会话；已退出或过期的设备不会出现在列表中。"}
+              </p>
               {sessions.length > 0 && (
                 <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="设备类型筛选">
                   {(
@@ -693,7 +767,7 @@ export default function SettingsPage() {
                           : "border-slate-300 dark:border-slate-700 hover:border-[#2563EB]/60"
                       }`}
                     >
-                      {label}（{count}）
+                      {`${label}（${count}）`}
                     </button>
                   ))}
                 </div>
@@ -723,7 +797,7 @@ export default function SettingsPage() {
                           )}
                         </div>
                         <div className={`text-[11px] mt-0.5 tabular-nums ${subtleText}`}>
-                          IP {s.ip || "-"} · 最近活跃 {formatDateTime(s.lastSeenAt)} · 登录于 {formatDateTime(s.createdAt)}
+                          {`IP ${s.ip || "-"} · 最近活跃 ${formatDateTime(s.lastSeenAt)} · 登录于 ${formatDateTime(s.createdAt)}`}
                         </div>
                       </div>
                       {!s.current && (
@@ -774,8 +848,10 @@ export default function SettingsPage() {
                   {auditLogs.slice(0, 10).map((log) => (
                     <div key={log.id} className="text-[11px] flex items-start justify-between gap-3">
                       <span className="min-w-0">
-                        <span className="font-medium">{log.action}</span>
-                        <span className={`ml-1.5 ${subtleText}`}>{log.detail || "-"}</span>
+                        <span className="font-medium">{auditActionLabel(log.action)}</span>
+                        <span className={`ml-1.5 ${subtleText}`}>
+                          {normalizeAuditDetail(log.action, log.detail) || "-"}
+                        </span>
                       </span>
                       <span className={`shrink-0 tabular-nums ${subtleText}`}>
                         {formatDateTime(log.createdAt)}

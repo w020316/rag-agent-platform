@@ -13,7 +13,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="zh-CN" suppressHydrationWarning>
-      <body className="antialiased bg-zinc-950 text-zinc-100 min-h-screen">
+      <body className="antialiased bg-[var(--surface-canvas)] text-[var(--text-primary)] min-h-screen">
         {children}
       </body>
     </html>

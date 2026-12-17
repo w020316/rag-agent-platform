@@ -192,6 +192,92 @@ const EXACT_PATTERNS: Array<[RegExp, string]> = [
   [/^重置「(.+)」的登录密码$/, "Reset password for \"$1\""],
   [/^角色：(.+) · 过期：(.+)$/, "Role: $1 · Expires: $2"],
   [/^删除评估用例$/, "Delete evaluation case"],
+  /* ===== v2.6.0 体验测试修复新增 ===== */
+  [/^1 个分片$/, "1 chunk"],
+  [/^1 个文档$/, "1 document"],
+  [/^1 份文档$/, "1 document"],
+  [/^1 个文件$/, "1 file"],
+  [/^1 个知识库$/, "1 KB"],
+  [/^· 链接有效期至 (.+)$/, "· Link expires $1"],
+  [/^只读分享 · 共 (\d+) 条消息$/, "Read-only share · $1 message(s)"],
+  [/^工具调用（(\d+)）$/, "Tool calls ($1)"],
+  [/^\[(\d+)\] ([^·]+?) · 分块 #(\d+) · 相关度 ([\d.]+)$/, "[$1] $2 · Chunk #$3 · Relevance $4"],
+  [/^\[(\d+)\] 分块 #(\d+) · 相关度 ([\d.]+)$/, "[$1] Chunk #$2 · Relevance $3"],
+  [/^正在唤醒后端服务（首次冷启动约需 30–60 秒），已等待 (\d+) 秒，请勿关闭页面\.\.\.$/, "Waking up the backend (cold start takes about 30–60s); waited $1s — please keep this page open..."],
+  [/^（已等待 (\d+) 秒）$/, "(waited $1s)"],
+  [/^批量上传完成：成功 (\d+)\/(\d+) 个文件$/, "Batch upload complete: $1/$2 files succeeded"],
+  [/^已导出 (\d+) 条文档记录（(.+)，时间列已标注为 (.+)）$/, "Exported $1 document records ($2; time column labeled $3)"],
+  [/^「(.+)」文档列表（筛选 (\d+)\/(\d+)）$/, "\"$1\" documents (filtered $2/$3)"],
+  [/^文档列表（筛选 (\d+)\/(\d+)）$/, "Documents (filtered $1/$2)"],
+  [/^邀请邮件已发送至 (.+)$/, "Invite email sent to $1"],
+  [/^邀请码已生成：(.+)（(.+)）$/, "Invite code created: $1 ($2)"],
+  [/^邀请码已生成：(.+)$/, "Invite code created: $1"],
+  [/^未找到与「(.+)」匹配的成员$/, "No members match \"$1\""],
+  [/^调整 (.+) 的租户角色$/, "Change tenant role of $1"],
+  [/^重置成员 (.+) 的密码$/, "Reset password for member $1"],
+  [/^移除成员 (.+)$/, "Remove member $1"],
+  [/^· 邮箱：(.+)$/, "· Email: $1"],
+  [/^· 部门：(.+)$/, "· Department: $1"],
+  [/^· 备注：(.+)$/, "· Note: $1"],
+  [/^调用超时需在 1000 到 60000 毫秒之间，当前值：(.+)$/, "Timeout must be between 1000 and 60000 ms; current value: $1"],
+  [/^启用工具 (.+)$/, "Enable tool $1"],
+  [/^禁用工具 (.+)$/, "Disable tool $1"],
+  [/^注销工具 (.+)$/, "Deregister tool $1"],
+  [/^批量回归完成：(\d+) 条问题（知识库：(.+)）$/, "Batch regression complete: $1 questions (KB: $2)"],
+  [/^已导出 (\d+) 条评估记录（(.+)，时间按本地时区 (.+)），文件：(.+)（浏览器默认下载目录）$/, "Exported $1 evaluation records ($2, local timezone $3) to $4 (browser download folder)"],
+  [/^已导出 (\d+) 条审计记录（时间按本地时区 (.+)）：(.+)（浏览器默认下载目录）$/, "Exported $1 audit records (local timezone $2): $3 (browser download folder)"],
+  [/^已导出 (\d+) 个用户（时间按本地时区 (.+)）：(.+)（浏览器默认下载目录）$/, "Exported $1 users (local timezone $2): $3 (browser download folder)"],
+  [/^用户「(.+)」密码已重置为自定义密码$/, "Password reset to a custom password for \"$1\""],
+  [/^(\d+) 分钟$/, "$1 min"],
+  [/^调整 (.+) 的角色$/, "Change role of $1"],
+  [/^选择用户 (.+)$/, "Select user $1"],
+  [/^删除用户 (.+)$/, "Delete user $1"],
+  [/^将重置用户「(.+)」的密码，该用户当前登录会话可能失效。此操作立即生效并写入审计日志。$/, "Reset password for \"$1\"? Current sessions may become invalid. Takes effect immediately and is audit-logged."],
+  [/^用户「(.+)」的密码已更新为自定义密码，请通知该用户使用新密码登录。$/, "Password for \"$1\" has been updated to the custom password — ask the user to sign in with it."],
+  [/^标签最多 16 个字符（当前 (\d+) 个），请缩短后保存$/, "Tag can be at most 16 characters (currently $1) — shorten it before saving"],
+  [/^对话 #(\d+)$/, "Conversation #$1"],
+  [/^文件夹「(.+)」已创建$/, "Folder \"$1\" created"],
+  [/^文件夹已重命名为「(.+)」$/, "Folder renamed to \"$1\""],
+  [/^文件夹「(.+)」已删除，其中的会话已移出$/, "Folder \"$1\" deleted; its conversations were ungrouped"],
+  [/^(\d+) 个工具可用（内置 (\d+) · MCP (\d+)，已禁用 (\d+)）$/, "$1 tools available (built-in $2 · MCP $3, $4 disabled)"],
+  [/^(\d+) 个工具可用（内置 (\d+) · MCP (\d+)）$/, "$1 tools available (built-in $2 · MCP $3)"],
+  [/^浏览器拦截了打印窗口，已改为下载打印版文件 (.+)；在浏览器中打开后按 Ctrl\+P 即可另存为 PDF$/, "The browser blocked the print popup, so the print-ready file $1 was downloaded instead; open it and press Ctrl+P to save as PDF"],
+  [/^已导出 (.+)（已保存到浏览器默认下载目录）$/, "Exported $1 (saved to browser download folder)"],
+  [/^共 (\d+) 个最近 30 天内创建的登录会话（每页显示 (\d+) 条，可分类筛选并翻页查看）；更早创建的会话不再显示。$/, "$1 sign-in sessions created in the last 30 days (showing $2 per page; filter by type and page through); older sessions are no longer shown."],
+  [/^IP (.+) · 最近活跃 (.+) · 登录于 (.+)$/, "IP $1 · Last active $2 · Signed in $3"],
+  [/^租户 ID：(.+)$/, "Tenant ID: $1"],
+  [/^展开完整返回（(\d+) 字符）$/, "Show full response ($1 chars)"],
+  [/^文档 #(\d+)$/, "Document #$1"],
+  [/^· 第 (\d+) 块$/, "· Chunk $1"],
+  [/^会话 #(\d+)$/, "Conversation #$1"],
+  [/^（(\d+) 维）$/, " ($1 dims)"],
+  [/^阈值 ([\d.]+)$/, "Threshold $1"],
+  [/^权重 向量 ([\d.]+) \/ 词法 ([\d.]+)$/, "Weights: vector $1 / lexical $2"],
+  [/^嵌入 (.+)（(\d+) 维）$/, "Embedding $1 ($2 dims)"],
+  [/^嵌入 (.+)$/, "Embedding $1"],
+  [/^重排 外部重排$/, "Rerank: external"],
+  [/^重排 词法兜底$/, "Rerank: lexical fallback"],
+  [/^命中 (\d+)\/(\d+)$/, "Hits $1/$2"],
+  [/^(\d+) 字符 · 约 (\d+) tokens$/, "$1 chars · about $2 tokens"],
+  [/^(\d+) 字符$/, "$1 chars"],
+  [/^服务端标记：(\d+) tokens$/, "Server marker: $1 tokens"],
+  [/^(.+)（点击查看分块与重排详情）$/, "$1 (click to view chunks & rerank details)"],
+  [/^用户「(.+)」的临时密码如下，建议要求该用户登录后立即修改密码：$/, "Temporary password for \"$1\" below — ask the user to change it after signing in:"],
+  [/^启用后用户「(.+)」可正常登录并访问其租户数据。$/, "After enabling, \"$1\" can sign in and access their tenant data."],
+  [/^已为用户「(.+)」生成临时密码$/, "Generated a temporary password for \"$1\""],
+  [/^确定取消分享「(.+)」吗？取消后旧分享链接立即失效，访问者将无法再查看。$/, "Revoke share \"$1\"? The old link stops working immediately and visitors can no longer view it."],
+  [/^确定取消当前会话的分享吗？取消后旧分享链接立即失效，访问者将无法再查看。$/, "Revoke this conversation's share? The old link stops working immediately and visitors can no longer view it."],
+  /* ===== v2.7.0 术语统一（分块 / 分段）===== */
+  [/^(\d+) 个分块$/, "$1 chunks"],
+  [/^共 (\d+) 个分块$/, "$1 chunks total"],
+  [/^已向量化 (\d+) 个分块$/, "$1 chunks vectorized"],
+  [/^1 个分块$/, "1 chunk"],
+  [/^(\d+)\/(\d+) 个分块（(\d+)%） · 预计剩余约 (\d+)s$/, "$1/$2 chunks ($3%) · Est. $4s left"],
+  [/^(\d+)\/(\d+) 个分块（(\d+)%）$/, "$1/$2 chunks ($3%)"],
+  [/^「(.+)」上传成功，正在解析与分块$/, "\"$1\" uploaded — parsing and chunking"],
+  [/^「(.+)」分段上传成功，正在解析与分块$/, "\"$1\" parts uploaded — parsing and chunking"],
+  [/^「(.+)」分段上传失败：(.+)$/, "\"$1\" part upload failed: $2"],
+  [/^向量权重 ([\d.]+) · 词法权重 ([\d.]+)$/, "Vector weight $1 · Lexical weight $2"],
 ];
 
 /** 片段两侧的标点/空白（用于 JSX 文本被插值切成片段时仍能命中文案） */
@@ -314,6 +400,27 @@ function translateAttributes(root: Node) {
   }
 }
 
+/** 记录原始中文标题，切回中文时还原 */
+let titleOriginal = "";
+let titleTranslated = "";
+
+function applyDocumentMeta(language: "zh" | "en") {
+  if (typeof document === "undefined") return;
+  document.documentElement.lang = language === "en" ? "en" : "zh-CN";
+  const current = document.title;
+  if (language === "en") {
+    if (!current || !zhCharRe.test(current)) return;
+    if (current !== titleTranslated) {
+      titleOriginal = current;
+      titleTranslated = replaceZh(current);
+    }
+    if (titleTranslated !== current) document.title = titleTranslated;
+  } else if (titleTranslated && current === titleTranslated && titleOriginal) {
+    document.title = titleOriginal;
+    titleTranslated = "";
+  }
+}
+
 export function AutoTranslate() {
   const language = useWorkspaceStore((s) => s.language);
 
@@ -329,6 +436,7 @@ export function AutoTranslate() {
 
   useLayoutEffect(() => {
     if (typeof window === "undefined") return;
+    applyDocumentMeta(language);
     if (language !== "en") {
       // 切回中文：还原被替换的 DOM 文案，无需刷新页面
       restoreOriginals(document.body);
@@ -394,8 +502,15 @@ export function AutoTranslate() {
       attributeFilter: ["placeholder", "title", "aria-label"],
     });
 
+    // 路由切换时 Next.js 可能把 document.title 重写回中文元数据，监听 head 同步翻译
+    const headObserver = new MutationObserver(() => {
+      applyDocumentMeta(language);
+    });
+    headObserver.observe(document.head, { childList: true, subtree: true, characterData: true });
+
     return () => {
       observer.disconnect();
+      headObserver.disconnect();
       if (timer !== null) window.clearTimeout(timer);
       document.documentElement.removeAttribute("data-lang");
     };

@@ -1,5 +1,7 @@
 import type { Language } from "./i18n";
 import { longDict } from "./i18n-text-long";
+import { v26Dict } from "./i18n-text-v26";
+import { v27Dict } from "./i18n-text-v27";
 
 /**
  * 全站业务文案翻译（缺失功能 #3：完整英文国际化）。
@@ -907,6 +909,8 @@ export const ZH_EN: Record<string, string> = {
   "：在标注过的检索结果中，判断为相关的比例。例如 Top-5 中标注 4 条且 3 条相关，Precision@5 = 3/4 = 0.75，衡量「返回的结果有多少是靠谱的」。": ": fraction of annotated results judged relevant. E.g. 4 annotated in Top-5 with 3 relevant → Precision@5 = 3/4 = 0.75; measures how trustworthy the results are.",
   "沉淀方式：在「检索调试」页执行检索并标注相关性后保存评估；也可在 RAG Traces 表中一键「沉淀」，把线上真实问答转为评估用例（默认把命中分块标注为相关，可复核调整）。": "How to distill: run a search on the Debug page, annotate relevance and save; or one-click \"Distill\" in RAG Traces to turn real Q&A into eval cases (hit chunks default to relevant; review anytime).",
   ...longDict,
+  ...v26Dict,
+  ...v27Dict,
 };
 
 export function translateText(lang: Language, text: string): string {

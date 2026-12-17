@@ -75,4 +75,17 @@ class McpToolRegistryTest {
         assertEquals("{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}}}",
                 registry.getTool(TENANT, "schemaOk").getInputSchema());
     }
+
+    @Test
+    void registerTool_shouldRejectTimeoutOutsideRange() {
+        assertThrows(BizException.class, () ->
+                registry.registerTool(TENANT, "tooShort", "Short", "https://api.example.com/t", "POST", null, 999, null));
+        assertThrows(BizException.class, () ->
+                registry.registerTool(TENANT, "tooLong", "Long", "https://api.example.com/t", "POST", null, 60_001, null));
+
+        registry.registerTool(TENANT, "minOk", "Min", "https://api.example.com/t", "POST", null, 1000, null);
+        registry.registerTool(TENANT, "maxOk", "Max", "https://api.example.com/t", "POST", null, 60_000, null);
+        assertEquals(1000, registry.getTool(TENANT, "minOk").getTimeoutMs());
+        assertEquals(60_000, registry.getTool(TENANT, "maxOk").getTimeoutMs());
+    }
 }

@@ -138,8 +138,10 @@ public class TenantController {
         if ("ADMIN".equals(role) && !principal.isTenantOwner()) {
             throw new BizException(403, "只有租户所有者可以邀请管理员");
         }
-        int hours = req != null && req.getExpiresInHours() != null
-                ? Math.min(Math.max(req.getExpiresInHours(), 1), 168) : 24;
+        int hours = req != null && req.getExpiresInHours() != null ? req.getExpiresInHours() : 24;
+        if (hours < 1 || hours > 168) {
+            throw new BizException(400, "邀请有效期需在 1 到 168 小时之间，当前值：" + hours);
+        }
         String code = randomCode();
         String note = req != null && req.getNote() != null ? req.getNote().trim() : null;
         String department = req != null && req.getDepartment() != null ? req.getDepartment().trim() : null;
@@ -163,11 +165,14 @@ public class TenantController {
         // 缺失功能 #1：邮箱直发邀请。邮件未配置或发送失败时优雅回退到链接分享（emailSent=false）
         boolean emailSent = false;
         String emailError = null;
+        boolean mailConfigured = false;
+        boolean mailAvailable = false;
         if (email != null) {
             var mailSender = mailSenderProvider.getIfAvailable();
-            boolean mailConfigured = mailSender != null && mailHost != null && !mailHost.isBlank();
-            if (mailConfigured) {
-                String inviteLink = publicUrl + "/login?invite=" + code;
+            mailConfigured = mailSender != null && mailHost != null && !mailHost.isBlank();
+            mailAvailable = com.ragagent.auth.MailAvailability.isUsable(mailConfigured);
+            if (mailConfigured && mailAvailable) {
+                String inviteLink = publicUrl + "/register?invite=" + code;
                 try {
                     org.springframework.mail.SimpleMailMessage mail = new org.springframework.mail.SimpleMailMessage();
                     mail.setTo(email);
@@ -180,14 +185,24 @@ public class TenantController {
                             + "打开链接后邀请码会自动带入注册页，设置用户名密码即完成加入。");
                     mailSender.send(mail);
                     emailSent = true;
+                    com.ragagent.auth.MailAvailability.markSuccess();
                 } catch (Exception e) {
                     // 发送失败不阻断邀请创建，前端提示改走链接分享；记录原因便于诊断 SMTP 配置
                     log.warn("邀请邮件发送失败 email={} code={} err={}", email, code, e.getMessage());
+                    com.ragagent.auth.MailAvailability.markFailure();
                     emailError = "邮件发送失败（SMTP 不可用或超时），请复制邀请链接发送给成员";
                 }
+            } else if (mailConfigured) {
+                // 近期已确认 SMTP 不可用：直接快速回退，避免每次生成邀请都阻塞等待超时
+                emailError = "邮件服务当前暂不可用，已生成邀请码，请复制邀请链接发送给成员";
             } else {
-                emailError = "当前未配置邮件服务，请复制邀请链接发送给成员";
+                emailError = "当前未配置邮件服务，已生成邀请码，请复制邀请链接发送给成员";
             }
+        }
+        if (!mailConfigured) {
+            var mailSender = mailSenderProvider.getIfAvailable();
+            mailConfigured = mailSender != null && mailHost != null && !mailHost.isBlank();
+            mailAvailable = com.ragagent.auth.MailAvailability.isUsable(mailConfigured);
         }
 
         Map<String, Object> data = new LinkedHashMap<>();
@@ -200,6 +215,25 @@ public class TenantController {
         data.put("email", email);
         data.put("emailSent", emailSent);
         data.put("emailError", emailError);
+        data.put("mailConfigured", mailConfigured);
+        data.put("mailAvailable", mailAvailable);
+        return ApiResponse.ok(data);
+    }
+
+    /** 邮件服务状态：前端在邀请前即可提示是否支持邮件直发，默认引导复制邀请链接 */
+    @GetMapping("/mail-status")
+    public ApiResponse<Map<String, Object>> mailStatus() {
+        var mailSender = mailSenderProvider.getIfAvailable();
+        boolean configured = mailSender != null && mailHost != null && !mailHost.isBlank();
+        boolean available = com.ragagent.auth.MailAvailability.isUsable(configured);
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("configured", configured);
+        data.put("available", available);
+        data.put("message", !configured
+                ? "当前未配置邮件服务，邀请将生成邀请链接，请复制链接发送给成员"
+                : !available
+                ? "邮件服务当前暂不可用，邀请将生成邀请链接，请复制链接发送给成员"
+                : "邮件服务可用，填写邮箱后将尝试直发邀请邮件");
         return ApiResponse.ok(data);
     }
 

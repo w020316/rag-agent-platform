@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { Activity, Download, Menu, Pencil, Play, RefreshCw, Save, Search, Trash2, X } from "lucide-react";
 import { api, EvalAnnotation, EvalBatch, EvalBatchCompareItem, RagEval, RagTrace, SearchDebugChunk, SearchDebugResponse } from "../../../lib/api";
-import { formatDateTime } from "../../../lib/time";
+import { formatDateTime, formatExportTime, localDateStamp, localTimezoneLabel, toLocalIso } from "../../../lib/time";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
 
@@ -133,6 +133,26 @@ export default function DebugPage() {
   const [traceDetailLoading, setTraceDetailLoading] = useState(false);
   const [traceDetailError, setTraceDetailError] = useState<string | null>(null);
 
+  // 弹窗统一支持 Esc 关闭（Trace 详情 / 批次明细 / 评估编辑），编辑保存中不关闭
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (evalEdit) {
+        if (!evalEditBusy) setEvalEdit(null);
+        return;
+      }
+      if (traceDetail) {
+        setTraceDetail(null);
+        return;
+      }
+      if (batchDetail) {
+        setBatchDetail(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [evalEdit, evalEditBusy, traceDetail, batchDetail]);
+
   async function loadEvals() {
     setEvalsLoading(true);
     try {
@@ -186,17 +206,24 @@ export default function DebugPage() {
       return;
     }
     const normalizedTopK = Math.max(1, Math.min(20, Number(batchTopK) || 5));
+    const runKbId = selectedKbId;
+    const runKbName = knowledgeBases.find((kb) => kb.id === runKbId)?.name;
     setBatchError(null);
     setBatchNotice(null);
     setBatchRunning(true);
     try {
       const res = await api.runEvalBatch({
         name: batchName.trim() || `回归批次 ${new Date().toLocaleString("zh-CN")}`,
-        kbId: selectedKbId,
+        kbId: runKbId,
         topK: normalizedTopK,
         items,
       });
       setBatchName("");
+      // 回归完成后保持原有知识库选择（避免列表刷新/竞态导致选择器回到占位符）
+      const current = useWorkspaceStore.getState();
+      if (current.selectedKbId !== runKbId) {
+        setSelectedKbId(runKbId);
+      }
       await loadBatches();
       if (res?.staleExpectedCount && res.staleExpectedCount > 0) {
         const ids = (res.staleExpectedChunkIds ?? []).slice(0, 10).join(", ");
@@ -204,7 +231,7 @@ export default function DebugPage() {
           `注意：本批次有 ${res.staleExpectedCount} 个期望分块 ID 已不存在（可能因文档重建/删除失效）：${ids}${res.staleExpectedCount > 10 ? " 等" : ""}。这些 ID 不会命中，建议更新评测集后重跑。`
         );
       }
-      showToast(`批量回归完成：${items.length} 条问题`, "success");
+      showToast(`批量回归完成：${items.length} 条问题（知识库：${runKbName ?? `#${runKbId}`}）`, "success");
     } catch (err) {
       setBatchError(err instanceof Error ? err.message : "批量回归失败");
     } finally {
@@ -345,19 +372,31 @@ export default function DebugPage() {
     }
   }
 
-  /** M-10：导出评估历史（JSON / CSV） */
+  /** M-10：导出评估历史（JSON / CSV），时间统一为本地时区并标注时区 */
   function handleExportEvals(format: "json" | "csv") {
     if (evals.length === 0) {
       showToast("暂无评估记录可导出", "error");
       return;
     }
+    const tzLabel = localTimezoneLabel();
+    const stamp = localDateStamp();
     let content: string;
     let mime: string;
     if (format === "json") {
-      content = JSON.stringify(evals, null, 2);
+      const payload = {
+        exportedAt: toLocalIso(new Date()),
+        exportedTimezone: tzLabel,
+        total: evals.length,
+        evaluations: evals.map((e) => ({
+          ...e,
+          createdAt: e.createdAt ? toLocalIso(e.createdAt) : e.createdAt,
+          createdAtLocal: e.createdAt ? formatExportTime(e.createdAt) : null,
+        })),
+      };
+      content = JSON.stringify(payload, null, 2);
       mime = "application/json;charset=utf-8";
     } else {
-      const header = "id,query,topK,precision,mrr,annotated,relevant,createdAt";
+      const header = `id,query,topK,precision,mrr,annotated,relevant,createdAt(本地时间 ${tzLabel})`;
       const rows = evals.map((e) => {
         const annotated = e.annotations?.length ?? 0;
         const relevant = e.annotations?.filter((a) => a.relevant).length ?? 0;
@@ -369,7 +408,7 @@ export default function DebugPage() {
           e.mrr != null ? e.mrr.toFixed(4) : "",
           annotated,
           relevant,
-          e.createdAt,
+          e.createdAt ? formatExportTime(e.createdAt) : "",
         ].join(",");
       });
       content = "\uFEFF" + [header, ...rows].join("\n");
@@ -377,7 +416,7 @@ export default function DebugPage() {
     }
     const blob = new Blob([content], { type: mime });
     const url = URL.createObjectURL(blob);
-    const filename = `nexusrag-evaluations.${format}`;
+    const filename = `nexusrag-evaluations-${stamp}.${format}`;
     const a = document.createElement("a");
     a.href = url;
     a.download = filename;
@@ -386,7 +425,7 @@ export default function DebugPage() {
     a.click();
     document.body.removeChild(a);
     window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
-    showToast(`已导出 ${evals.length} 条评估记录（${format.toUpperCase()}），文件：${filename}（浏览器默认下载目录）`, "success");
+    showToast(`已导出 ${evals.length} 条评估记录（${format.toUpperCase()}，时间按本地时区 ${tzLabel}），文件：${filename}（浏览器默认下载目录）`, "success");
   }
 
   function openEvalEdit(e: RagEval) {
@@ -642,19 +681,20 @@ export default function DebugPage() {
               {appliedConfig && (
                 <div className={`px-3 py-2 rounded-xl border text-[11px] flex flex-wrap items-center gap-x-4 gap-y-1 ${darkMode ? "border-slate-800 bg-[#0F172A]/60" : "border-slate-200 bg-[#F8FAFC]"}`}>
                   <span className={`font-medium ${subtleText}`}>生效参数</span>
-                  <span className="tabular-nums">阈值 {(appliedConfig.minScore ?? 0).toFixed(2)}</span>
+                  <span className="tabular-nums">{`阈值 ${(appliedConfig.minScore ?? 0).toFixed(2)}`}</span>
                   <span className="tabular-nums">
-                    权重 向量 {(appliedConfig.vectorWeight ?? 0).toFixed(2)} / 词法 {(appliedConfig.lexicalWeight ?? 0).toFixed(2)}
+                    {`权重 向量 ${(appliedConfig.vectorWeight ?? 0).toFixed(2)} / 词法 ${(appliedConfig.lexicalWeight ?? 0).toFixed(2)}`}
                   </span>
                   <span>
-                    嵌入 {appliedConfig.embeddingModel ?? "-"}
-                    {appliedConfig.embeddingDimension != null && appliedConfig.embeddingDimension > 0
-                      ? `（${appliedConfig.embeddingDimension} 维）`
-                      : ""}
+                    {`嵌入 ${appliedConfig.embeddingModel ?? "-"}${
+                      appliedConfig.embeddingDimension != null && appliedConfig.embeddingDimension > 0
+                        ? `（${appliedConfig.embeddingDimension} 维）`
+                        : ""
+                    }`}
                   </span>
-                  <span>重排 {appliedConfig.rerankMode === "external" ? "外部重排" : "词法兜底"}</span>
+                  <span>{`重排 ${appliedConfig.rerankMode === "external" ? "外部重排" : "词法兜底"}`}</span>
                   <span className="text-[#2563EB] font-semibold tabular-nums">
-                    命中 {appliedConfig.hitCount ?? 0}/{chunks.length}
+                    {`命中 ${appliedConfig.hitCount ?? 0}/${chunks.length}`}
                   </span>
                 </div>
               )}
@@ -795,7 +835,7 @@ export default function DebugPage() {
                   <tr className={`border-b border-inherit ${subtleText}`}>
                     <th className="py-2.5 pr-4 font-medium">Query</th>
                     <th className="py-2.5 pr-4 font-medium">耗时</th>
-                    <th className="py-2.5 pr-4 font-medium">Token 用量</th>
+                    <th className="py-2.5 pr-4 font-medium" title="由模型供应商返回的 Token 统计；未上报时显示 -">Token 用量</th>
                     <th className="py-2.5 pr-4 font-medium">命中 Chunk IDs</th>
                     <th className="py-2.5 pr-4 font-medium">时间</th>
                     <th className="py-2.5 font-medium">沉淀</th>
@@ -819,7 +859,7 @@ export default function DebugPage() {
                         <td className="py-2.5 pr-4 whitespace-nowrap tabular-nums">
                           {t.latencyMs} ms
                         </td>
-                        <td className="py-2.5 pr-4 whitespace-nowrap tabular-nums">
+                        <td className="py-2.5 pr-4 whitespace-nowrap tabular-nums" title={tokens != null ? undefined : "模型未上报 Token 用量"}>
                           {tokens != null ? tokens : "-"}
                         </td>
                         <td className={`py-2.5 pr-4 tabular-nums ${subtleText}`}>
@@ -907,7 +947,7 @@ export default function DebugPage() {
                 </div>
                 <div className={`grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] tabular-nums ${subtleText}`}>
                   <div>耗时：{traceDetail.latencyMs} ms</div>
-                  <div>
+                  <div title={traceTokenTotal(traceDetail) == null ? "模型未上报 Token 用量，无法统计" : undefined}>
                     Token：{traceTokenTotal(traceDetail) ?? "-"}
                   </div>
                   <div className="truncate" title={traceDetail.conversationTitle ?? undefined}>

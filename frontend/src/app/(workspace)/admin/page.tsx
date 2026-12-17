@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Activity,
   BarChart3,
@@ -21,8 +21,10 @@ import {
   SlidersHorizontal,
   Trash2,
   Users,
+  X,
 } from "lucide-react";
 import { api, AdminHealth, AuditLogItem, TenantRow, TrendPoint } from "../../../lib/api";
+import { formatExportTime, localDateStamp, localTimezoneLabel } from "../../../lib/time";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
 
@@ -52,15 +54,70 @@ const ACTION_LABELS: Record<string, string> = {
   USER_ENABLE: "启用账号",
   USER_DELETE: "删除账号",
   USER_ROLE_CHANGE: "角色变更",
-  KB_DELETE: "删除知识库",
-  DOC_BATCH_DELETE: "批量删除文档",
+  USER_BATCH: "批量用户治理",
+  TENANT_DELETE: "删除租户",
   TENANT_INVITE_CREATE: "生成邀请码",
   TENANT_INVITE_REVOKE: "撤销邀请码",
   TENANT_MEMBER_ROLE: "成员角色变更",
   TENANT_MEMBER_REMOVE: "移除成员",
-  USER_BATCH: "批量用户治理",
+  TENANT_MEMBER_RESET_PASSWORD: "重置成员密码",
+  TENANT_OWNERSHIP_TRANSFER: "转让所有权",
+  TENANT_LEAVE: "退出团队",
+  KB_DELETE: "删除知识库",
+  DOC_BATCH_DELETE: "批量删除文档",
   SYSTEM_CONFIG: "系统配置",
 };
+
+const ACTION_LABELS_EN: Record<string, string> = {
+  USER_RESET_PASSWORD: "Reset password",
+  USER_DISABLE: "Disable account",
+  USER_ENABLE: "Enable account",
+  USER_DELETE: "Delete account",
+  USER_ROLE_CHANGE: "Role change",
+  USER_BATCH: "Batch user action",
+  TENANT_DELETE: "Delete tenant",
+  TENANT_INVITE_CREATE: "Create invite",
+  TENANT_INVITE_REVOKE: "Revoke invite",
+  TENANT_MEMBER_ROLE: "Member role change",
+  TENANT_MEMBER_REMOVE: "Remove member",
+  TENANT_MEMBER_RESET_PASSWORD: "Reset member password",
+  TENANT_OWNERSHIP_TRANSFER: "Transfer ownership",
+  TENANT_LEAVE: "Leave team",
+  KB_DELETE: "Delete knowledge base",
+  DOC_BATCH_DELETE: "Batch delete documents",
+  SYSTEM_CONFIG: "System config",
+};
+
+const TARGET_TYPE_LABELS: Record<string, string> = {
+  USER: "用户",
+  TENANT: "租户",
+  TENANT_INVITE: "邀请码",
+  KNOWLEDGE_BASE: "知识库",
+  KB_DOCUMENT: "文档",
+  CONFIG: "配置",
+};
+
+const TARGET_TYPE_LABELS_EN: Record<string, string> = {
+  USER: "User",
+  TENANT: "Tenant",
+  TENANT_INVITE: "Invite",
+  KNOWLEDGE_BASE: "Knowledge Base",
+  KB_DOCUMENT: "Document",
+  CONFIG: "Config",
+};
+
+/** 历史审计详情可能混入英文动作词（如「批量 delete」），展示与导出时统一为中文 */
+function normalizeAuditDetail(action: string, detail?: string | null): string {
+  if (!detail) return "";
+  let text = detail;
+  if (action === "USER_BATCH" || action.startsWith("USER_BATCH")) {
+    text = text
+      .replace(/批量\s*delete/gi, "批量删除")
+      .replace(/批量\s*disable/gi, "批量禁用")
+      .replace(/批量\s*enable/gi, "批量启用");
+  }
+  return text;
+}
 
 /** 后端时间戳为无时区的 UTC 字符串，展示时转为本地时间 */
 function formatTime(value?: string | null): string {
@@ -136,10 +193,22 @@ export default function AdminPage() {
   const [disableTarget, setDisableTarget] = useState<AdminUser | null>(null);
   const [roleTarget, setRoleTarget] = useState<{ user: AdminUser; nextRole: string } | null>(null);
   const [busyUserId, setBusyUserId] = useState<number | null>(null);
-  const [resetResult, setResetResult] = useState<{ username: string; tempPassword: string } | null>(null);
+  const [resetResult, setResetResult] = useState<{ username: string; tempPassword: string | null; custom?: boolean } | null>(null);
   const [copiedTemp, setCopiedTemp] = useState(false);
+  const [resetPasswordInput, setResetPasswordInput] = useState("");
+  const [resetError, setResetError] = useState("");
+  const [resetBusy, setResetBusy] = useState(false);
+  const [healthInterval, setHealthInterval] = useState<0 | 30 | 60>(30);
+  const [healthUpdatedAt, setHealthUpdatedAt] = useState<string | null>(null);
+  const [healthRefreshing, setHealthRefreshing] = useState(false);
+  const [exportingUsers, setExportingUsers] = useState(false);
+  const usersSeqRef = useRef(0);
+  const tenantsSeqRef = useRef(0);
+  const auditsSeqRef = useRef(0);
+  const trendSeqRef = useRef(0);
 
   async function loadUsers() {
+    const seq = ++usersSeqRef.current;
     setUsersLoading(true);
     setError(null);
     try {
@@ -149,14 +218,16 @@ export default function AdminPage() {
         page,
         size: pageSize,
       });
+      if (seq !== usersSeqRef.current) return;
       setUsers(Array.isArray(res?.items) ? res.items : []);
       setTotal(res?.total ?? 0);
     } catch (err) {
+      if (seq !== usersSeqRef.current) return;
       setError(err instanceof Error ? err.message : "加载用户列表失败");
       setUsers([]);
       setTotal(0);
     } finally {
-      setUsersLoading(false);
+      if (seq === usersSeqRef.current) setUsersLoading(false);
     }
   }
 
@@ -173,18 +244,22 @@ export default function AdminPage() {
   }
 
   async function loadTrend() {
+    const seq = ++trendSeqRef.current;
     setTrendLoading(true);
     try {
       const res = await api.adminTrend(trendDays);
+      if (seq !== trendSeqRef.current) return;
       setTrend(Array.isArray(res) ? res : []);
     } catch {
+      if (seq !== trendSeqRef.current) return;
       setTrend([]);
     } finally {
-      setTrendLoading(false);
+      if (seq === trendSeqRef.current) setTrendLoading(false);
     }
   }
 
   async function loadAudits() {
+    const seq = ++auditsSeqRef.current;
     setAuditLoading(true);
     try {
       const res = await api.adminAuditLogs({
@@ -193,17 +268,20 @@ export default function AdminPage() {
         q: appliedAuditQuery || undefined,
         action: auditAction || undefined,
       });
+      if (seq !== auditsSeqRef.current) return;
       setAudits(Array.isArray(res?.items) ? res.items : []);
       setAuditTotal(res?.total ?? 0);
     } catch {
+      if (seq !== auditsSeqRef.current) return;
       setAudits([]);
       setAuditTotal(0);
     } finally {
-      setAuditLoading(false);
+      if (seq === auditsSeqRef.current) setAuditLoading(false);
     }
   }
 
   async function loadTenants() {
+    const seq = ++tenantsSeqRef.current;
     setTenantsLoading(true);
     setTenantsError(null);
     try {
@@ -212,14 +290,16 @@ export default function AdminPage() {
         page: tenantPage,
         size: 20,
       });
+      if (seq !== tenantsSeqRef.current) return;
       setTenants(Array.isArray(res?.items) ? res.items : []);
       setTenantTotal(res?.total ?? 0);
     } catch (err) {
+      if (seq !== tenantsSeqRef.current) return;
       setTenants([]);
       setTenantTotal(0);
       setTenantsError(err instanceof Error ? err.message : "加载租户列表失败");
     } finally {
-      setTenantsLoading(false);
+      if (seq === tenantsSeqRef.current) setTenantsLoading(false);
     }
   }
 
@@ -243,11 +323,25 @@ export default function AdminPage() {
     }
   }
 
+  async function refreshHealth(silent = false) {
+    if (!silent) setHealthRefreshing(true);
+    try {
+      const h = await api.adminHealth();
+      setHealth(h);
+      setHealthUpdatedAt(new Date().toLocaleTimeString("zh-CN", { hour12: false }));
+    } catch {
+      // 健康探测失败不打断页面
+    } finally {
+      if (!silent) setHealthRefreshing(false);
+    }
+  }
+
   async function loadHealthAndConfig() {
     try {
       const [h, c] = await Promise.all([api.adminHealth(), api.adminConfig()]);
       setHealth(h);
       setConfig(c);
+      setHealthUpdatedAt(new Date().toLocaleTimeString("zh-CN", { hour12: false }));
     } catch {
       // 忽略健康数据加载失败
     }
@@ -289,9 +383,35 @@ export default function AdminPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [role]);
 
+  // 系统健康自动刷新（可配置间隔或关闭）
+  useEffect(() => {
+    if (role !== "admin" || healthInterval === 0) return;
+    const timer = window.setInterval(() => {
+      void refreshHealth(true);
+    }, healthInterval * 1000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [role, healthInterval]);
+
   useEffect(() => {
     setSelectedUserIds((prev) => prev.filter((id) => users.some((u) => u.id === id)));
   }, [users]);
+
+  // 弹窗支持 Esc 关闭（重置密码输入弹窗 / 结果弹窗）
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (resetResult) {
+        setResetResult(null);
+        return;
+      }
+      if (resetTarget && !resetBusy) {
+        setResetTarget(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [resetResult, resetTarget, resetBusy]);
 
   function handleSearch(e?: React.FormEvent) {
     e?.preventDefault();
@@ -324,6 +444,7 @@ export default function AdminPage() {
       loadStats();
       loadTrend();
       loadAudits();
+      loadTenants();
     } catch (err) {
       showToast(err instanceof Error ? err.message : "批量操作失败");
     } finally {
@@ -371,6 +492,17 @@ export default function AdminPage() {
     }
   }
 
+  function actionLabel(action: string): string {
+    if (language === "en") return ACTION_LABELS_EN[action] ?? ACTION_LABELS[action] ?? action;
+    return ACTION_LABELS[action] ?? action;
+  }
+
+  function targetTypeLabel(targetType?: string | null): string {
+    if (!targetType) return "-";
+    if (language === "en") return TARGET_TYPE_LABELS_EN[targetType] ?? TARGET_TYPE_LABELS[targetType] ?? targetType;
+    return TARGET_TYPE_LABELS[targetType] ?? targetType;
+  }
+
   async function handleExportAudits() {
     try {
       const res = await api.adminAuditLogs({
@@ -384,22 +516,25 @@ export default function AdminPage() {
         showToast("暂无可导出的审计记录", "error");
         return;
       }
-      const header = "time,actor,action,targetType,targetId,detail";
+      const tz = localTimezoneLabel();
+      const escapeCsv = (value: unknown) => `"${String(value ?? "").replace(/"/g, '""')}"`;
+      const header = `时间(本地时间 ${tz}),操作人,动作,对象类型,对象ID,详情,动作代码`;
       const rows = list.map((a) =>
         [
-          a.createdAt ?? "",
-          `"${(a.actorName ?? "").replace(/"/g, '""')}"`,
-          a.action,
-          a.targetType ?? "",
-          a.targetId ?? "",
-          `"${(a.detail ?? "").replace(/"/g, '""')}"`,
+          formatExportTime(a.createdAt),
+          escapeCsv(a.actorName ?? ""),
+          escapeCsv(actionLabel(a.action)),
+          escapeCsv(targetTypeLabel(a.targetType)),
+          escapeCsv(a.targetId ?? ""),
+          escapeCsv(normalizeAuditDetail(a.action, a.detail)),
+          escapeCsv(a.action),
         ].join(",")
       );
       const blob = new Blob(["\uFEFF" + [header, ...rows].join("\n")], {
         type: "text/csv;charset=utf-8",
       });
       const url = URL.createObjectURL(blob);
-      const filename = `nexusrag-audit-logs-${new Date().toISOString().slice(0, 10)}.csv`;
+      const filename = `nexusrag-audit-logs-${localDateStamp()}.csv`;
       const a = document.createElement("a");
       a.href = url;
       a.download = filename;
@@ -408,31 +543,108 @@ export default function AdminPage() {
       a.click();
       document.body.removeChild(a);
       window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
-      showToast(`已导出 ${list.length} 条审计记录：${filename}（浏览器默认下载目录）`, "success");
+      showToast(`已导出 ${list.length} 条审计记录（时间按本地时区 ${tz}）：${filename}（浏览器默认下载目录）`, "success");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "导出失败");
     }
   }
 
+  /** 导出用户列表（按当前搜索/角色筛选，分批拉取全量） */
+  async function handleExportUsers() {
+    if (exportingUsers) return;
+    setExportingUsers(true);
+    try {
+      const all: AdminUser[] = [];
+      let exportPage = 1;
+      let exportTotal = Number.POSITIVE_INFINITY;
+      while (all.length < exportTotal && exportPage <= 100) {
+        const res = await api.adminListUsers({
+          q: appliedQuery || undefined,
+          role: roleFilter || undefined,
+          page: exportPage,
+          size: 100,
+        });
+        const items = Array.isArray(res?.items) ? res.items : [];
+        all.push(...items);
+        exportTotal = res?.total ?? all.length;
+        if (items.length === 0) break;
+        exportPage += 1;
+      }
+      if (all.length === 0) {
+        showToast("暂无可导出的用户", "error");
+        return;
+      }
+      const tz = localTimezoneLabel();
+      const escapeCsv = (value: unknown) => `"${String(value ?? "").replace(/"/g, '""')}"`;
+      const header = `ID,用户名,邮箱,全局角色,状态,租户ID,最后登录(本地时间 ${tz}),创建时间(本地时间 ${tz})`;
+      const rows = all.map((u) =>
+        [
+          u.id,
+          escapeCsv(u.username),
+          escapeCsv(u.email ?? ""),
+          escapeCsv(roleLabel(u.role)),
+          escapeCsv(u.disabled ? "已禁用" : "正常"),
+          u.tenantId,
+          formatExportTime(u.lastLoginAt),
+          formatExportTime(u.createdAt),
+        ].join(",")
+      );
+      const blob = new Blob(["\uFEFF" + [header, ...rows].join("\n")], {
+        type: "text/csv;charset=utf-8",
+      });
+      const url = URL.createObjectURL(blob);
+      const filename = `nexusrag-users-${localDateStamp()}.csv`;
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      a.style.display = "none";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      showToast(`已导出 ${all.length} 个用户（时间按本地时区 ${tz}）：${filename}（浏览器默认下载目录）`, "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "导出用户失败");
+    } finally {
+      setExportingUsers(false);
+    }
+  }
+
   async function handleConfirmReset() {
-    if (!resetTarget) return;
+    if (!resetTarget || resetBusy) return;
     const user = resetTarget;
-    setResetTarget(null);
+    const custom = resetPasswordInput.trim();
+    if (custom) {
+      if (custom.length < 6) {
+        setResetError("自定义密码至少需要 6 个字符");
+        return;
+      }
+      if (!/[a-zA-Z]/.test(custom) || !/\d/.test(custom)) {
+        setResetError("自定义密码需同时包含字母和数字");
+        return;
+      }
+    }
+    setResetBusy(true);
+    setResetError("");
     setBusyUserId(user.id);
     try {
-      const res = await api.adminResetPassword(user.id);
+      const res = await api.adminResetPassword(user.id, custom || undefined);
       setCopiedTemp(false);
       setResetResult(res);
+      setResetTarget(null);
+      setResetPasswordInput("");
       loadAudits();
+      showToast(custom ? `用户「${user.username}」密码已重置为自定义密码` : `已为用户「${user.username}」生成临时密码`, "success");
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "重置密码失败");
+      setResetError(err instanceof Error ? err.message : "重置密码失败");
     } finally {
+      setResetBusy(false);
       setBusyUserId(null);
     }
   }
 
   async function handleCopyTempPassword() {
-    if (!resetResult) return;
+    if (!resetResult?.tempPassword) return;
     try {
       await navigator.clipboard.writeText(resetResult.tempPassword);
       setCopiedTemp(true);
@@ -474,6 +686,8 @@ export default function AdminPage() {
       loadStats();
       loadTrend();
       loadAudits();
+      // B1：删除用户可能清理租户，租户视图需同步刷新
+      loadTenants();
     } catch (err) {
       showToast(err instanceof Error ? err.message : "删除用户失败");
     } finally {
@@ -511,7 +725,7 @@ export default function AdminPage() {
       type: "text/csv;charset=utf-8",
     });
     const url = URL.createObjectURL(blob);
-    const filename = `nexusrag-usage-trend-${trendDays}d.csv`;
+    const filename = `nexusrag-usage-trend-${trendDays}d-${localDateStamp()}.csv`;
     const a = document.createElement("a");
     a.href = url;
     a.download = filename;
@@ -706,10 +920,36 @@ export default function AdminPage() {
 
         {/* 系统健康与运行时配置 */}
         <section className={`p-5 rounded-2xl border space-y-4 ${cardBg}`}>
-          <h2 className="text-sm font-semibold flex items-center gap-2">
-            <HeartPulse className="w-4 h-4 text-[#2563EB]" />
-            系统健康与运行时配置
-          </h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold flex items-center gap-2">
+              <HeartPulse className="w-4 h-4 text-[#2563EB]" />
+              系统健康与运行时配置
+            </h2>
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              {healthUpdatedAt && (
+                <span className={`tabular-nums ${subtleText}`}>更新于 {healthUpdatedAt}</span>
+              )}
+              <select
+                value={healthInterval}
+                onChange={(e) => setHealthInterval(Number(e.target.value) as 0 | 30 | 60)}
+                aria-label="健康状态自动刷新间隔"
+                className="px-2 py-1 rounded-lg bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+              >
+                <option value={0}>自动刷新：关闭</option>
+                <option value={30}>每 30 秒自动刷新</option>
+                <option value={60}>每 60 秒自动刷新</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => void refreshHealth()}
+                disabled={healthRefreshing}
+                className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] inline-flex items-center gap-1 disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3 h-3 ${healthRefreshing ? "animate-spin" : ""}`} />
+                刷新健康
+              </button>
+            </div>
+          </div>
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
             <div className={`p-3 rounded-xl border ${darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"}`}>
               <div className={subtleText}>数据库</div>
@@ -856,12 +1096,30 @@ export default function AdminPage() {
             <span className={subtleText}>按天统计（UTC 日界）</span>
           </div>
 
-          {trendLoading ? (
-            <p className={`text-xs py-6 text-center ${subtleText}`}>加载趋势...</p>
+          {trendLoading && trend.length > 0 && (
+            <p className={`text-[11px] flex items-center gap-1.5 ${subtleText}`} role="status">
+              <RefreshCw className="w-3 h-3 animate-spin" />
+              正在切换统计范围...
+            </p>
+          )}
+          {trendLoading && trend.length === 0 ? (
+            <div className="flex gap-2" role="status" aria-label="加载趋势...">
+              <div className="h-28 w-6 rounded bg-slate-500/10 animate-pulse shrink-0" />
+              <div className="flex-1 flex items-end gap-1.5 h-36">
+                {Array.from({ length: 14 }).map((_, idx) => (
+                  <div key={idx} className="flex-1 min-w-[16px] h-28 flex items-end justify-center">
+                    <div
+                      className="w-4 rounded-t bg-slate-500/20 animate-pulse"
+                      style={{ height: `${25 + ((idx * 37) % 65)}%` }}
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
           ) : trend.length === 0 ? (
             <p className={`text-xs py-6 text-center ${subtleText}`}>暂无趋势数据</p>
           ) : (
-            <div className="flex gap-2">
+            <div className={`flex gap-2 transition-opacity ${trendLoading ? "opacity-50" : ""}`}>
               {/* P2-20：补 Y 轴刻度，柱高有可读参照 */}
               <div className={`h-28 flex flex-col justify-between text-[9px] tabular-nums text-right shrink-0 ${subtleText}`}>
                 <span>{trendMax}</span>
@@ -943,8 +1201,9 @@ export default function AdminPage() {
               </button>
             </div>
           )}
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
+          <p className={`text-[11px] md:hidden ${subtleText}`}>左右滑动查看完整列</p>
+          <div className={`overflow-x-auto transition-opacity ${tenantsLoading && tenants.length > 0 ? "opacity-60" : ""}`}>
+            <table className="w-full min-w-[620px] text-left text-xs">
               <thead>
                 <tr className={`border-b border-inherit ${subtleText}`}>
                   <th className="py-2 pr-3 font-medium">租户 ID</th>
@@ -958,10 +1217,14 @@ export default function AdminPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-inherit">
-                {tenantsLoading ? (
-                  <tr>
-                    <td colSpan={8} className={`py-6 text-center ${subtleText}`}>加载租户数据中...</td>
-                  </tr>
+                {tenantsLoading && tenants.length === 0 ? (
+                  Array.from({ length: 4 }).map((_, idx) => (
+                    <tr key={`tenant-skeleton-${idx}`}>
+                      <td colSpan={8} className="py-3">
+                        <span className="block h-3.5 w-full rounded bg-slate-500/20 animate-pulse" />
+                      </td>
+                    </tr>
+                  ))
                 ) : (
                   tenants.map((t) => (
                     <tr key={t.tenantId} className="hover:bg-slate-500/5 transition-colors">
@@ -1030,6 +1293,16 @@ export default function AdminPage() {
               {`用户管理（共 ${total} 人）`}
             </h2>
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleExportUsers()}
+                disabled={exportingUsers || usersLoading}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-[11px] inline-flex items-center gap-1.5 disabled:opacity-50"
+                title="按当前筛选条件导出全部用户（CSV，时间为本地时区）"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {exportingUsers ? "导出中..." : "导出 CSV"}
+              </button>
               <form onSubmit={handleSearch} className="flex items-center gap-1.5">
                 <div className="relative">
                   <Search className={`w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 ${subtleText}`} />
@@ -1097,16 +1370,26 @@ export default function AdminPage() {
             </div>
           )}
 
-          {usersLoading ? (
-            <p className={`text-xs py-4 text-center ${subtleText}`}>加载中...</p>
+          {usersLoading && users.length === 0 ? (
+            <div className="space-y-2.5 py-3" role="status" aria-label="加载用户列表">
+              {Array.from({ length: 5 }).map((_, idx) => (
+                <div key={`user-skeleton-${idx}`} className="flex items-center gap-3">
+                  <span className="h-3.5 w-3.5 rounded bg-slate-500/20 animate-pulse shrink-0" />
+                  <span className="h-3.5 flex-1 rounded bg-slate-500/20 animate-pulse" />
+                  <span className="h-3.5 w-24 rounded bg-slate-500/20 animate-pulse shrink-0" />
+                  <span className="h-3.5 w-16 rounded bg-slate-500/20 animate-pulse shrink-0" />
+                </div>
+              ))}
+            </div>
           ) : users.length === 0 ? (
             <p className={`text-xs py-4 text-center ${subtleText}`}>
               {appliedQuery || roleFilter ? "没有匹配的用户" : "暂无用户数据"}
             </p>
           ) : (
             <>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
+              <p className={`text-[11px] md:hidden ${subtleText}`}>左右滑动查看完整列</p>
+              <div className={`overflow-x-auto transition-opacity ${usersLoading ? "opacity-60" : ""}`}>
+                <table className="w-full min-w-[720px] text-left text-xs">
                   <thead>
                     <tr className={`border-b border-inherit ${subtleText}`}>
                       <th className="py-2.5 pr-2 font-medium">
@@ -1192,10 +1475,14 @@ export default function AdminPage() {
                           <div className="flex items-center gap-1">
                             <button
                               type="button"
-                              onClick={() => setResetTarget(u)}
+                              onClick={() => {
+                                setResetTarget(u);
+                                setResetPasswordInput("");
+                                setResetError("");
+                              }}
                               disabled={busyUserId === u.id}
-                              className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-[11px] inline-flex items-center gap-1 transition-colors disabled:opacity-50"
-                              title={busyUserId === u.id ? "正在处理该账号操作，请稍候" : "重置密码"}
+                              className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-[11px] inline-flex items-center gap-1 transition-colors disabled:opacity-50 whitespace-nowrap"
+                              title={busyUserId === u.id ? "正在处理该账号操作，请稍候" : "重置密码（可自定义或自动生成临时密码）"}
                             >
                               <KeyRound className="w-3 h-3" />
                               重置
@@ -1217,7 +1504,7 @@ export default function AdminPage() {
                               type="button"
                               onClick={() => setDeleteTarget(u)}
                               disabled={busyUserId === u.id || u.role === "admin" || u.username === username}
-                              className="p-1.5 rounded-lg hover:bg-[#DC2626]/15 text-slate-400 hover:text-[#DC2626] transition-colors disabled:opacity-30"
+                              className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#DC2626] hover:text-[#DC2626] text-[11px] inline-flex items-center gap-1 transition-colors disabled:opacity-30 whitespace-nowrap"
                               title={
                                 u.role === "admin"
                                   ? "管理员账号需先降级后才能删除"
@@ -1227,7 +1514,8 @@ export default function AdminPage() {
                               }
                               aria-label={`删除用户 ${u.username}`}
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
+                              <Trash2 className="w-3 h-3" />
+                              删除
                             </button>
                           </div>
                         </td>
@@ -1316,9 +1604,9 @@ export default function AdminPage() {
                 aria-label="按动作筛选审计日志"
               >
                 <option value="">全部动作</option>
-                {Object.entries(ACTION_LABELS).map(([key, label]) => (
+                {Object.keys(ACTION_LABELS).map((key) => (
                   <option key={key} value={key}>
-                    {label}
+                    {actionLabel(key)}
                   </option>
                 ))}
               </select>
@@ -1344,14 +1632,23 @@ export default function AdminPage() {
           <p className={`text-[10px] ${subtleText}`}>
             记录重置密码、启停账号、角色变更、删除知识库/文档、团队邀请等关键操作。
           </p>
-          {auditLoading ? (
-            <p className={`text-xs py-4 text-center ${subtleText}`}>加载中...</p>
+          {auditLoading && audits.length === 0 ? (
+            <div className="space-y-2.5 py-3" role="status" aria-label="加载审计日志">
+              {Array.from({ length: 4 }).map((_, idx) => (
+                <div key={`audit-skeleton-${idx}`} className="flex items-center gap-3">
+                  <span className="h-3.5 w-28 rounded bg-slate-500/20 animate-pulse shrink-0" />
+                  <span className="h-3.5 w-16 rounded bg-slate-500/20 animate-pulse shrink-0" />
+                  <span className="h-3.5 flex-1 rounded bg-slate-500/20 animate-pulse" />
+                </div>
+              ))}
+            </div>
           ) : audits.length === 0 ? (
             <p className={`text-xs py-4 text-center ${subtleText}`}>暂无审计记录</p>
           ) : (
             <>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
+              <p className={`text-[11px] md:hidden ${subtleText}`}>左右滑动查看完整列</p>
+              <div className={`overflow-x-auto transition-opacity ${auditLoading ? "opacity-60" : ""}`}>
+                <table className="w-full min-w-[600px] text-left text-xs">
                   <thead>
                     <tr className={`border-b border-inherit ${subtleText}`}>
                       <th className="py-2 pr-3 font-medium">时间</th>
@@ -1370,15 +1667,18 @@ export default function AdminPage() {
                         <td className="py-2 pr-3">{a.actorName || "-"}</td>
                         <td className="py-2 pr-3">
                           <span className="px-1.5 py-0.5 rounded text-[10px] bg-[#2563EB]/12 text-[#2563EB]">
-                            {ACTION_LABELS[a.action] ?? a.action}
+                            {actionLabel(a.action)}
                           </span>
                         </td>
                         <td className={`py-2 pr-3 whitespace-nowrap ${subtleText}`}>
-                          {a.targetType || "-"}
+                          {targetTypeLabel(a.targetType)}
                           {a.targetId ? ` #${a.targetId}` : ""}
                         </td>
-                        <td className={`py-2 max-w-xs truncate ${subtleText}`} title={a.detail ?? ""}>
-                          {a.detail || "-"}
+                        <td
+                          className={`py-2 max-w-xs truncate ${subtleText}`}
+                          title={normalizeAuditDetail(a.action, a.detail)}
+                        >
+                          {normalizeAuditDetail(a.action, a.detail) || "-"}
                         </td>
                       </tr>
                     ))}
@@ -1454,16 +1754,85 @@ export default function AdminPage() {
         onCancel={() => !tenantDeleteBusy && setTenantDeleteTarget(null)}
       />
 
-      {/* 二次确认：重置密码 */}
-      <ConfirmDialog
-        open={resetTarget != null}
-        title="重置用户密码"
-        description={`将把用户「${resetTarget?.username ?? ""}」的密码重置为一次性临时密码，该用户当前登录会话可能需要重新登录。此操作会立即生效并写入审计日志。`}
-        confirmLabel="确认重置"
-        danger
-        onConfirm={handleConfirmReset}
-        onCancel={() => setResetTarget(null)}
-      />
+      {/* 重置密码：支持自定义密码或自动生成一次性临时密码 */}
+      {resetTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50"
+          onClick={() => !resetBusy && setResetTarget(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="重置用户密码"
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-md rounded-2xl border p-5 space-y-4 shadow-2xl ${cardBg}`}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <h3 className="text-sm font-semibold">重置用户密码</h3>
+              <button
+                type="button"
+                onClick={() => !resetBusy && setResetTarget(null)}
+                disabled={resetBusy}
+                className="p-1.5 rounded-lg hover:bg-slate-500/10 disabled:opacity-40"
+                aria-label="关闭重置密码窗口"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className={`text-xs leading-relaxed ${subtleText}`}>
+              {`将重置用户「${resetTarget.username}」的密码，该用户当前登录会话可能失效。此操作立即生效并写入审计日志。`}
+            </p>
+            <label className="block text-[11px] space-y-1">
+              <span className={subtleText}>自定义密码（可选；留空则自动生成一次性临时密码）</span>
+              <input
+                type="text"
+                autoFocus
+                value={resetPasswordInput}
+                onChange={(e) => {
+                  setResetPasswordInput(e.target.value);
+                  if (resetError) setResetError("");
+                }}
+                disabled={resetBusy}
+                maxLength={64}
+                placeholder="至少 6 位，需同时包含字母和数字"
+                aria-invalid={!!resetError}
+                className={`w-full px-3 py-2 text-sm rounded-xl bg-transparent border focus:outline-none disabled:opacity-50 ${
+                  resetError
+                    ? "border-[#DC2626] focus:border-[#DC2626]"
+                    : "border-slate-300 dark:border-slate-700 focus:border-[#2563EB]"
+                }`}
+              />
+              {resetError ? (
+                <span role="alert" className="block text-[11px] text-[#DC2626]">
+                  {resetError}
+                </span>
+              ) : (
+                <span className={`block text-[10px] ${subtleText}`}>
+                  留空时将生成临时密码并在下一步展示；自定义密码需至少 6 位且同时包含字母和数字。
+                </span>
+              )}
+            </label>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={resetBusy}
+                onClick={() => setResetTarget(null)}
+                className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 disabled:opacity-40"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={resetBusy}
+                onClick={() => void handleConfirmReset()}
+                className="px-4 py-1.5 text-xs font-medium rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white disabled:opacity-50"
+              >
+                {resetBusy ? "重置中..." : "确认重置"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 二次确认：启停账号 */}
       <ConfirmDialog
@@ -1511,33 +1880,52 @@ export default function AdminPage() {
 
       {/* 重置密码结果 */}
       {resetResult && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50">
-          <div className={`w-full max-w-sm rounded-2xl border p-5 space-y-3 shadow-2xl ${cardBg}`}>
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50"
+          onClick={() => setResetResult(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="密码重置结果"
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-sm rounded-2xl border p-5 space-y-3 shadow-2xl ${cardBg}`}
+          >
             <h3 className="text-sm font-semibold">密码已重置</h3>
-            <p className={`text-xs ${subtleText}`}>
-              {`用户「${resetResult.username}」的临时密码如下，建议要求该用户登录后立即修改密码：`}
-            </p>
-            <code className="block p-3 rounded-xl bg-[#2563EB]/10 border border-[#2563EB]/30 font-mono text-sm break-all select-all">
-              {resetResult.tempPassword}
-            </code>
-            <p className={`text-[11px] ${subtleText}`}>
-              有效期建议 24 小时内完成登录并修改；关闭本窗口后不再显示明文。
-            </p>
+            {resetResult.tempPassword ? (
+              <>
+                <p className={`text-xs ${subtleText}`}>
+                  {`用户「${resetResult.username}」的临时密码如下，建议要求该用户登录后立即修改密码：`}
+                </p>
+                <code className="block p-3 rounded-xl bg-[#2563EB]/10 border border-[#2563EB]/30 font-mono text-sm break-all select-all">
+                  {resetResult.tempPassword}
+                </code>
+                <p className={`text-[11px] ${subtleText}`}>
+                  有效期建议 24 小时内完成登录并修改；关闭本窗口后不再显示明文。
+                </p>
+              </>
+            ) : (
+              <p className={`text-xs ${subtleText}`}>
+                {`用户「${resetResult.username}」的密码已更新为自定义密码，请通知该用户使用新密码登录。`}
+              </p>
+            )}
             <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={handleCopyTempPassword}
-                className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-500/10 inline-flex items-center gap-1.5"
-              >
-                {copiedTemp ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                {copiedTemp ? "已复制" : "复制密码"}
-              </button>
+              {resetResult.tempPassword && (
+                <button
+                  type="button"
+                  onClick={handleCopyTempPassword}
+                  className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-500/10 inline-flex items-center gap-1.5"
+                >
+                  {copiedTemp ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedTemp ? "已复制" : "复制密码"}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setResetResult(null)}
                 className="px-4 py-1.5 text-xs font-medium rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white"
               >
-                我已保存
+                {resetResult.tempPassword ? "我已保存" : "关闭"}
               </button>
             </div>
           </div>

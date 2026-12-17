@@ -3,6 +3,20 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { api } from "../../lib/api";
+import { AutoTranslate } from "../../components/AutoTranslate";
+
+function tokenErrorMessage(reason: string): string {
+  switch (reason) {
+    case "missing":
+      return "重置链接缺少 token，请重新发起找回";
+    case "used":
+      return "重置链接已被使用，请重新发起找回";
+    case "expired":
+      return "重置链接已过期（有效期 30 分钟），请重新发起找回";
+    default:
+      return "重置链接无效，请重新发起找回";
+  }
+}
 
 export default function ResetPasswordPage() {
   const [token, setToken] = useState("");
@@ -12,11 +26,37 @@ export default function ResetPasswordPage() {
   const [submitting, setSubmitting] = useState(false);
   const [done, setDone] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [checking, setChecking] = useState(true);
+  const [linkInvalid, setLinkInvalid] = useState(false);
 
   useEffect(() => {
     const t = new URLSearchParams(window.location.search).get("token") || "";
     setToken(t);
-    if (!t) setError("重置链接缺少 token，请重新发起找回");
+    if (!t) {
+      setLinkInvalid(true);
+      setError(tokenErrorMessage("missing"));
+      setChecking(false);
+      return;
+    }
+    let cancelled = false;
+    api
+      .validateResetToken(t)
+      .then((res) => {
+        if (cancelled) return;
+        if (!res.valid) {
+          setLinkInvalid(true);
+          setError(tokenErrorMessage(res.reason));
+        }
+      })
+      .catch(() => {
+        // 预校验网络失败不阻断提交：用户仍可点击重置，由后端做最终校验
+      })
+      .finally(() => {
+        if (!cancelled) setChecking(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   async function handleSubmit(e: React.FormEvent) {
@@ -55,8 +95,24 @@ export default function ResetPasswordPage() {
               返回登录
             </Link>
           </div>
+        ) : checking ? (
+          <p className="text-xs text-slate-400 py-4" aria-busy="true">
+            正在验证重置链接...
+          </p>
+        ) : linkInvalid ? (
+          <div className="space-y-4">
+            <p className="text-xs text-red-400" role="alert">
+              {error ?? "重置链接无效，请重新发起找回"}
+            </p>
+            <Link
+              href="/forgot"
+              className="inline-block px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-blue-500 text-white text-sm font-medium"
+            >
+              重新发起找回
+            </Link>
+          </div>
         ) : (
-          <form onSubmit={handleSubmit} className="space-y-3">
+          <form onSubmit={handleSubmit} className="space-y-3" noValidate>
             <div className="space-y-1">
               <input
                 type="password"
@@ -103,6 +159,7 @@ export default function ResetPasswordPage() {
           </form>
         )}
       </div>
+      <AutoTranslate />
     </div>
   );
 }

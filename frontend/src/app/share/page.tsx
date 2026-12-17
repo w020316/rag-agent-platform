@@ -2,10 +2,11 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
-import { AlertCircle, MessageSquare, Sparkles } from "lucide-react";
+import { AlertCircle, MessageSquare, Sparkles, X } from "lucide-react";
 import { api, Citation, ToolCallEvent } from "../../lib/api";
 import { formatDateTime } from "../../lib/time";
 import { MarkdownView } from "../../components/MarkdownView";
+import { AutoTranslate } from "../../components/AutoTranslate";
 import { loadStoredTheme, resolveDark } from "../../stores/useWorkspaceStore";
 
 interface SharedMessage {
@@ -28,6 +29,15 @@ export default function SharedConversationPage() {
   const [password, setPassword] = useState("");
   const [needPassword, setNeedPassword] = useState(false);
   const [passwordError, setPasswordError] = useState("");
+  const [previewCitation, setPreviewCitation] = useState<Citation | null>(null);
+
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") setPreviewCitation(null);
+    }
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   useEffect(() => {
     setDarkMode(resolveDark(loadStoredTheme()));
@@ -36,6 +46,10 @@ export default function SharedConversationPage() {
     media.addEventListener("change", onChange);
     return () => media.removeEventListener("change", onChange);
   }, []);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", darkMode);
+  }, [darkMode]);
 
   useEffect(() => {
     const t = new URLSearchParams(window.location.search).get("token");
@@ -145,17 +159,23 @@ export default function SharedConversationPage() {
         {!loading && !error && !needPassword && (
           <>
             <div className={`px-4 py-3 rounded-xl border text-[11px] ${cardBg} ${subtleText}`}>
-              只读分享 · 共 {messages.length} 条消息
-              {exportedAt ? ` · 创建于 ${formatDateTime(exportedAt)}` : ""}
-              {expiresAt ? ` · 链接有效期至 ${formatDateTime(expiresAt)}` : " · 链接永久有效"}
+              <span>{`只读分享 · 共 ${messages.length} 条消息`}</span>
+              {exportedAt ? <span>{` · 创建于 ${formatDateTime(exportedAt)}`}</span> : null}
+              {expiresAt ? (
+                <span>{` · 链接有效期至 ${formatDateTime(expiresAt)}`}</span>
+              ) : (
+                <span> · 链接永久有效</span>
+              )}
             </div>
-            <div className={`px-4 py-3 rounded-xl border text-[11px] leading-relaxed ${cardBg} ${subtleText}`}>
-              隐私提示：本页内容由分享者主动公开，可能包含企业内部信息，请勿转发到公开渠道。
-              如发现敏感信息被误分享，请联系分享者取消分享，或通过
-              <a href="mailto:support@nexusrag.app" className="text-[#2563EB] hover:underline mx-0.5">
-                support@nexusrag.app
-              </a>
-              联系平台处理。
+            <div className={`px-4 py-3 rounded-xl border text-[11px] leading-relaxed space-y-1 ${cardBg} ${subtleText}`}>
+              <p>隐私提示：本页内容由分享者主动公开，可能包含企业内部信息，请勿转发到公开渠道。</p>
+              <p>
+                如发现敏感信息被误分享，请联系分享者取消分享，或通过
+                <a href="mailto:support@nexusrag.app" className="text-[#2563EB] hover:underline mx-0.5">
+                  support@nexusrag.app
+                </a>
+                联系平台处理。
+              </p>
             </div>
             {messages.map((m, idx) => (
               <div
@@ -168,11 +188,18 @@ export default function SharedConversationPage() {
                   <MessageSquare className="w-3.5 h-3.5" />
                   {m.role === "user" ? "用户" : "Nexus 助手"}
                 </div>
-                <MarkdownView content={m.content} citations={m.citations} />
+                <MarkdownView
+                  content={m.content}
+                  citations={m.citations}
+                  onCitationClick={(num) => {
+                    const c = m.citations?.[num - 1];
+                    if (c) setPreviewCitation(c);
+                  }}
+                />
                 {m.toolCalls && m.toolCalls.length > 0 && (
                   <details className={`mt-3 pt-2 border-t border-inherit text-[11px] ${subtleText}`}>
                     <summary className="cursor-pointer font-medium select-none">
-                      工具调用（{m.toolCalls.length}）
+                      {`工具调用（${m.toolCalls.length}）`}
                     </summary>
                     <div className="mt-1.5 space-y-1.5">
                       {m.toolCalls.map((tc, ti) => (
@@ -197,9 +224,15 @@ export default function SharedConversationPage() {
                   <div className={`mt-3 pt-2 border-t border-inherit text-[11px] space-y-1 ${subtleText}`}>
                     <div className="font-medium">参考来源</div>
                     {m.citations.map((c, ci) => (
-                      <div key={`${c.chunkId}-${ci}`} className="truncate">
-                        [{ci + 1}] {c.fileName ? `${c.fileName} · ` : ""}分块 #{c.chunkId} · 相关度 {c.score.toFixed(4)}
-                      </div>
+                      <button
+                        key={`${c.chunkId}-${ci}`}
+                        type="button"
+                        onClick={() => setPreviewCitation(c)}
+                        className="block w-full text-left truncate rounded-md px-1 -mx-1 hover:text-[#2563EB] hover:bg-[#2563EB]/5 transition-colors"
+                        title="点击查看引用原文"
+                      >
+                        {`[${ci + 1}] ${c.fileName ? `${c.fileName} · ` : ""}分块 #${c.chunkIndex != null ? c.chunkIndex + 1 : c.chunkId} · 相关度 ${c.score.toFixed(4)}`}
+                      </button>
                     ))}
                   </div>
                 )}
@@ -211,6 +244,48 @@ export default function SharedConversationPage() {
           </>
         )}
       </div>
+      {previewCitation && (
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-[1px]"
+          onClick={() => setPreviewCitation(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="文档分块预览"
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-md h-full p-5 border-l flex flex-col gap-4 overflow-y-auto shadow-2xl ${cardBg}`}
+          >
+            <div className="flex items-center justify-between border-b border-inherit pb-3">
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold break-all">
+                  {previewCitation.fileName || `文档 #${previewCitation.docId}`}
+                </h3>
+                <p className={`text-[11px] ${subtleText}`}>
+                  {previewCitation.fileName ? `文档 #${previewCitation.docId} · ` : ""}
+                  {previewCitation.chunkIndex != null
+                    ? `第 ${previewCitation.chunkIndex + 1} 块`
+                    : `Chunk #${previewCitation.chunkId}`}
+                  {" · Score "}
+                  {previewCitation.score.toFixed(4)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewCitation(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-500/10 shrink-0"
+                aria-label="关闭分块预览"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="text-xs leading-relaxed flex-1">
+              <MarkdownView content={previewCitation.content} />
+            </div>
+          </div>
+        </div>
+      )}
+      <AutoTranslate />
     </div>
   );
 }

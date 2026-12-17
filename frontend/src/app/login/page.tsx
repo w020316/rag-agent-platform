@@ -26,6 +26,9 @@ export default function LoginPage() {
   const [coldStartHint, setColdStartHint] = useState(false);
   /** 团队邀请码（通过邀请链接进入时自动切到注册并携带） */
   const [inviteCode, setInviteCode] = useState("");
+  /** 会话过期后再跳转登录页时展示明确提示，避免静默跳转 */
+  const [expiredNotice, setExpiredNotice] = useState(false);
+  const [capsLock, setCapsLock] = useState(false);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -37,6 +40,7 @@ export default function LoginPage() {
     if (params.get("mode") === "register") {
       setAuthMode("register");
     }
+    setExpiredNotice(params.get("expired") === "1");
     const redirect = params.get("redirect");
     if (redirect && redirect.startsWith("/") && !redirect.startsWith("//")) {
       setRedirectTo(redirect);
@@ -79,7 +83,7 @@ export default function LoginPage() {
     (emailValue.length > 128 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(emailValue));
 
   const usernameInvalid = touched.username && authForm.username.trim().length < 2;
-  const passwordInvalid = touched.password && authForm.password.length < 4;
+  const passwordInvalid = touched.password && authForm.password.length === 0;
   const registerPasswordError =
     authMode === "register" && touched.password && authForm.password.length > 0
       ? passwordStrengthError(authForm.password)
@@ -112,7 +116,7 @@ export default function LoginPage() {
     setTouched({ username: true, password: true, confirmPassword: true, email: true });
     // 字段级校验错误已在输入框下方就地展示，避免顶部错误条重复提示
     if (authMode === "login") {
-      if (authForm.username.trim().length < 2 || authForm.password.length < 4) {
+      if (authForm.username.trim().length < 2 || authForm.password.length === 0) {
         setAuthError("", false);
         return;
       }
@@ -257,6 +261,18 @@ export default function LoginPage() {
           </div>
         </div>
 
+        {expiredNotice && (
+          <div role="alert" className="flex items-center gap-2 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-300">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>登录已过期，请重新登录后继续操作。</span>
+          </div>
+        )}
+        {redirectTo !== "/chat" && (
+          <div className="p-3 rounded-xl bg-[#2563EB]/10 border border-[#2563EB]/30 text-[11px] text-blue-300">
+            登录成功后将返回原页面：<code className="font-mono">{redirectTo}</code>
+          </div>
+        )}
+
         {/* Tab switch */}
         <div className="grid grid-cols-2 p-1 rounded-xl bg-[#0F172A] border border-slate-800">
           <button
@@ -327,7 +343,15 @@ export default function LoginPage() {
               type="password"
               autoComplete={authMode === "login" ? "current-password" : "new-password"}
               value={authForm.password}
-              onBlur={() => setTouched((t) => ({ ...t, password: true }))}
+              onBlur={() => {
+                setTouched((t) => ({ ...t, password: true }));
+                setCapsLock(false);
+              }}
+              onKeyUp={(e) => {
+                if (typeof e.getModifierState === "function") {
+                  setCapsLock(e.getModifierState("CapsLock"));
+                }
+              }}
               onChange={(e) => {
                 setAuthForm({ ...authForm, password: e.target.value });
                 if (authError) setAuthError("", false);
@@ -344,9 +368,12 @@ export default function LoginPage() {
                 {registerPasswordError
                   ? registerPasswordError
                   : authMode === "register"
-                  ? "密码至少需要 6 位"
-                  : "密码至少需要 4 位（新注册账号为 6 位以上且含字母和数字）"}
+                  ? "密码至少需要 6 位，且同时包含字母和数字"
+                  : "请输入密码"}
               </p>
+            )}
+            {capsLock && (
+              <p className="text-[11px] text-amber-500">大写锁定已开启，请输入时注意大小写</p>
             )}
             {authMode === "register" && authForm.password.length > 0 && (
               <div className="flex items-center gap-2">
@@ -427,7 +454,7 @@ export default function LoginPage() {
           {coldStartHint && submitting && (
             <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-300 space-y-1.5">
               <p>
-                服务响应较慢（可能是首次冷启动，约需 30–60 秒），已等待 {elapsed} 秒，正在继续处理，请勿关闭页面...
+                正在唤醒后端服务（首次冷启动约需 30–60 秒），已等待 {elapsed} 秒，请勿关闭页面...
               </p>
               <div className="w-full h-1 rounded-full bg-amber-500/20 overflow-hidden">
                 <div className="h-full w-1/3 rounded-full bg-amber-400 animate-indeterminate" />
@@ -487,7 +514,7 @@ export default function LoginPage() {
               </>
             ) : (
               <span className="w-full text-center">
-                密码要求：至少 6 位且同时包含字母和数字
+                密码要求：至少 6 位，且同时包含字母和数字
               </span>
             )}
           </div>

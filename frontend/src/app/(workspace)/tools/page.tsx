@@ -80,7 +80,8 @@ function textToHeaders(text: string): Record<string, string> | undefined {
 }
 
 export default function McpToolsPage() {
-  const { darkMode, setSidebarOpen, showToast } = useWorkspaceStore();
+  const { darkMode, tenantRole, setSidebarOpen, showToast } = useWorkspaceStore();
+  const isViewer = tenantRole === "VIEWER";
 
   const [tools, setTools] = useState<McpTool[]>([]);
   const [loading, setLoading] = useState(true);
@@ -154,6 +155,10 @@ export default function McpToolsPage() {
     const headerLines = headersText.trim();
     if (headerLines && headerLines.split("\n").some((l) => l.trim() && !l.includes(":"))) {
       setFormError("请求头格式不正确：每行应为「Key: Value」");
+      return;
+    }
+    if (!Number.isFinite(timeoutMs) || timeoutMs < 1000 || timeoutMs > 60000) {
+      setFormError(`调用超时需在 1000 到 60000 毫秒之间，当前值：${Number.isFinite(timeoutMs) ? timeoutMs : "无效"}`);
       return;
     }
     // 参数 Schema 校验：必须为合法 JSON 对象（JSON Schema）
@@ -377,8 +382,16 @@ export default function McpToolsPage() {
           </div>
         </div>
         <button
-          onClick={handleOpenCreate}
-          className="px-3.5 py-2 rounded-xl bg-[#2563EB] hover:bg-blue-500 text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
+          onClick={() => {
+            if (isViewer) {
+              showToast("只读成员模式无法注册工具", "error");
+              return;
+            }
+            handleOpenCreate();
+          }}
+          disabled={isViewer}
+          title={isViewer ? "只读成员模式无法注册工具" : "注册 MCP 工具"}
+          className="px-3.5 py-2 rounded-xl bg-[#2563EB] hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
         >
           <Plus className="w-4 h-4" />
           <span>注册工具</span>
@@ -501,11 +514,22 @@ export default function McpToolsPage() {
                     max={60000}
                     step={1000}
                     value={timeoutMs}
-                    onChange={(e) =>
-                      setTimeoutMs(Math.min(60000, Math.max(1000, Number(e.target.value) || 10000)))
-                    }
-                    className="w-48 px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB] tabular-nums"
+                    aria-invalid={!Number.isFinite(timeoutMs) || timeoutMs < 1000 || timeoutMs > 60000}
+                    onChange={(e) => {
+                      setTimeoutMs(Number(e.target.value));
+                      if (formError) setFormError(null);
+                    }}
+                    className={`w-48 px-3 py-2 text-sm rounded-xl bg-transparent border focus:outline-none tabular-nums ${
+                      !Number.isFinite(timeoutMs) || timeoutMs < 1000 || timeoutMs > 60000
+                        ? "border-[#DC2626] focus:border-[#DC2626]"
+                        : "border-slate-300 dark:border-slate-700 focus:border-[#2563EB]"
+                    }`}
                   />
+                  {(!Number.isFinite(timeoutMs) || timeoutMs < 1000 || timeoutMs > 60000) && (
+                    <span className="block text-[11px] text-[#DC2626]">
+                      调用超时需在 1000–60000 毫秒之间，超出范围将无法保存
+                    </span>
+                  )}
                 </label>
               </div>
             )}
@@ -537,7 +561,7 @@ export default function McpToolsPage() {
 
         <div className="space-y-2.5">
           <h2 className={`text-[11px] font-semibold uppercase tracking-wider ${subtleText}`}>
-            已注册工具 ({tools.length})
+            {`已注册工具 (${tools.length})`}
           </h2>
           {loading ? (
             <div className={`p-6 rounded-2xl border text-xs text-center ${cardBg} ${subtleText}`}>
@@ -545,7 +569,9 @@ export default function McpToolsPage() {
             </div>
           ) : tools.length === 0 ? (
             <div className={`p-6 rounded-2xl border text-xs text-center ${cardBg} ${subtleText}`}>
-              暂无已注册的 MCP 工具，点击右上角「注册工具」添加。工具按租户隔离，仅本租户可见。
+              {isViewer
+                ? "暂无已注册的 MCP 工具（只读成员模式无法注册工具）。工具按租户隔离，仅本租户可见。"
+                : "暂无已注册的 MCP 工具，点击右上角「注册工具」添加。工具按租户隔离，仅本租户可见。"}
             </div>
           ) : (
             <div className="space-y-2.5">
@@ -604,25 +630,27 @@ export default function McpToolsPage() {
                     <button
                       type="button"
                       onClick={() => handleToggleEnabled(tool)}
-                      disabled={togglingName === tool.name}
-                      className={`p-2 rounded-lg transition-colors disabled:opacity-50 ${
+                      disabled={isViewer || togglingName === tool.name}
+                      className={`p-2 rounded-lg transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
                         tool.enabled === false
                           ? "text-slate-400 hover:bg-[#059669]/15 hover:text-[#059669]"
                           : "text-[#059669] hover:bg-slate-500/10"
                       }`}
                       aria-label={`${tool.enabled === false ? "启用" : "禁用"}工具 ${tool.name}`}
-                      title={tool.enabled === false ? "启用工具" : "禁用工具"}
+                      title={isViewer ? "只读成员模式无法启停工具" : tool.enabled === false ? "启用工具" : "禁用工具"}
                     >
                       <Power className="w-4 h-4" />
                     </button>
                     <button
                       type="button"
                       onClick={() => handleTest(tool)}
-                      disabled={testingName === tool.name || tool.enabled === false}
-                      className="p-2 rounded-lg hover:bg-[#059669]/15 text-slate-400 hover:text-[#059669] transition-colors disabled:opacity-40"
+                      disabled={isViewer || testingName === tool.name || tool.enabled === false}
+                      className="p-2 rounded-lg hover:bg-[#059669]/15 text-slate-400 hover:text-[#059669] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                       aria-label={`试运行工具 ${tool.name}`}
                       title={
-                        tool.enabled === false
+                        isViewer
+                          ? "只读成员模式无法试运行工具"
+                          : tool.enabled === false
                           ? "工具已禁用，启用后可试运行"
                           : testingName === tool.name
                           ? `正在测试端点，最多等待 ${Math.ceil((tool.timeoutMs ?? 10000) / 1000)} 秒...`
@@ -636,18 +664,20 @@ export default function McpToolsPage() {
                     <button
                       type="button"
                       onClick={() => handleStartEdit(tool)}
-                      className="p-2 rounded-lg hover:bg-[#2563EB]/15 text-slate-400 hover:text-[#2563EB] transition-colors"
+                      disabled={isViewer}
+                      className="p-2 rounded-lg hover:bg-[#2563EB]/15 text-slate-400 hover:text-[#2563EB] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                       aria-label={`编辑工具 ${tool.name}`}
-                      title="编辑工具"
+                      title={isViewer ? "只读成员模式无法编辑工具" : "编辑工具"}
                     >
                       <Pencil className="w-4 h-4" />
                     </button>
                     <button
                       type="button"
                       onClick={() => setDeleteTarget(tool.name)}
-                      className="p-2 rounded-lg hover:bg-[#DC2626]/15 text-slate-400 hover:text-[#DC2626] transition-colors"
+                      disabled={isViewer}
+                      className="p-2 rounded-lg hover:bg-[#DC2626]/15 text-slate-400 hover:text-[#DC2626] transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                       aria-label={`注销工具 ${tool.name}`}
-                      title="注销工具"
+                      title={isViewer ? "只读成员模式无法注销工具" : "注销工具"}
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>

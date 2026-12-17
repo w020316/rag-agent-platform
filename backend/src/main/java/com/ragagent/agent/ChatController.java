@@ -100,10 +100,10 @@ public class ChatController {
         int topK = req.getTopK() != null ? Math.min(Math.max(req.getTopK(), 1), 20) : 4;
 
         String historySection = "";
+        List<Message> recentMessages = new java.util.ArrayList<>();
         if (conversationId != null && req.resolveCarryHistory()) {
             conversationService.getConversation(conversationId, tenantId, userId);
-            List<Message> recentMessages = new java.util.ArrayList<>(
-                    conversationService.loadRecentMessages(conversationId, HISTORY_LIMIT));
+            recentMessages.addAll(conversationService.loadRecentMessages(conversationId, HISTORY_LIMIT));
             // 重新生成：旧助手回答不应再进入上下文，否则模型会复述上一次回答
             if (!req.resolvePersistUserMessage() && !recentMessages.isEmpty()
                     && "assistant".equals(recentMessages.get(recentMessages.size() - 1).getRole())) {
@@ -114,6 +114,15 @@ public class ChatController {
                         .map(m -> ("user".equals(m.getRole()) ? "用户" : "助手") + ": " + m.getContent())
                         .collect(Collectors.joining("\n")) + "\n\n";
             }
+        }
+        // B7：多轮追问检索改写——追问句（如「那它的保修呢」）缺少主语，拼上最近几轮用户问题后再检索/重排
+        String retrievalQuestion = req.getQuestion().trim();
+        if (!recentMessages.isEmpty()) {
+            List<String> priorUserQuestions = recentMessages.stream()
+                    .filter(m -> "user".equals(m.getRole()) && m.getContent() != null)
+                    .map(Message::getContent)
+                    .toList();
+            retrievalQuestion = QueryRewriter.buildRetrievalQuery(req.getQuestion(), priorUserQuestions);
         }
         if (conversationId != null) {
             conversationService.getConversation(conversationId, tenantId, userId);
@@ -141,11 +150,11 @@ public class ChatController {
                 chunks = rawChunks;
             } else {
                 rawChunks = req.getKbId() != null
-                        ? hybridSearchService.search(req.getKbId(), tenantId, req.getQuestion(), topK * 2)
+                        ? hybridSearchService.search(req.getKbId(), tenantId, retrievalQuestion, topK * 2)
                         : List.of();
                 List<RerankService.RerankResult> ranked = rawChunks.isEmpty()
                         ? List.of()
-                        : rerankService.rerank(req.getQuestion(), rawChunks, topK);
+                        : rerankService.rerank(retrievalQuestion, rawChunks, topK);
                 // 相关性阈值过滤：未命中的问题不再塞入无关引用
                 reranked = ranked.stream()
                         .filter(r -> r.getRerankScore() >= minScore)
@@ -253,6 +262,9 @@ public class ChatController {
             meta.put("minScore", minScore);
             meta.put("mode", overviewMode ? "overview" : "retrieval");
             meta.put("citedCount", chunks.size());
+            if (!retrievalQuestion.equals(req.getQuestion().trim())) {
+                meta.put("retrievalQuery", retrievalQuestion);
+            }
             emitter.send(SseEmitter.event().name("meta").data(meta));
         } catch (IOException e) {
             emitter.completeWithError(e);

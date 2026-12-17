@@ -99,7 +99,10 @@ public class McpToolRegistry {
         String normalizedMethod = StringUtils.hasText(method) ? method.trim().toUpperCase() : "POST";
         String normalizedUrl = endpointUrl.trim();
         validateEndpointUrl(normalizedUrl);
-        int normalizedTimeout = timeoutMs != null && timeoutMs >= 1000 && timeoutMs <= 60_000 ? timeoutMs : 10_000;
+        if (timeoutMs != null && (timeoutMs < 1000 || timeoutMs > 60_000)) {
+            throw new BizException(400, "调用超时需在 1000 到 60000 毫秒之间，当前值：" + timeoutMs);
+        }
+        int normalizedTimeout = timeoutMs != null ? timeoutMs : 10_000;
         if (!"GET".equals(normalizedMethod) && !"POST".equals(normalizedMethod)) {
             throw new BizException(400, "MCP 工具仅支持 GET / POST 方法");
         }

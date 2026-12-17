@@ -1,60 +1,130 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { BookOpen, CircleHelp, Code2, MessageSquare, Rocket } from "lucide-react";
+import { BookOpen, CircleHelp, Code2, MessageSquare, Rocket, Search, ThumbsDown, ThumbsUp } from "lucide-react";
 import { loadStoredTheme, resolveDark, useWorkspaceStore, loadStoredLanguage } from "../../stores/useWorkspaceStore";
 import { MarkdownView } from "../../components/MarkdownView";
-import { AutoTranslate } from "../../components/AutoTranslate";
 
-const FAQ = [
+interface FaqItem {
+  zh: { q: string; a: string };
+  en: { q: string; a: string };
+}
+
+const FAQ: FaqItem[] = [
   {
-    q: "为什么我的提问显示「未命中知识库」？",
-    a: "请确认：1) 已在输入框下方选择了知识库；2) 知识库中已有文档且状态为「已就绪」；3) 问题与文档内容相关。系统设置了相关性阈值，与文档无关的问题会拒答而非硬引。",
+    zh: {
+      q: "为什么我的提问显示「未命中知识库」？",
+      a: "请确认：1) 已在输入框下方选择了知识库；2) 知识库中已有文档且状态为「已就绪」；3) 问题与文档内容相关。系统设置了相关性阈值，与文档无关的问题会拒答而非硬引。",
+    },
+    en: {
+      q: "Why does my question show \"no hit in knowledge base\"?",
+      a: "Please confirm: 1) a knowledge base is selected under the composer; 2) it has documents with Ready status; 3) the question is related to the content. A relevance threshold makes off-topic questions refuse to answer rather than fabricate citations.",
+    },
   },
   {
-    q: "上传文档后一直显示「排队中/处理中」？",
-    a: "文档解析、切片、向量化需要时间，取决于文件大小与后端负载（冷启动时更慢）。大文档向量化期间会实时显示已完成的分片数，也可以点击「取消」中止处理；若长时间无进展或显示「失败」，可点击文档行的重建索引按钮重试。",
+    zh: {
+      q: "上传文档后一直显示「排队中/处理中」？",
+      a: "文档解析、分块、向量化需要时间，取决于文件大小与后端负载（冷启动时更慢）。大文档向量化期间会实时显示已完成的分块数，也可以点击「取消」中止处理；若长时间无进展或显示「失败」，可点击文档行的重建索引按钮重试。",
+    },
+    en: {
+      q: "Why is an uploaded document stuck in Queued/Processing?",
+      a: "Parsing, chunking and vectorizing take time depending on file size and backend load (slower during cold start). Large documents show completed chunk counts live and you can click Cancel to abort; if stuck for long or marked Failed, use the row's rebuild-index button to retry.",
+    },
   },
   {
-    q: "登录失败次数限制是什么？",
-    a: "连续登录失败 5 次将临时锁定 15 分钟，锁定结束后可自动重试。忘记密码可通过登录页「忘记密码」用绑定邮箱找回（平台已配置邮件服务时），或联系团队所有者/管理员在「团队成员」页重置密码。",
+    zh: {
+      q: "登录失败次数限制是什么？",
+      a: "连续登录失败 5 次将临时锁定 15 分钟，锁定结束后可自动重试。忘记密码可通过登录页「忘记密码」用绑定邮箱找回（平台已配置邮件服务时），或联系团队所有者/管理员在「团队成员」页重置密码。",
+    },
+    en: {
+      q: "What is the login attempt limit?",
+      a: "5 consecutive failures temporarily lock the account for 15 minutes; it unlocks automatically. Forgot your password? Use Forgot password on the sign-in page with your bound email (when platform mail is available), or ask a team owner/admin to reset it on the Team page.",
+    },
   },
   {
-    q: "如何让外部系统调用平台能力？",
-    a: "在「个人中心 → API Key」创建密钥，第三方以请求头 X-API-Key: nxr_... 调用开放接口，例如 GET /api/kb（知识库列表）、POST /api/chat/stream（流式问答）。明文密钥仅创建时展示一次。",
+    zh: {
+      q: "如何让外部系统调用平台能力？",
+      a: "在「个人中心 → API Key」创建密钥，第三方以请求头 X-API-Key: nxr_... 调用开放接口，例如 GET /api/kb（知识库列表）、POST /api/chat/stream（流式问答）。明文密钥仅创建时展示一次。",
+    },
+    en: {
+      q: "How can external systems call the platform?",
+      a: "Create a key in Profile → API Key; third parties call open endpoints with header X-API-Key: nxr_..., e.g. GET /api/kb (list knowledge bases) or POST /api/chat/stream (streaming Q&A). Plaintext is shown only once at creation.",
+    },
   },
   {
-    q: "MCP 工具调用失败怎么办？",
-    a: "在「MCP 工具」页点击工具卡片的试运行按钮做健康检查，试运行参数会按「参数 Schema」自动生成示例值，可编辑后重跑；结果面板会展示完整响应、耗时与状态。常见原因：端点需要鉴权（请在工具的进阶配置里添加 Authorization 等请求头）、目标服务限流、超时时间过短。注册工具时建议填写参数 Schema（JSON Schema 格式），这样 Agent 在对话中能准确构造调用参数。",
+    zh: {
+      q: "MCP 工具调用失败怎么办？",
+      a: "在「MCP 工具」页点击工具卡片的试运行按钮做健康检查，试运行参数会按「参数 Schema」自动生成示例值，可编辑后重跑；结果面板会展示完整响应、耗时与状态。常见原因：端点需要鉴权（请在工具的进阶配置里添加 Authorization 等请求头）、目标服务限流、超时时间过短。注册工具时建议填写参数 Schema（JSON Schema 格式），这样 Agent 在对话中能准确构造调用参数。",
+    },
+    en: {
+      q: "What if an MCP tool call fails?",
+      a: "Click the test-run button on a tool card for a health check; params are pre-filled from the Parameter Schema and editable before re-running; the result panel shows the full response, latency and status. Common causes: endpoint requires auth (add Authorization headers in advanced config), target service rate limits, or too-short timeout. Fill the Parameter Schema (JSON Schema) at registration so the Agent can construct call args accurately.",
+    },
   },
   {
-    q: "如何注册自定义 MCP 工具？",
-    a: "在「MCP 工具」页点击「注册新工具」，填写工具名称（字母/数字/下划线）、功能描述、接口 URL 与参数 Schema（JSON Schema 格式，可选但强烈建议）。注册后工具卡片支持编辑（名称不可改）、启用/禁用、试运行与删除；只有启用状态的工具才会被 Agent 在对话中调用。",
+    zh: {
+      q: "如何注册自定义 MCP 工具？",
+      a: "在「MCP 工具」页点击「注册新工具」，填写工具名称（字母/数字/下划线）、功能描述、接口 URL 与参数 Schema（JSON Schema 格式，可选但强烈建议）。注册后工具卡片支持编辑（名称不可改）、启用/禁用、试运行与删除；只有启用状态的工具才会被 Agent 在对话中调用。",
+    },
+    en: {
+      q: "How do I register a custom MCP tool?",
+      a: "On the MCP Tools page click Register New Tool, then fill in the tool name (letters/digits/underscore), description, endpoint URL and parameter Schema (JSON Schema format — optional but strongly recommended). Tool cards support edit (name is immutable), enable/disable, test-run and delete; only enabled tools are callable by the Agent.",
+    },
   },
   {
-    q: "引用角标和「参考来源」是什么关系？",
-    a: "回答正文的 [1]、[2] 角标对应下方「参考来源」列表，点击可查看引用原文。若本次回答没有引用知识库内容，页面会明确提示「仅供参考」。",
+    zh: {
+      q: "引用角标和「参考来源」是什么关系？",
+      a: "回答正文的 [1]、[2] 角标对应下方「参考来源」列表，点击可查看引用原文。若本次回答没有引用知识库内容，页面会明确提示「仅供参考」。",
+    },
+    en: {
+      q: "How do citation badges relate to References?",
+      a: "Badges [1], [2] in the answer map to the References list below — click to view the cited source text. Answers that didn't use knowledge-base content are clearly marked \"for reference only\".",
+    },
   },
   {
-    q: "如何邀请同事加入团队？",
-    a: "团队所有者或管理员在「团队成员」页点击「邀请成员」，选择角色与有效期后生成邀请链接；对方通过链接注册即自动加入当前租户，共享知识库与工具。邀请码一次性使用，过期或撤销后立即失效。只读成员可以查看内容但不能创建或修改数据；管理员可以管理成员与邀请。",
+    zh: {
+      q: "如何邀请同事加入团队？",
+      a: "团队所有者或管理员在「团队成员」页点击「邀请成员」，选择角色与有效期后生成邀请链接；对方通过链接注册即自动加入当前租户，共享知识库与工具。邀请码一次性使用，过期或撤销后立即失效。只读成员可以查看内容但不能创建或修改数据；管理员可以管理成员与邀请。",
+    },
+    en: {
+      q: "How do I invite teammates to the team?",
+      a: "Owners/admins click Invite Member on the Team page, pick a role and validity, and generate an invite link; signing up through it joins this tenant and shares knowledge bases & tools. Codes are single-use and expire on deadline or revoke. Viewers can read but not write; admins manage members and invites.",
+    },
   },
   {
-    q: "如何调整检索的 TopK 和相关性阈值？",
-    a: "问答输入框下方的 TopK 下拉可选择每次召回的分块数量（1~20）；点击「高级」展开相关性阈值，调低（0.05~0.15）更容易召回、调高（0.3 以上）更严格。想要精确观察每个分块的得分，请使用「检索调试」页。",
+    zh: {
+      q: "如何调整检索的 TopK 和相关性阈值？",
+      a: "问答输入框下方的 TopK 下拉可选择每次召回的分块数量（1~20）；点击「高级」展开相关性阈值，调低（0.05~0.15）更容易召回、调高（0.3 以上）更严格。想要精确观察每个分块的得分，请使用「检索调试」页。",
+    },
+    en: {
+      q: "How do I adjust retrieval TopK and relevance threshold?",
+      a: "The TopK dropdown under the composer sets how many chunks each retrieval fetches (1–20); click Advanced to reveal the relevance threshold — lower (0.05–0.15) recalls more, higher (0.3+) is stricter. Use the Retrieval Debug page to inspect exact chunk scores.",
+    },
   },
   {
-    q: "账号被禁用或忘记密码怎么办？",
-    a: "账号被禁用后无法登录，请联系全局管理员在「管理控制台 → 用户管理」中启用或重置密码；重置后会生成一次性临时密码，建议登录后立即修改为自己的密码。",
+    zh: {
+      q: "账号被禁用或忘记密码怎么办？",
+      a: "账号被禁用后无法登录，请联系全局管理员在「管理控制台 → 用户管理」中启用或重置密码；重置后会生成一次性临时密码，建议登录后立即修改为自己的密码。",
+    },
+    en: {
+      q: "Account disabled or forgot password?",
+      a: "Disabled accounts cannot sign in — ask a global admin to enable it or reset the password in Admin Console → Users; reset generates a one-time temporary password, so change it right after signing in.",
+    },
   },
   {
-    q: "提问或检索提示「上游模型服务限流」怎么办？",
-    a: "平台使用的模型服务存在每分钟请求数（RPM）配额限制，大文档索引期间更容易触发。请稍等约 1 分钟后重试；持续出现请联系管理员检查模型服务配额。",
+    zh: {
+      q: "提问或检索提示「上游模型服务限流」怎么办？",
+      a: "平台使用的模型服务存在每分钟请求数（RPM）配额限制，大文档索引期间更容易触发。请稍等约 1 分钟后重试；持续出现请联系管理员检查模型服务配额。",
+    },
+    en: {
+      q: "What does \"upstream model rate-limited\" mean?",
+      a: "The model service has a per-minute (RPM) quota, more likely hit during large-document indexing. Wait about a minute and retry; if it persists, ask an admin to check the model service quota.",
+    },
   },
 ];
 
-const API_DOC = [
+const API_DOC_ZH = [
   "### 认证方式",
   "",
   "在「个人中心 → API Key」创建密钥后，所有开放接口通过请求头携带 `X-API-Key`：",
@@ -117,18 +187,186 @@ const API_DOC = [
   "| 403 | 无权限 | 确认账号角色与租户归属，只读成员不可写 |",
   "| 404 | 资源不存在 | 确认知识库/会话 ID 属于当前账号 |",
   "| 409 | 冲突 | 知识库或文档重名，请更换名称 |",
-  "| 429 | 限流 | 登录失败过多或模型 RPM 超限，稍后重试 |",
+  "| 429 | 限流 | 登录失败过多、请求超过每分钟限流或模型 RPM 超限，稍后重试 |",
   "| 503 | 上游模型不可用 | 稍后重试；持续出现请联系管理员检查配额 |",
 ].join("\n");
+
+const API_DOC_EN = [
+  "### Authentication",
+  "",
+  "Create a key in Profile → API Key, then send it in the `X-API-Key` header for every open endpoint:",
+  "",
+  "```bash",
+  "X-API-Key: nxr_xxxxxxxxxxxxxxxx",
+  "```",
+  "",
+  "> Plaintext keys are shown only once at creation; if a key leaks, revoke it and create a new one immediately.",
+  "",
+  "### Common endpoints",
+  "",
+  "| Method | Path | Description |",
+  "| --- | --- | --- |",
+  "| GET | /api/kb | List knowledge bases |",
+  "| GET | /api/kb/{kbId}/documents | List documents and processing status |",
+  "| POST | /api/kb/{kbId}/search-debug | Single-query retrieval debug (scores and hits) |",
+  "| GET | /api/conversations | List conversations |",
+  "| GET | /api/conversations/{id}/messages | Message history and citations |",
+  "| POST | /api/chat/stream | SSE streaming Q&A (kbId / question / conversationId) |",
+  "",
+  "### cURL example",
+  "",
+  "```bash",
+  "curl -X GET https://rag-agent-backend-4045.onrender.com/api/kb \\",
+  "  -H \"X-API-Key: nxr_xxxxxxxxxxxxxxxx\"",
+  "```",
+  "",
+  "### Python example",
+  "",
+  "```python",
+  "import requests",
+  "",
+  "BASE = \"https://rag-agent-backend-4045.onrender.com\"",
+  "HEADERS = {\"X-API-Key\": \"nxr_xxxxxxxxxxxxxxxx\"}",
+  "",
+  "# 1) List knowledge bases",
+  "kbs = requests.get(f\"{BASE}/api/kb\", headers=HEADERS, timeout=30).json()",
+  "print(kbs[\"data\"])",
+  "",
+  "# 2) Streaming Q&A",
+  "with requests.post(",
+  "    f\"{BASE}/api/chat/stream\",",
+  "    headers={**HEADERS, \"Content-Type\": \"application/json\"},",
+  "    json={\"kbId\": 1, \"question\": \"What is the travel reimbursement limit?\"},",
+  "    stream=True,",
+  "    timeout=120,",
+  ") as resp:",
+  "    for line in resp.iter_lines(decode_unicode=True):",
+  "        if line:",
+  "            print(line)",
+  "```",
+  "",
+  "### Error codes",
+  "",
+  "| code | Meaning | Recommendation |",
+  "| --- | --- | --- |",
+  "| 400 | Invalid parameters | Check required fields, file format and size |",
+  "| 401 | Not signed in or invalid credentials | Sign in again, or check whether the API key was revoked |",
+  "| 403 | Forbidden | Check account role and tenant; viewers cannot write |",
+  "| 404 | Resource not found | Confirm the KB/conversation ID belongs to this account |",
+  "| 409 | Conflict | Duplicate KB or document name — choose another name |",
+  "| 429 | Rate limited | Too many failed logins, per-minute limit exceeded, or model RPM quota hit — retry later |",
+  "| 503 | Upstream model unavailable | Retry later; if it persists, ask an admin to check the quota |",
+].join("\n");
+
+const QUICK_START = {
+  zh: [
+    "创建知识库：进入「知识库管理」，点击「新建知识库」（可在高级配置中调整分块参数）。",
+    "上传文档：支持 .pdf / .docx / .md / .txt / .csv / .json；单文件 ≤ 10MB 直接上传，10MB–100MB 自动分段续传（中断可继续），支持批量拖拽上传。",
+    "等待索引：文档状态从「排队中」流转到「已就绪」后即可检索；大文档会实时显示向量化进度，可随时取消。",
+    "开始提问：在「智能问答」页选择知识库并提问，回答附带引用角标可点击溯源。",
+    "调试与评估：在「检索调试」页可查看三路检索得分、标注相关性并沉淀 Precision@K / MRR 评估。",
+  ],
+  en: [
+    "Create a knowledge base: open Knowledge Base and click New Knowledge Base (chunk settings are available under advanced options).",
+    "Upload documents: supports .pdf / .docx / .md / .txt / .csv / .json; files up to 10MB upload directly, 10MB–100MB use resumable multipart upload, and drag-and-drop batch upload is supported.",
+    "Wait for indexing: documents become searchable once they move from Queued to Ready; large documents show live vectorization progress and can be cancelled anytime.",
+    "Ask questions: pick a knowledge base on the Chat page and ask; answers include clickable citation badges for traceability.",
+    "Debug and evaluate: use Retrieval Debug to inspect hybrid retrieval scores, label relevance and save Precision@K / MRR evaluations.",
+  ],
+};
+
+const ADMIN_GUIDE = {
+  zh: {
+    title: "管理控制台（仅全局管理员可见）",
+    items: [
+      "用量统计与趋势：按时间范围查看用户 / 知识库 / 会话 / 消息 / 检索的新增量，以及点赞 / 点踩反馈计数。",
+      "系统健康：数据库连通性、请求失败率、24 小时平均检索耗时，支持手动刷新与自动刷新间隔配置。",
+      "阈值与限流：可在线调整相关性阈值与每分钟请求限流，保存后即时生效，无需重启。",
+      "用户管理：角色调整（user / admin）、重置密码（支持自定义或生成一次性临时密码）、启用 / 禁用 / 删除账号并支持导出 CSV；所有敏感操作都会记录在审计日志中。",
+      "审计日志：记录重置密码、账号启停、知识库删除、邀请管理、成员角色变更等关键操作，可按动作 / 关键字筛选并导出本地时间 CSV。",
+    ],
+  },
+  en: {
+    title: "Admin Console (global admins only)",
+    items: [
+      "Usage stats & trends: check new users / KBs / conversations / messages / traces and like / dislike counts for the selected range.",
+      "System health: database connectivity, failure rate and 24h average retrieval latency, with manual refresh and configurable auto-refresh interval.",
+      "Threshold & rate limit: adjust the relevance threshold and per-minute request limit online; changes take effect immediately without restart.",
+      "User management: role changes (user / admin), password reset (custom password or one-time temporary password), enable / disable / delete accounts and CSV export; all sensitive actions are written to the audit log.",
+      "Audit logs: records password resets, account status changes, KB deletion, invites and member role changes; filter by action / keyword and export CSV with local timestamps.",
+    ],
+  },
+};
+
+const EVAL_GUIDE = {
+  zh: {
+    title: "检索质量评估方法",
+    items: [
+      "Precision@K：在标注过的检索结果中，判断为相关的比例。例如 Top-5 中标注 4 条且 3 条相关，Precision@5 = 3/4 = 0.75，衡量「返回的结果有多少是靠谱的」。",
+      "MRR（平均倒数排名）：第一条相关结果出现位置的倒数。排第 1 位得 1.0、第 2 位得 0.5、未命中得 0，衡量「正确答案排得靠不靠前」。",
+      "沉淀方式：在「检索调试」页执行检索并标注相关性后保存评估；也可在 RAG Traces 表中一键「沉淀」，把线上真实问答转为评估用例（默认把命中分块标注为相关，可复核调整）。",
+      "批量回归：在「检索调试」页创建评测批次（问题 | 期望分块 ID），对比不同版本批次的 Precision / MRR 变化，用于验证阈值或模型调整的效果。",
+      "阈值影响：服务端相关性阈值（默认 0.20）会过滤低分分块——调高会减少引用但更精准，调低会召回更多但可能引入弱相关引用。",
+    ],
+  },
+  en: {
+    title: "Retrieval quality evaluation",
+    items: [
+      "Precision@K: the share of annotated results judged relevant. Example: annotate 4 of Top-5 and mark 3 relevant → Precision@5 = 3/4 = 0.75 — how many returned results are trustworthy.",
+      "MRR (Mean Reciprocal Rank): the reciprocal of the first relevant result's rank. Rank 1 scores 1.0, rank 2 scores 0.5, a miss scores 0 — how early the right answer appears.",
+      "Saving evaluations: run a search and label relevance in Retrieval Debug, then save the evaluation; or click Save case in RAG Traces to turn a production Q&A into an eval case (hit chunks are pre-labeled relevant and can be reviewed).",
+      "Batch regression: create eval batches in Retrieval Debug (question | expected chunk IDs) and compare Precision / MRR across batches to validate threshold or model changes.",
+      "Threshold impact: the server-side relevance threshold (default 0.20) filters low-score chunks — higher reduces citations but is stricter; lower recalls more but may include weakly relevant citations.",
+    ],
+  },
+};
+
+const RESET_HELP = {
+  zh: {
+    title: "忘记密码怎么办",
+    steps: [
+      "先确认账号未被临时锁定：连续登录失败 5 次会锁定 15 分钟，等待后自动解锁。",
+      "若注册时填写了邮箱且平台已配置邮件服务：在登录页点击「忘记密码」，输入用户名或邮箱获取重置链接。",
+      "否则请联系团队所有者/管理员在「团队成员」页重置你的登录密码；全局管理员也可在「管理控制台 → 用户管理」中重置（支持自定义密码或生成一次性临时密码）。",
+      "通过临时密码或管理员提供的密码登录后，请立即在「个人中心 → 修改密码」改为自己的密码。",
+    ],
+    mailPrefix: "无法联系管理员时，可发邮件至",
+    mailSuffix: "并附上用户名与注册时间。",
+  },
+  en: {
+    title: "Forgot your password?",
+    steps: [
+      "First check whether the account is temporarily locked: 5 consecutive failed logins lock it for 15 minutes, then it unlocks automatically.",
+      "If you registered with an email and platform mail service is available: click Forgot password on the sign-in page and enter your username or email to get a reset link.",
+      "Otherwise ask a team owner/admin to reset your password on the Team page; a global admin can also reset it in Admin Console → Users (custom password or one-time temporary password).",
+      "After signing in with a temporary or admin-provided password, change it immediately in Profile → Change password.",
+    ],
+    mailPrefix: "If you cannot reach an admin, email",
+    mailSuffix: "with your username and registration time.",
+  },
+};
 
 export default function PublicHelpPage() {
   // 公开页面：不依赖登录态；主题从 localStorage 初始化并跟随系统
   const [darkMode, setDarkMode] = useState(false);
-  const { language, setLanguage } = useWorkspaceStore();
+  const { language, setLanguage, showToast } = useWorkspaceStore();
+  const [faqQuery, setFaqQuery] = useState("");
+  const [helpfulVotes, setHelpfulVotes] = useState<Record<string, "up" | "down">>({});
+
+  const isEn = language === "en";
 
   useEffect(() => {
     setLanguage(loadStoredLanguage());
   }, [setLanguage]);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem("nexusrag_help_feedback");
+      if (raw) setHelpfulVotes(JSON.parse(raw));
+    } catch {
+      // 忽略本地反馈记录读取失败
+    }
+  }, []);
 
   useEffect(() => {
     const stored = loadStoredTheme();
@@ -144,6 +382,27 @@ export default function PublicHelpPage() {
     document.documentElement.classList.toggle("dark", darkMode);
   }, [darkMode]);
 
+  const filteredFaq = useMemo(() => {
+    const q = faqQuery.trim().toLowerCase();
+    if (!q) return FAQ;
+    return FAQ.filter((item) => {
+      const text = isEn ? `${item.en.q} ${item.en.a}` : `${item.zh.q} ${item.zh.a}`;
+      return text.toLowerCase().includes(q);
+    });
+  }, [faqQuery, isEn]);
+
+  function handleHelpfulVote(index: number, vote: "up" | "down") {
+    const key = `faq-${index}`;
+    const next = { ...helpfulVotes, [key]: vote };
+    setHelpfulVotes(next);
+    try {
+      localStorage.setItem("nexusrag_help_feedback", JSON.stringify(next));
+    } catch {
+      // 忽略存储失败
+    }
+    showToast(isEn ? "Thanks for your feedback" : "感谢反馈，我们会持续改进帮助内容", "success");
+  }
+
   const cardBg = darkMode ? "bg-[#1E293B] border-slate-800" : "bg-white border-slate-200";
   const subtleText = darkMode ? "text-slate-400" : "text-slate-500";
   const pageBg = darkMode ? "bg-[#0F172A] text-slate-100" : "bg-[#F8FAFC] text-slate-900";
@@ -151,30 +410,33 @@ export default function PublicHelpPage() {
 
   return (
     <div className={`min-h-screen flex flex-col ${pageBg}`}>
-      <header className={`h-14 px-4 md:px-6 border-b backdrop-blur-sm flex items-center justify-between shrink-0 sticky top-0 z-10 ${headerBg}`}>
+      <header className={`min-h-14 px-4 md:px-6 py-2 border-b backdrop-blur-sm flex flex-wrap items-center justify-between gap-2 shrink-0 sticky top-0 z-10 ${headerBg}`}>
         <div className="flex items-center gap-3">
           <div className="min-w-0">
             <h1 className="text-sm font-semibold flex items-center gap-1.5">
               <CircleHelp className="w-4 h-4 text-[#2563EB]" />
-              帮助与文档
+              {isEn ? "Help & Docs" : "帮助与文档"}
             </h1>
-            <p className={`text-[11px] ${subtleText}`}>使用指南、常见问题与反馈渠道</p>
+            <p className={`text-[11px] ${subtleText}`}>
+              {isEn ? "Guide, FAQ and feedback channels" : "使用指南、常见问题与反馈渠道"}
+            </p>
           </div>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <div className="flex items-center gap-1 text-[11px]">
             <button
               type="button"
               onClick={() => {
                 const next = darkMode ? "light" : "dark";
                 localStorage.setItem("nexusrag_theme", next);
+                document.documentElement.classList.toggle("dark", next === "dark");
                 setDarkMode(next === "dark");
               }}
               className={`px-2 py-1 rounded-lg border transition-colors border-slate-300 dark:border-slate-700 ${subtleText}`}
-              aria-label="切换明暗主题"
-              title="切换主题"
+              aria-label={isEn ? `Switch to ${darkMode ? "light" : "dark"} theme` : `切换到${darkMode ? "浅色" : "深色"}主题`}
+              title={isEn ? `Switch to ${darkMode ? "light" : "dark"} theme` : `切换到${darkMode ? "浅色" : "深色"}主题`}
             >
-              {darkMode ? "浅色" : "深色"}
+              {isEn ? (darkMode ? "Switch to light" : "Switch to dark") : darkMode ? "切换到浅色主题" : "切换到深色主题"}
             </button>
             {(["zh", "en"] as const).map((lang) => (
               <button
@@ -195,7 +457,7 @@ export default function PublicHelpPage() {
             href="/chat"
             className="px-3.5 py-1.5 rounded-xl bg-[#2563EB] hover:bg-blue-500 text-white text-xs font-medium transition-colors shrink-0"
           >
-            进入工作台
+            {isEn ? "Open Workspace" : "进入工作台"}
           </Link>
         </div>
       </header>
@@ -205,14 +467,12 @@ export default function PublicHelpPage() {
         <section className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
           <h2 className="text-sm font-semibold flex items-center gap-2">
             <Rocket className="w-4 h-4 text-[#2563EB]" />
-            快速上手
+            {isEn ? "Getting Started" : "快速上手"}
           </h2>
           <ol className="list-decimal list-inside space-y-1.5 text-xs leading-relaxed">
-            <li>创建知识库：进入「知识库管理」，点击「新建知识库」（可在高级配置中调整分块参数）。</li>
-            <li>上传文档：支持 .pdf / .docx / .md / .txt / .csv / .json；单文件 ≤ 10MB 直接上传，10MB–100MB 自动分片续传（中断可继续），支持批量拖拽上传。</li>
-            <li>等待索引：文档状态从「排队中」流转到「已就绪」后即可检索；大文档会实时显示向量化进度，可随时取消。</li>
-            <li>开始提问：在「智能问答」页选择知识库并提问，回答附带引用角标可点击溯源。</li>
-            <li>调试与评估：在「检索调试」页可查看三路检索得分、标注相关性并沉淀 Precision@K / MRR 评估。</li>
+            {(isEn ? QUICK_START.en : QUICK_START.zh).map((step) => (
+              <li key={step}>{step}</li>
+            ))}
           </ol>
         </section>
 
@@ -220,43 +480,37 @@ export default function PublicHelpPage() {
         <section id="api" className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
           <h2 className="text-sm font-semibold flex items-center gap-2">
             <Code2 className="w-4 h-4 text-[#2563EB]" />
-            开放 API 接入
+            {isEn ? "Open API Access" : "开放 API 接入"}
           </h2>
           <p className={`text-[11px] ${subtleText}`}>
-            第三方系统可使用 API Key 调用平台能力。密钥在「个人中心 → API Key」创建，明文仅展示一次。
+            {isEn
+              ? "Third-party systems can call platform capabilities with an API key created in Profile → API Key; plaintext is shown only once."
+              : "第三方系统可使用 API Key 调用平台能力。密钥在「个人中心 → API Key」创建，明文仅展示一次。"}
           </p>
-          <MarkdownView content={API_DOC} />
+          <MarkdownView content={isEn ? API_DOC_EN : API_DOC_ZH} />
         </section>
 
-        {/* 管理控制台与检索评估方法（缺失内容 #6：管理员视角文档） */}
+        {/* 管理控制台与检索评估方法 */}
         <section className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
           <h2 className="text-sm font-semibold flex items-center gap-2">
             <BookOpen className="w-4 h-4 text-[#2563EB]" />
-            管理控制台与检索评估
+            {isEn ? "Admin Console & Retrieval Evaluation" : "管理控制台与检索评估"}
           </h2>
           <div className="text-xs leading-relaxed space-y-3">
             <div>
-              <p className="font-medium mb-1">管理控制台（仅全局管理员可见）</p>
+              <p className="font-medium mb-1">{(isEn ? ADMIN_GUIDE.en : ADMIN_GUIDE.zh).title}</p>
               <ul className="list-disc list-inside space-y-1 opacity-90">
-                <li>用量统计与趋势：按时间范围查看用户 / 知识库 / 会话 / 消息 / 检索的新增量，以及点赞 / 点踩反馈计数。</li>
-                <li>系统健康：数据库连通性、请求失败率、24 小时平均检索耗时。</li>
-                <li>阈值与限流：可在线调整相关性阈值与每分钟请求限流，保存后即时生效，无需重启。</li>
-                <li>用户管理：角色调整（user / admin）、重置密码（生成一次性临时密码）、启用 / 禁用 / 删除账号；所有敏感操作都会记录在审计日志中。</li>
-                <li>审计日志：记录重置密码、账号启停、知识库删除、邀请管理、成员角色变更等关键操作，可按动作 / 关键字 / 时间筛选。</li>
+                {(isEn ? ADMIN_GUIDE.en : ADMIN_GUIDE.zh).items.map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
               </ul>
             </div>
             <div>
-              <p className="font-medium mb-1">检索质量评估方法</p>
+              <p className="font-medium mb-1">{(isEn ? EVAL_GUIDE.en : EVAL_GUIDE.zh).title}</p>
               <ul className="list-disc list-inside space-y-1 opacity-90">
-                <li>
-                  <b>Precision@K</b>：在标注过的检索结果中，判断为相关的比例。例如 Top-5 中标注 4 条且 3 条相关，Precision@5 = 3/4 = 0.75，衡量「返回的结果有多少是靠谱的」。
-                </li>
-                <li>
-                  <b>MRR（平均倒数排名）</b>：第一条相关结果出现位置的倒数。排第 1 位得 1.0、第 2 位得 0.5、未命中得 0，衡量「正确答案排得靠不靠前」。
-                </li>
-                <li>沉淀方式：在「检索调试」页执行检索并标注相关性后保存评估；也可在 RAG Traces 表中一键「沉淀」，把线上真实问答转为评估用例（默认把命中分块标注为相关，可复核调整）。</li>
-                <li>批量回归：在「检索调试」页创建评测批次（问题 | 期望分块 ID），对比不同版本批次的 Precision / MRR 变化，用于验证阈值或模型调整的效果。</li>
-                <li>阈值影响：服务端相关性阈值（默认 0.20）会过滤低分分块——调高会减少引用但更精准，调低会召回更多但可能引入弱相关引用。</li>
+                {(isEn ? EVAL_GUIDE.en : EVAL_GUIDE.zh).items.map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
               </ul>
             </div>
           </div>
@@ -264,62 +518,119 @@ export default function PublicHelpPage() {
 
         {/* 密码找回（登录页「忘记密码」入口锚点） */}
         <section id="reset-password" className={`p-5 rounded-2xl border space-y-2 ${cardBg}`}>
-          <h2 className="text-sm font-semibold">忘记密码怎么办</h2>
+          <h2 className="text-sm font-semibold">{(isEn ? RESET_HELP.en : RESET_HELP.zh).title}</h2>
           <ol className="list-decimal list-inside space-y-1.5 text-xs leading-relaxed">
-            <li>先确认账号未被临时锁定：连续登录失败 5 次会锁定 15 分钟，等待后自动解锁。</li>
-            <li>若注册时填写了邮箱且平台已配置邮件服务：在登录页点击「忘记密码」，输入用户名或邮箱获取重置链接。</li>
-            <li>否则请联系团队所有者/管理员在「团队成员」页重置你的登录密码；全局管理员也可在「管理控制台 → 用户管理」中重置（生成一次性临时密码）。</li>
-            <li>通过临时密码或管理员提供的密码登录后，请立即在「个人中心 → 修改密码」改为自己的密码。</li>
-            <li>无法联系管理员时，可发邮件至
+            {(isEn ? RESET_HELP.en : RESET_HELP.zh).steps.map((step) => (
+              <li key={step}>{step}</li>
+            ))}
+            <li>
+              {(isEn ? RESET_HELP.en : RESET_HELP.zh).mailPrefix}
               <a href="mailto:support@nexusrag.app" className="text-[#2563EB] hover:underline mx-0.5">support@nexusrag.app</a>
-              并附上用户名与注册时间。
+              {(isEn ? RESET_HELP.en : RESET_HELP.zh).mailSuffix}
             </li>
           </ol>
         </section>
 
         {/* 常见问题 */}
         <section className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
-          <h2 className="text-sm font-semibold flex items-center gap-2">
-            <BookOpen className="w-4 h-4 text-[#2563EB]" />
-            常见问题
-          </h2>
-          <div className="space-y-3">
-            {FAQ.map((item) => (
-              <details
-                key={item.q}
-                className={`p-3 rounded-xl border text-xs ${
-                  darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"
-                }`}
-              >
-                <summary className="font-medium cursor-pointer">{item.q}</summary>
-                <p className={`mt-2 leading-relaxed ${subtleText}`}>{item.a}</p>
-              </details>
-            ))}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold flex items-center gap-2">
+              <BookOpen className="w-4 h-4 text-[#2563EB]" />
+              {isEn ? "FAQ" : "常见问题"}
+            </h2>
+            <div className="relative">
+              <Search className={`w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 ${subtleText}`} />
+              <input
+                value={faqQuery}
+                onChange={(e) => setFaqQuery(e.target.value)}
+                placeholder={isEn ? "Search FAQ..." : "搜索常见问题..."}
+                aria-label={isEn ? "Search FAQ" : "搜索常见问题"}
+                className="w-48 pl-8 pr-2 py-1.5 rounded-lg text-xs bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+              />
+            </div>
           </div>
+          {filteredFaq.length === 0 ? (
+            <p className={`text-xs py-3 text-center ${subtleText}`}>
+              {isEn ? `No FAQ matches "${faqQuery.trim()}"` : `没有匹配「${faqQuery.trim()}」的常见问题`}
+            </p>
+          ) : (
+            <div className="space-y-3">
+              {filteredFaq.map((item) => {
+                const originalIndex = FAQ.indexOf(item);
+                const content = isEn ? item.en : item.zh;
+                const voteKey = `faq-${originalIndex}`;
+                const vote = helpfulVotes[voteKey];
+                return (
+                  <details
+                    key={content.q}
+                    className={`p-3 rounded-xl border text-xs ${
+                      darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"
+                    }`}
+                  >
+                    <summary className="font-medium cursor-pointer">{content.q}</summary>
+                    <p className={`mt-2 leading-relaxed ${subtleText}`}>{content.a}</p>
+                    <div className="mt-2.5 flex items-center gap-2 text-[11px]">
+                      <span className={subtleText}>{isEn ? "Was this helpful?" : "这条回答有帮助吗？"}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleHelpfulVote(originalIndex, "up")}
+                        aria-label={isEn ? "Helpful" : "有帮助"}
+                        className={`px-2 py-0.5 rounded-md border inline-flex items-center gap-1 transition-colors ${
+                          vote === "up"
+                            ? "border-[#059669] text-[#059669] bg-[#059669]/10"
+                            : "border-slate-300 dark:border-slate-700 hover:border-[#059669]"
+                        }`}
+                      >
+                        <ThumbsUp className="w-3 h-3" />
+                        {isEn ? "Helpful" : "有帮助"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleHelpfulVote(originalIndex, "down")}
+                        aria-label={isEn ? "Not helpful" : "没帮助"}
+                        className={`px-2 py-0.5 rounded-md border inline-flex items-center gap-1 transition-colors ${
+                          vote === "down"
+                            ? "border-[#DC2626] text-[#DC2626] bg-[#DC2626]/10"
+                            : "border-slate-300 dark:border-slate-700 hover:border-[#DC2626]"
+                        }`}
+                      >
+                        <ThumbsDown className="w-3 h-3" />
+                        {isEn ? "Not helpful" : "没帮助"}
+                      </button>
+                    </div>
+                  </details>
+                );
+              })}
+            </div>
+          )}
         </section>
 
-        {/* 反馈渠道（轻微 #20：移除占位符链接，使用真实可达渠道） */}
+        {/* 反馈渠道 */}
         <section className={`p-5 rounded-2xl border space-y-2 ${cardBg}`}>
           <h2 className="text-sm font-semibold flex items-center gap-2">
             <MessageSquare className="w-4 h-4 text-[#2563EB]" />
-            反馈与支持
+            {isEn ? "Feedback & Support" : "反馈与支持"}
           </h2>
           <p className={`text-xs leading-relaxed ${subtleText}`}>
-            发现问题或需要新功能，请通过以下渠道反馈：
+            {isEn
+              ? "Found a problem or need a new feature? Reach us through the channel below:"
+              : "发现问题或需要新功能，请通过以下渠道反馈："}
           </p>
           <ul className="list-disc list-inside text-xs space-y-1">
             <li>
-              邮件支持：
+              {isEn ? "Email support: " : "邮件支持："}
               <a href="mailto:support@nexusrag.app" className="text-[#2563EB] hover:underline ml-1">
                 support@nexusrag.app
               </a>
             </li>
-            <li className={subtleText}>平台功能问题请在反馈中附上：操作页面、时间点与问题截图，便于快速定位。</li>
+            <li className={subtleText}>
+              {isEn
+                ? "When reporting a platform issue, include the page, timestamp and a screenshot so we can locate it quickly."
+                : "平台功能问题请在反馈中附上：操作页面、时间点与问题截图，便于快速定位。"}
+            </li>
           </ul>
         </section>
       </main>
-      {/* EN 语言偏好下对帮助页文案做字典翻译（缺失功能 #3） */}
-      <AutoTranslate />
     </div>
   );
 }

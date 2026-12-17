@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { FileQuestion } from "lucide-react";
+import { AutoTranslate } from "../components/AutoTranslate";
 
 export const metadata: Metadata = {
   title: "404 — 页面未找到 | NexusRAG",
@@ -38,6 +39,7 @@ export default function NotFound() {
           </Link>
         </div>
       </div>
+      <AutoTranslate />
     </div>
   );
 }

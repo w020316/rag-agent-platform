@@ -4,7 +4,7 @@ import React, { useEffect, useState } from "react";
 import { Check, Copy, Crown, KeyRound, LogOut, Menu, Plus, ShieldCheck, Trash2, UserPlus, Users } from "lucide-react";
 import { api, TenantInvite, TenantMember, UserProfile } from "../../../lib/api";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
-import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
+import { AVATAR_EMOJI, useWorkspaceStore } from "../../../stores/useWorkspaceStore";
 
 const ROLE_LABELS: Record<string, string> = {
   OWNER: "所有者",
@@ -49,7 +49,9 @@ export default function TeamPage() {
   const [inviteDepartment, setInviteDepartment] = useState("");
   /** 缺失功能 #1：可选邮箱直发邀请 */
   const [inviteEmail, setInviteEmail] = useState("");
+  const [inviteError, setInviteError] = useState("");
   const [creatingInvite, setCreatingInvite] = useState(false);
+  const [mailStatus, setMailStatus] = useState<{ configured: boolean; available: boolean; message: string } | null>(null);
   /** 最近生成的邀请码：在表单下方给出「复制链接」的直接引导 */
   const [latestInviteCode, setLatestInviteCode] = useState<string | null>(null);
   const [latestInviteNotice, setLatestInviteNotice] = useState<string | null>(null);
@@ -116,14 +118,32 @@ export default function TeamPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [appliedMemberQuery, memberPage]);
 
+  useEffect(() => {
+    if (!showInviteForm || !canManage) return;
+    let cancelled = false;
+    api
+      .tenantMailStatus()
+      .then((status) => {
+        if (!cancelled) setMailStatus(status);
+      })
+      .catch(() => {
+        // 邮件状态探测失败不阻断邀请流程
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showInviteForm, canManage]);
+
   async function handleCreateInvite(e: React.FormEvent) {
     e.preventDefault();
     // 缺失功能 #1：可选邮箱直发邀请；填写时先做格式校验
     const email = inviteEmail.trim();
-    if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
-      showToast("邮箱格式不正确", "error");
+    if (email && (email.length > 128 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))) {
+      setInviteError("邮箱格式不正确，请填写如 name@company.com；也可留空仅生成邀请链接");
       return;
     }
+    setInviteError("");
     setCreatingInvite(true);
     try {
       const res = await api.createTenantInvite(
@@ -148,13 +168,24 @@ export default function TeamPage() {
         ...prev,
       ]);
       setInvites((prev) => prev.filter((i) => i.id !== res.id));
+      if (typeof res.mailConfigured === "boolean" && typeof res.mailAvailable === "boolean") {
+        setMailStatus({
+          configured: res.mailConfigured,
+          available: res.mailAvailable,
+          message: res.mailAvailable
+            ? "邮件服务可用，填写邮箱后将尝试直发邀请邮件"
+            : res.mailConfigured
+            ? "邮件服务当前暂不可用，邀请将生成邀请链接，请复制链接发送给成员"
+            : "当前未配置邮件服务，邀请将生成邀请链接，请复制链接发送给成员",
+        });
+      }
       const emailNotice = res.emailSent
         ? `邀请邮件已发送至 ${res.email ?? email}`
         : (res.emailError ?? (email ? "邮件服务未配置或发送失败，请复制链接发给对方" : null));
       if (res.emailSent) {
         showToast(`邀请邮件已发送至 ${res.email ?? email}`, "success");
       } else if (email) {
-        showToast(`邀请码已生成：${res.code}（${emailNotice ?? "请复制链接发给对方"}）`, res.emailError ? "error" : "success");
+        showToast(`邀请码已生成：${res.code}（${emailNotice ?? "请复制链接发给对方"}）`, res.mailAvailable === false ? "info" : res.emailError ? "error" : "success");
       } else {
         showToast(`邀请码已生成：${res.code}`, "success");
       }
@@ -172,7 +203,7 @@ export default function TeamPage() {
   }
 
   async function handleCopyInvite(code: string) {
-    const link = `${window.location.origin}/login?invite=${code}`;
+    const link = `${window.location.origin}/register?invite=${code}`;
     try {
       await navigator.clipboard.writeText(link);
       setCopiedCode(code);
@@ -224,8 +255,16 @@ export default function TeamPage() {
   async function handleResetMemberPassword(e: React.FormEvent) {
     e.preventDefault();
     if (!resetTarget) return;
-    if (resetPassword.length < 8) {
-      setResetError("新密码至少 8 位，且需包含字母与数字");
+    if (!resetPassword) {
+      setResetError("请输入新密码");
+      return;
+    }
+    if (resetPassword.length < 6) {
+      setResetError("新密码至少需要 6 个字符");
+      return;
+    }
+    if (!/[a-zA-Z]/.test(resetPassword) || !/\d/.test(resetPassword)) {
+      setResetError("新密码需同时包含字母和数字");
       return;
     }
     setResetBusy(true);
@@ -442,7 +481,7 @@ export default function TeamPage() {
         )}
 
         {showInviteForm && canManage && (
-          <form onSubmit={handleCreateInvite} className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
+          <form onSubmit={handleCreateInvite} noValidate className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
             <div className="text-xs font-semibold">生成邀请码</div>
             {/* 缺失内容 #5：邀请使用步骤说明，明确「仅邀请链接、无邮件直发」 */}
             <ol className={`text-[11px] leading-relaxed space-y-0.5 list-decimal list-inside ${subtleText}`}>
@@ -503,13 +542,36 @@ export default function TeamPage() {
                 <input
                   type="email"
                   value={inviteEmail}
-                  onChange={(e) => setInviteEmail(e.target.value)}
+                  aria-invalid={!!inviteError}
+                  onChange={(e) => {
+                    setInviteEmail(e.target.value);
+                    if (inviteError) setInviteError("");
+                  }}
                   maxLength={128}
                   placeholder="colleague@company.com"
                   title="填写后若平台邮件服务可用，邀请邮件将自动发送至该邮箱；未填写则复制邀请链接发送"
-                  className="w-full px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+                  className={`w-full px-3 py-2 text-sm rounded-xl bg-transparent border focus:outline-none ${
+                    inviteError
+                      ? "border-[#DC2626] focus:border-[#DC2626]"
+                      : "border-slate-300 dark:border-slate-700 focus:border-[#2563EB]"
+                  }`}
                 />
-                <span className={subtleText}>填写后若平台邮件服务可用，邀请邮件将自动发送至该邮箱；未填写则复制邀请链接发送。</span>
+                {inviteError && (
+                  <span role="alert" className="block text-[11px] text-[#DC2626]">
+                    {inviteError}
+                  </span>
+                )}
+                {mailStatus && !mailStatus.available ? (
+                  <span className="block text-[11px] text-[#D97706] dark:text-[#FBBF24]">
+                    {mailStatus.message}（无需等待邮件发送结果，生成后请直接复制邀请链接）
+                  </span>
+                ) : (
+                  <span className={subtleText}>
+                    {mailStatus?.available
+                      ? mailStatus.message
+                      : "填写后若平台邮件服务可用，邀请邮件将自动发送至该邮箱；未填写则复制邀请链接发送。"}
+                  </span>
+                )}
               </label>
             </div>
             <div className="flex justify-end gap-2">
@@ -552,7 +614,7 @@ export default function TeamPage() {
               </button>
             </div>
             <code className="block px-3 py-2 rounded-lg bg-[#059669]/10 border border-[#059669]/30 font-mono text-xs select-all break-all">
-              {`${typeof window !== "undefined" ? window.location.origin : ""}/login?invite=${latestInviteCode}`}
+              {`${typeof window !== "undefined" ? window.location.origin : ""}/register?invite=${latestInviteCode}`}
             </code>
             {latestInviteNotice && (
               <div className={`text-[11px] ${latestInviteNotice.includes("已发送") ? "text-[#059669]" : "text-amber-600 dark:text-amber-400"}`}>
@@ -644,7 +706,11 @@ export default function TeamPage() {
                     <tr key={m.id} className="hover:bg-slate-500/5 transition-colors">
                       <td className="py-2.5 pr-4 font-medium">
                         <div className="flex items-center gap-2">
-                          {m.avatar ? (
+                          {m.avatar && AVATAR_EMOJI[m.avatar] ? (
+                            <span className="w-6 h-6 rounded-full bg-[#2563EB]/15 text-[#2563EB] text-xs flex items-center justify-center shrink-0" aria-hidden="true">
+                              {AVATAR_EMOJI[m.avatar]}
+                            </span>
+                          ) : m.avatar && /^(https?:\/\/|data:)/.test(m.avatar) ? (
                             // eslint-disable-next-line @next/next/no-img-element
                             <img src={m.avatar} alt={m.username} className="w-6 h-6 rounded-full object-cover shrink-0 border border-slate-200 dark:border-slate-700" />
                           ) : (
@@ -789,7 +855,17 @@ export default function TeamPage() {
 
         {canManage && (
           <section className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
-            <h2 className="text-sm font-semibold">有效邀请（{invites.length}）</h2>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold">有效邀请（{invites.length}）</h2>
+              <button
+                type="button"
+                onClick={() => void loadAll()}
+                className={`px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] inline-flex items-center gap-1 hover:border-[#2563EB] ${subtleText}`}
+                title="刷新邀请码列表"
+              >
+                刷新
+              </button>
+            </div>
             <p className={`text-[11px] ${subtleText}`}>
               复制邀请链接发给同事，对方通过链接注册后自动加入当前租户；邀请码一次性使用。
             </p>
@@ -824,7 +900,7 @@ export default function TeamPage() {
                       </button>
                       <a
                         href={`mailto:${encodeURIComponent(inv.email ?? "")}?subject=${encodeURIComponent("邀请加入 NexusRAG 团队")}&body=${encodeURIComponent(
-                          `你好，请通过以下链接注册并加入团队：${window.location.origin}/login?invite=${inv.code}`
+                          `你好，请通过以下链接注册并加入团队：${window.location.origin}/register?invite=${inv.code}`
                         )}`}
                         className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-[11px] inline-flex items-center gap-1"
                         title="用本机邮件客户端发送邀请"
@@ -918,15 +994,23 @@ export default function TeamPage() {
               重置后该成员现有登录会话将全部失效，请通过安全渠道将新密码告知对方；对方登录后可在设置中自行修改。
             </p>
             <label className="text-[11px] space-y-1 block">
-              <span className={subtleText}>新密码（至少 8 位，需包含字母与数字）</span>
+              <span className={subtleText}>新密码（至少 6 位，需包含字母与数字）</span>
               <input
                 type="password"
                 autoFocus
                 value={resetPassword}
-                onChange={(e) => setResetPassword(e.target.value)}
+                aria-invalid={!!resetError}
+                onChange={(e) => {
+                  setResetPassword(e.target.value);
+                  if (resetError) setResetError(null);
+                }}
                 maxLength={64}
-                placeholder="输入新密码"
-                className="w-full px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+                placeholder="输入新密码（至少 6 位，含字母和数字）"
+                className={`w-full px-3 py-2 text-sm rounded-xl bg-transparent border focus:outline-none ${
+                  resetError
+                    ? "border-[#DC2626] focus:border-[#DC2626]"
+                    : "border-slate-300 dark:border-slate-700 focus:border-[#2563EB]"
+                }`}
               />
             </label>
             {resetError && <p className="text-[11px] text-[#DC2626]">{resetError}</p>}
@@ -941,7 +1025,7 @@ export default function TeamPage() {
               </button>
               <button
                 type="submit"
-                disabled={resetBusy || !resetPassword}
+                disabled={resetBusy}
                 className="px-4 py-1.5 text-xs font-medium rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white disabled:opacity-50"
               >
                 {resetBusy ? "重置中..." : "确认重置"}

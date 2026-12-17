@@ -12,8 +12,35 @@ import {
 import { api } from "../../lib/api";
 import { AutoTranslate } from "../../components/AutoTranslate";
 
-const CHANGELOG_VERSION = "v2.5.0";
+const CHANGELOG_VERSION = "v2.7.0";
 const CHANGELOG_ITEMS = [
+  {
+    version: "v2.7.0",
+    date: "2026-12-17",
+    notes: [
+      "多轮追问改写：短追问与指代型问题（如「那它的保修呢」）会自动拼接上一轮问题再检索与重排，回答更准确",
+      "账号与安全：个人中心清空邮箱后立即生效不再回填；忘记密码改为异步发信，响应耗时不再随账号是否存在而变化，降低账号枚举风险；重置密码页加载时先校验链接是否有效/过期/已使用",
+      "管理台与团队：删除/批量删除用户后同步刷新租户视图；团队成员邀请表单不再被浏览器原生校验拦截，邮箱错误即时给出内联提示；注册页说明未填邀请码将创建个人租户",
+      "知识库：新建知识库每次回到默认分块参数 500/80；批量移动不再默认选中第一个目标知识库并在移动后刷新列表计数；切换知识库时清空旧统计避免闪现；重建索引排队时不再残留旧的分块进度；知识库重命名失败保留编辑态并内联报错",
+      "问答与分享：删除/重命名对话成功给出提示；引用原文抽屉标题展示文档文件名；分享页支持点击引用角标与参考来源预览原文；达标引用过滤依据补充英文翻译",
+      "体验与国际化：API Key 吊销/删除后立即收起明文区；调试页 Token 用量补充「未上报」说明；全站术语统一为「分块 / 分段」并补齐英文翻译（重置校验、注册说明、分享引用、帮助/法律/落地页等）",
+    ],
+  },
+  {
+    version: "v2.6.0",
+    date: "2026-12-16",
+    notes: [
+      "权限与安全：新增只读成员（Viewer）模式——全站只读横幅，问答/知识库/工具/团队等写操作统一禁用并在接口与界面双层拦截；MCP 工具调用超时仅允许 1000–60000 毫秒并返回明确校验错误",
+      "限流与健康检查：API 限流实际生效并返回 X-RateLimit-* 响应头与 429 Retry-After 提示；/actuator/health 允许匿名探活，邮件/Redis 健康检查不再误报 503",
+      "登录与账号：新增独立 /register 注册页与团队邀请码自动识别；登录过期/跳转登录页给出明确提示与返回路径；登录页大写锁定提示；忘记密码首次冷启动自动重试，邮件服务不可用时返回降级说明且不长时间等待；登录会话列表与退出范围统一为最近 30 天",
+      "个人中心：退出登录不再卡死（6 秒超时保护）；登录设备说明与时间字段本地化；租户/全局/团队角色分开展示",
+      "团队与邀请：修复损坏头像；邀请前实时探测邮件服务可用性并提示走链接邀请；成员重置密码与自定义密码规则统一为 6 位字母+数字；支持刷新邀请码列表",
+      "管理控制台：用户批量操作改为逐条记录审计并生成可读汇总；重置用户密码支持自定义或自动生成临时密码，结果弹窗可复制；支持按筛选导出用户 CSV；审计动作/目标类型/详情中文化，CSV 导出表头本地化；健康状态自动刷新；表格加载骨架与移动端横向滚动提示；用户/趋势/审计异步竞态修复；支持单行删除用户",
+      "知识库与调试：批量移动缺少目标时给出明确提示；排队状态显示「等待解析」；卡片操作按钮常显；评估编辑/Trace/批次详情统一支持 Esc 关闭；批量回归后保留原知识库选择；导出 JSON/CSV 使用本地时区并标注",
+      "问答与分享：只读成员模式禁用发送/重新生成/反馈/分享并给出说明；PDF 打印弹窗被拦截时自动降级下载 HTML；工具数量统计包含内置能力；停止重新生成保留原回答；分享页隐私提示与元信息分句展示",
+      "主题与国际化：帮助中心与法律页全面中英双语，FAQ 支持搜索与有用/无用反馈；全站补齐英文词条与动态文案模式；帮助/法律/分享页同步 html.dark；修复侧栏在移动端打开后错位及桌面端首次渲染闪烁；主题切换按钮标签随语言变化",
+    ],
+  },
   {
     version: "v2.5.0",
     date: "2026-12-15",
@@ -184,10 +211,12 @@ export default function WorkspaceLayout({
     themeMode,
     darkMode,
     language,
+    tenantRole,
     setThemeMode,
     setUsername,
     setProfileDisplay,
     setRole,
+    setTenantRole,
     setLanguage,
     showToast,
     loadKnowledgeBases,
@@ -243,6 +272,14 @@ export default function WorkspaceLayout({
   useEffect(() => {
     const savedUser = localStorage.getItem("nexusrag_user");
     const hasToken = localStorage.getItem("nexusrag_token");
+    const buildLoginUrl = (expired: boolean) => {
+      const back = `${window.location.pathname}${window.location.search}`;
+      const params = new URLSearchParams();
+      if (back && back !== "/") params.set("redirect", back);
+      if (expired) params.set("expired", "1");
+      const qs = params.toString();
+      return `/login${qs ? `?${qs}` : ""}`;
+    };
     // cookie 模式下没有本地 token，也视为已登录（由后端 Cookie 通道鉴权）
     if (savedUser && (hasToken || localStorage.getItem("nexusrag_auth_mode") === "cookie")) {
       setUsername(savedUser);
@@ -253,10 +290,12 @@ export default function WorkspaceLayout({
         .then((profile) => {
           if (profile.username) setUsername(profile.username);
           setRole(profile.role);
+          setTenantRole(profile.tenantRole ?? null);
           setProfileDisplay({ nickname: profile.nickname, avatar: profile.avatar });
         })
         .catch(() => {
-          // me 失败（401）时 request() 会派发 unauthorized 事件统一处理
+          // me 失败（401）时 request() 会派发 unauthorized 事件统一处理；兜底标记登录已过期
+          router.replace(buildLoginUrl(true));
         })
         .finally(() => setRestoringSession(false));
       loadKnowledgeBases();
@@ -275,30 +314,35 @@ export default function WorkspaceLayout({
         .then((profile) => {
           if (profile.username) setUsername(profile.username);
           setRole(profile.role);
+          setTenantRole(profile.tenantRole ?? null);
           setProfileDisplay({ nickname: profile.nickname, avatar: profile.avatar });
           loadKnowledgeBases();
           loadConversations();
         })
         .catch(() => {
-          const back = `${window.location.pathname}${window.location.search}`;
-          router.replace(`/login${back && back !== "/" ? `?redirect=${encodeURIComponent(back)}` : ""}`);
+          router.replace(buildLoginUrl(true));
         })
         .finally(() => setRestoringSession(false));
     } else {
-      const back = `${window.location.pathname}${window.location.search}`;
-      router.replace(`/login${back && back !== "/" ? `?redirect=${encodeURIComponent(back)}` : ""}`);
+      router.replace(buildLoginUrl(false));
     }
 
     const onUnauthorized = () => {
       void logout();
       showToast("登录已过期，请重新登录");
-      const back = `${window.location.pathname}${window.location.search}`;
-      router.replace(`/login${back && back !== "/" ? `?redirect=${encodeURIComponent(back)}` : ""}`);
+      router.replace(buildLoginUrl(true));
     };
     window.addEventListener("nexusrag:unauthorized", onUnauthorized);
     return () => window.removeEventListener("nexusrag:unauthorized", onUnauthorized);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [router]);
+
+  // Toast 兜底自动消失：即使 store 定时器被并发消息覆盖，也不永久遮挡界面
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => clearToast(), 6000);
+    return () => window.clearTimeout(timer);
+  }, [toast, clearToast]);
 
   // C-6：版本公告已读标记按用户隔离；打开即标记已读，避免切换页面重复弹出
   useEffect(() => {
@@ -344,7 +388,18 @@ export default function WorkspaceLayout({
       {username ? (
         <>
           <Sidebar />
-          <main className="flex-1 flex flex-col min-w-0">{children}</main>
+          <main className="flex-1 flex flex-col min-w-0">
+            {tenantRole === "VIEWER" && (
+              <div
+                role="status"
+                className="px-4 py-2 text-[11px] font-medium flex items-center gap-2 bg-[#D97706]/12 text-[#B45309] dark:text-[#FBBF24] border-b border-[#D97706]/30"
+              >
+                <span className="inline-block w-1.5 h-1.5 rounded-full bg-current shrink-0" aria-hidden="true" />
+                <span>只读成员模式：可查看知识库、历史会话与检索结果，无法发送消息或创建、修改、删除内容。</span>
+              </div>
+            )}
+            {children}
+          </main>
         </>
       ) : (
         <div className="flex-1 flex items-center justify-center">

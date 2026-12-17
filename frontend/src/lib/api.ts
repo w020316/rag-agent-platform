@@ -537,7 +537,8 @@ export const api = {
 
   logout: async () => {
     try {
-      await request<void>("/api/auth/logout", { method: "POST" }, { withAuth: false });
+      // 登出请求最多等待 6 秒：后端无响应时也不阻塞跳转登录页
+      await request<void>("/api/auth/logout", { method: "POST" }, { withAuth: false, timeoutMs: 6000 });
     } catch {
       // 尽力清除 Cookie，失败不阻塞登出
     }
@@ -579,17 +580,26 @@ export const api = {
   revokeStaleSessions: (days = 30) =>
     request<{ revoked: number }>(`/api/auth/sessions/stale?days=${days}`, { method: "DELETE" }),
 
-  forgotPassword: (account: string) =>
-    request<{ mailConfigured: boolean; emailSent: boolean; message: string }>("/api/auth/forgot", {
-      method: "POST",
-      body: JSON.stringify({ account }),
-    }),
+  forgotPassword: (account: string, opts: { timeoutMs?: number } = {}) =>
+    request<{ mailConfigured: boolean; mailAvailable?: boolean; emailSent: boolean; message: string }>(
+      "/api/auth/forgot",
+      {
+        method: "POST",
+        body: JSON.stringify({ account }),
+      },
+      { timeoutMs: opts.timeoutMs }
+    ),
 
   resetPassword: (token: string, newPassword: string) =>
     request<void>("/api/auth/reset-password", {
       method: "POST",
       body: JSON.stringify({ token, newPassword }),
     }),
+
+  validateResetToken: (token: string) =>
+    request<{ valid: boolean; reason: "ok" | "missing" | "invalid" | "expired" | "used" }>(
+      `/api/auth/reset-password/validate?token=${encodeURIComponent(token)}`
+    ),
 
   deleteAccount: () => request<void>("/api/auth/account", { method: "DELETE" }),
 
@@ -680,10 +690,14 @@ export const api = {
     }),
   adminDeleteUser: (userId: number) =>
     request<void>(`/api/admin/users/${userId}`, { method: "DELETE" }),
-  adminResetPassword: (userId: number) =>
-    request<{ username: string; tempPassword: string }>(`/api/admin/users/${userId}/reset-password`, {
-      method: "POST",
-    }),
+  adminResetPassword: (userId: number, password?: string) =>
+    request<{ username: string; tempPassword: string | null; custom?: boolean }>(
+      `/api/admin/users/${userId}/reset-password`,
+      {
+        method: "POST",
+        ...(password ? { body: JSON.stringify({ password }) } : {}),
+      }
+    ),
 
   /* ---------------- 知识库 ---------------- */
   listKbs: () => request<KnowledgeBase[]>("/api/kb"),
@@ -729,7 +743,7 @@ export const api = {
     request<{ moved: number }>(`/api/kb/${kbId}/documents/batch-move`, {
       method: "POST",
       body: JSON.stringify({ docIds, targetKbId }),
-    }),
+    }, { timeoutMs: 30_000 }),
 
   batchReindexDocuments: (kbId: number, docIds: number[]) =>
     request<{ submitted: number }>(`/api/kb/${kbId}/documents/batch-reindex`, {
@@ -954,6 +968,8 @@ export const api = {
       emailSent?: boolean;
       /** 邮件发送失败时的原因提示（如 SMTP 不可用/超时），供前端显式提示 */
       emailError?: string | null;
+      mailConfigured?: boolean;
+      mailAvailable?: boolean;
     }>(
       "/api/tenant/invites",
       {
@@ -963,6 +979,9 @@ export const api = {
     ),
 
   tenantInvites: () => request<TenantInvite[]>("/api/tenant/invites"),
+
+  tenantMailStatus: () =>
+    request<{ configured: boolean; available: boolean; message: string }>("/api/tenant/mail-status"),
 
   revokeTenantInvite: (id: number) =>
     request<void>(`/api/tenant/invites/${id}`, { method: "DELETE" }),

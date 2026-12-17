@@ -89,8 +89,11 @@ export function Sidebar() {
   const [organizeTarget, setOrganizeTarget] = useState<Conversation | null>(null);
   const [organizeFolder, setOrganizeFolder] = useState<number | null>(null);
   const [organizeTag, setOrganizeTag] = useState("");
+  const [organizeSaving, setOrganizeSaving] = useState(false);
+  const [organizeError, setOrganizeError] = useState("");
   const [hits, setHits] = useState<MessageSearchHit[]>([]);
   const [searchingHits, setSearchingHits] = useState(false);
+  const searchSeqRef = useRef(0);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -136,22 +139,40 @@ export function Sidebar() {
     return () => document.removeEventListener("pointerdown", onPointerDown, true);
   }, [themeMenuOpen]);
 
-  // 消息内容级搜索（防抖）
+  // 视口跨越 lg 断点时重置抽屉状态，并用内联 transform 固定移动端开合，避免桌面→移动端缩放后残留 -280px 偏移
+  const [isDesktopViewport, setIsDesktopViewport] = useState<boolean | null>(null);
+  useEffect(() => {
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const sync = () => {
+      setIsDesktopViewport(mq.matches);
+      if (mq.matches) setSidebarOpen(false);
+    };
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, [setSidebarOpen]);
+
+  // 消息内容级搜索（防抖 + 请求序号防竞态，加载态与结果严格互斥）
   useEffect(() => {
     const q = searchText.trim();
+    const seq = ++searchSeqRef.current;
     if (q.length < 2) {
       setHits([]);
+      setSearchingHits(false);
       return;
     }
+    setHits([]);
+    setSearchingHits(true);
     const timer = setTimeout(async () => {
-      setSearchingHits(true);
       try {
         const list = await api.searchMessages(q);
+        if (seq !== searchSeqRef.current) return;
         setHits(Array.isArray(list) ? list : []);
       } catch {
+        if (seq !== searchSeqRef.current) return;
         setHits([]);
       } finally {
-        setSearchingHits(false);
+        if (seq === searchSeqRef.current) setSearchingHits(false);
       }
     }, 400);
     return () => clearTimeout(timer);
@@ -264,24 +285,30 @@ export function Sidebar() {
     setOrganizeTarget(conv);
     setOrganizeFolder(conv.folderId ?? null);
     setOrganizeTag(conv.tag ?? "");
+    setOrganizeError("");
+    setOrganizeSaving(false);
   }
 
   async function handleSaveOrganize() {
-    if (!organizeTarget) return;
+    if (!organizeTarget || organizeSaving) return;
     const trimmedTag = organizeTag.trim();
     if (trimmedTag.length > 16) {
-      showToast(`标签最多 16 个字符（当前 ${trimmedTag.length} 个）`, "error");
+      setOrganizeError(`标签最多 16 个字符（当前 ${trimmedTag.length} 个），请缩短后保存`);
       return;
     }
+    setOrganizeError("");
+    setOrganizeSaving(true);
     const target = organizeTarget;
+    const nextTag = trimmedTag || null;
     try {
-      await api.moveConversationToFolder(target.id, organizeFolder);
-      await api.setConversationTag(target.id, organizeTag.trim() || null);
+      // 并行提交文件夹与标签，缩短保存等待时间
+      await Promise.all([
+        api.moveConversationToFolder(target.id, organizeFolder),
+        api.setConversationTag(target.id, nextTag),
+      ]);
       setConversations(
         conversations.map((c) =>
-          c.id === target.id
-            ? { ...c, folderId: organizeFolder, tag: organizeTag.trim() || null }
-            : c
+          c.id === target.id ? { ...c, folderId: organizeFolder, tag: nextTag } : c
         )
       );
       // 同步刷新文件夹计数，避免移动后标签提示仍显示旧数量（B-11）
@@ -291,16 +318,23 @@ export function Sidebar() {
       } catch {
         // 计数刷新失败不影响整理结果
       }
+      setOrganizeSaving(false);
       setOrganizeTarget(null);
       showToast("会话整理已保存", "success");
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "保存失败");
+      setOrganizeSaving(false);
+      const message = err instanceof Error ? err.message : "保存失败";
+      setOrganizeError(message);
     }
   }
 
   function handleNewChat() {
     setActiveConversationId(null);
     setSidebarOpen(false);
+    searchInputRef.current?.blur();
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
     if (pathname !== "/chat") {
       router.push("/chat");
     }
@@ -323,10 +357,15 @@ export function Sidebar() {
     if (loggingOut) return;
     setLoggingOut(true);
     try {
-      // 必须等待 Cookie 清除完成再跳转，否则登录页会探测到旧登录态并跳回工作台
-      await logout();
-      router.replace("/login");
+      // 必须等待 Cookie 清除完成再跳转，但设置兜底超时，服务端异常时也能离开工作台
+      await Promise.race([
+        logout(),
+        new Promise<void>((resolve) => setTimeout(resolve, 5000)),
+      ]);
+    } catch {
+      // 服务端登出失败也继续跳转，本地凭证已同步清理
     } finally {
+      router.replace("/login");
       setLoggingOut(false);
     }
   }
@@ -357,6 +396,7 @@ export function Sidebar() {
       setConversations(
         conversations.map((c) => (c.id === id ? { ...c, title: updated.title || trimmed } : c))
       );
+      showToast("对话已重命名", "success");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "重命名对话失败");
     } finally {
@@ -384,6 +424,7 @@ export function Sidebar() {
       if (activeConversationId === id) {
         setActiveConversationId(null);
       }
+      showToast("对话已删除", "success");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "删除对话失败");
     }
@@ -416,6 +457,11 @@ export function Sidebar() {
         className={`fixed lg:static inset-y-0 left-0 z-40 w-[280px] max-w-[85vw] lg:w-[240px] shrink-0 border-r flex flex-col transition-transform duration-200 ${panelBg} ${
           sidebarOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"
         }`}
+        style={
+          isDesktopViewport === null
+            ? undefined
+            : { transform: isDesktopViewport ? "none" : sidebarOpen ? "translateX(0)" : "translateX(-100%)" }
+        }
       >
         {/* Brand Header */}
         <div className="h-14 px-4 border-b border-inherit flex items-center justify-between">
@@ -653,9 +699,22 @@ export function Sidebar() {
                 ))}
               </div>
             ) : filteredConversations.length === 0 ? (
-              <p className={`px-2 text-xs py-2 ${subtleText}`}>
-                {searchText ? t(language, "nav.noMatch") : t(language, "nav.empty")}
-              </p>
+              searchText && searchingHits ? (
+                <div className="space-y-1.5 px-1 py-1" aria-busy="true" aria-label="搜索对话中">
+                  <p className={`px-1 text-[10px] ${subtleText}`}>正在搜索对话...</p>
+                  {[0, 1, 2].map((i) => (
+                    <div key={i} className="h-8 rounded-lg bg-slate-500/10 animate-pulse" />
+                  ))}
+                </div>
+              ) : (
+                <p className={`px-2 text-xs py-2 ${subtleText}`}>
+                  {searchText
+                    ? hits.length > 0
+                      ? "标题未匹配，以下为消息内容命中"
+                      : t(language, "nav.noMatch")
+                    : t(language, "nav.empty")}
+                </p>
+              )
             ) : (
               filteredConversations.map((conv) => {
                 const active = activeConversationId === conv.id && pathname === "/chat";
@@ -785,13 +844,19 @@ export function Sidebar() {
             )}
           </div>
           {/* 消息内容级搜索结果 */}
-          {(searchingHits || hits.length > 0) && (
+          {searchText.trim().length >= 2 && (searchingHits || hits.length > 0) && (
             <div className="mt-2 pt-2 border-t border-inherit space-y-1">
-              <div className={`text-[10px] uppercase tracking-wider ${subtleText}`}>
-                消息命中 {hits.length}
+              <div className={`text-[10px] uppercase tracking-wider ${subtleText}`} aria-live="polite">
+                {searchingHits ? "正在搜索消息内容..." : `消息命中 ${hits.length}`}
               </div>
-              {searchingHits && <p className={`text-[10px] ${subtleText}`}>搜索中...</p>}
-              {hits.slice(0, 8).map((hit) => (
+              {searchingHits && (
+                <div className="space-y-1" aria-hidden="true">
+                  {[0, 1].map((i) => (
+                    <div key={i} className="h-9 rounded-lg bg-slate-500/10 animate-pulse" />
+                  ))}
+                </div>
+              )}
+              {!searchingHits && hits.slice(0, 8).map((hit) => (
                 <button
                   key={`hit-${hit.messageId}`}
                   type="button"
@@ -850,10 +915,18 @@ export function Sidebar() {
             <button
               onClick={() => setThemeMenuOpen((v) => !v)}
               className={`min-w-[48px] min-h-[48px] lg:min-w-[36px] lg:min-h-[36px] rounded-xl flex items-center justify-center transition-colors ${hoverItem}`}
-              aria-label="主题设置"
+              aria-label={
+                language === "en"
+                  ? `Current theme: ${themeMode === "light" ? "Light" : themeMode === "dark" ? "Dark" : "System"} — click to switch theme`
+                  : `当前主题：${THEME_OPTIONS.find((o) => o.value === themeMode)?.label ?? "跟随系统"}，点击切换主题`
+              }
               aria-haspopup="menu"
               aria-expanded={themeMenuOpen}
-              title={`主题：${THEME_OPTIONS.find((o) => o.value === themeMode)?.label ?? "跟随系统"}`}
+              title={
+                language === "en"
+                  ? `Current theme: ${themeMode === "light" ? "Light" : themeMode === "dark" ? "Dark" : "System"} · Click to switch`
+                  : `当前主题：${THEME_OPTIONS.find((o) => o.value === themeMode)?.label ?? "跟随系统"} · 点击切换`
+              }
             >
               <ActiveThemeIcon className="w-4 h-4" />
             </button>
@@ -996,32 +1069,47 @@ export function Sidebar() {
               <input
                 value={organizeTag}
                 maxLength={16}
-                onChange={(e) => setOrganizeTag(e.target.value)}
+                disabled={organizeSaving}
+                onChange={(e) => {
+                  setOrganizeTag(e.target.value);
+                  if (organizeError) setOrganizeError("");
+                }}
                 placeholder="如：报销、入职、产品"
+                aria-invalid={organizeTag.trim().length > 16 || !!organizeError}
                 className={`w-full px-3 py-2 text-sm rounded-xl bg-transparent border focus:outline-none ${
-                  organizeTag.length > 16
+                  organizeTag.trim().length > 16 || organizeError
                     ? "border-[#DC2626]"
                     : "border-slate-300 dark:border-slate-700 focus:border-[#2563EB]"
                 }`}
               />
-              {organizeTag.length >= 16 && (
-                <span className={`block text-[10px] ${subtleText}`}>已达到 16 字上限，无法继续输入</span>
+              {organizeTag.trim().length > 16 && (
+                <span className="block text-[10px] text-[#DC2626]">
+                  标签最多 16 个字符（当前 {organizeTag.trim().length} 个）
+                </span>
+              )}
+              {organizeError && (
+                <span role="alert" className="block text-[10px] text-[#DC2626]">
+                  {organizeError}
+                </span>
               )}
             </label>
             <div className="flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setOrganizeTarget(null)}
-                className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-500/10"
+                disabled={organizeSaving}
+                className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-500/10 disabled:opacity-50"
               >
                 取消
               </button>
               <button
                 type="button"
                 onClick={handleSaveOrganize}
-                className="px-4 py-1.5 text-xs font-medium rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white"
+                disabled={organizeSaving}
+                aria-busy={organizeSaving}
+                className="px-4 py-1.5 text-xs font-medium rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white disabled:opacity-60"
               >
-                保存
+                {organizeSaving ? "保存中..." : "保存"}
               </button>
             </div>
           </div>

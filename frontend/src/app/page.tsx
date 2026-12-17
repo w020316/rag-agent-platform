@@ -21,7 +21,7 @@ const CAPABILITIES = [
   {
     icon: Database,
     title: "多租户知识库",
-    desc: "按租户隔离的知识库与文档管理，支持 md / txt / pdf / docx / csv / json 多格式解析与自动切片，大文件自动分片续传。",
+    desc: "按租户隔离的知识库与文档管理，支持 md / txt / pdf / docx / csv / json 多格式解析与自动分块，大文件自动分段续传。",
   },
   {
     icon: FileSearch,
@@ -52,7 +52,7 @@ const CAPABILITIES = [
 
 const STEPS = [
   { step: "01", title: "创建知识库", desc: "按业务域建立独立知识库，配置分块大小与重叠。" },
-  { step: "02", title: "上传文档", desc: "上传后自动解析、切片并构建向量索引，进度实时可见。" },
+  { step: "02", title: "上传文档", desc: "上传后自动解析、分块并构建向量索引，进度实时可见。" },
   { step: "03", title: "检索调试", desc: "用真实问题验证召回效果，调阈值与权重并沉淀评测。" },
   { step: "04", title: "接入使用", desc: "在问答工作台使用，或通过开放 API Key 集成到业务系统。" },
 ];
@@ -116,7 +116,7 @@ export default function HomePage() {
               登录
             </Link>
             <Link
-              href="/login?mode=register"
+              href="/register"
               className="px-3.5 py-2 rounded-xl bg-[#2563EB] hover:bg-blue-500 text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
             >
               免费注册
@@ -141,7 +141,7 @@ export default function HomePage() {
           </p>
           <div className="mt-8 flex flex-col sm:flex-row items-center justify-center gap-3">
             <Link
-              href="/login?mode=register"
+              href="/register"
               className="w-full sm:w-auto px-6 py-3 rounded-xl bg-[#2563EB] hover:bg-blue-500 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors"
             >
               免费注册并进入控制台
@@ -238,7 +238,7 @@ export default function HomePage() {
               <Link href="/legal#privacy" className="hover:text-slate-200 transition-colors">隐私政策</Link>
               <Link href="/legal#terms" className="hover:text-slate-200 transition-colors">服务条款</Link>
               <Link href="/login" className="hover:text-slate-200 transition-colors">登录</Link>
-              <Link href="/login?mode=register" className="hover:text-slate-200 transition-colors">注册</Link>
+              <Link href="/register" className="hover:text-slate-200 transition-colors">注册</Link>
             </div>
           </div>
         </footer>

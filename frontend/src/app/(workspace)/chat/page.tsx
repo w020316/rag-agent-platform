@@ -25,7 +25,7 @@ import {
 } from "lucide-react";
 import { api, Citation, friendlyModelMessage, streamChat, ToolCallEvent } from "../../../lib/api";
 import type { McpTool, SharedConversationInfo, ShareListItem } from "../../../lib/api";
-import { formatDateTime } from "../../../lib/time";
+import { formatDateTime, formatExportTime, localDateStamp, localTimezoneLabel, toLocalIso } from "../../../lib/time";
 import { MarkdownView } from "../../../components/MarkdownView";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
@@ -164,6 +164,8 @@ const BUILTIN_TOOLS = [
 export default function ChatPage() {
   const {
     darkMode,
+    language,
+    tenantRole,
     knowledgeBases,
     selectedKbId,
     setSelectedKbId,
@@ -177,6 +179,7 @@ export default function ChatPage() {
     setSidebarOpen,
     showToast,
   } = useWorkspaceStore();
+  const isViewer = tenantRole === "VIEWER";
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(true);
@@ -397,6 +400,10 @@ export default function ChatPage() {
 
   async function handleSend(e: React.FormEvent) {
     e.preventDefault();
+    if (isViewer) {
+      showToast("只读成员模式无法发送消息", "error");
+      return;
+    }
     if (!input.trim() || streaming) return;
     await submitQuestion(input.trim());
   }
@@ -423,6 +430,10 @@ export default function ChatPage() {
     opts?: { truncateFrom?: number; isRetry?: boolean; allowRecover?: boolean }
   ) {
     if (!questionText) return;
+    if (isViewer) {
+      showToast("只读成员模式无法发送消息", "error");
+      return;
+    }
     // P0-1：同步提交锁 + 短窗口同文去重。streaming 是异步 setState，
     // 双触发事件（按钮 click 与表单 submit 连发）能在同一渲染周期内都通过
     // streaming 判断，必须用 ref 同步拦截，否则同一条消息会发送两次。
@@ -699,12 +710,19 @@ export default function ChatPage() {
         id: m.id,
         role: m.role,
         content: m.content,
-        timestamp: m.createdAt ?? null,
+        timestamp: m.createdAt ? toLocalIso(m.createdAt) : null,
+        timestampLocal: m.createdAt ? formatExportTime(m.createdAt) : null,
         citations: m.citations ?? [],
         toolCalls: m.toolCalls ?? [],
       }));
       content = JSON.stringify(
-        { conversationId: activeConversationId, kbName: currentKbName, exportedAt: new Date().toISOString(), messages: exportMessages },
+        {
+          conversationId: activeConversationId,
+          kbName: currentKbName,
+          exportedAt: toLocalIso(new Date()),
+          exportedTimezone: localTimezoneLabel(),
+          messages: exportMessages,
+        },
         null,
         2
       );
@@ -713,7 +731,7 @@ export default function ChatPage() {
       content = `# ${currentKbName}\n\n` + messages.map((m) => {
         const roleLabel = m.role === "user" ? "## 用户" : "## 助手";
         const cites = m.citations && m.citations.length > 0
-          ? "\n\n**引用溯源：**\n" + m.citations.map((c, i) => `- [${i + 1}] 文档 #${c.docId} · 分块 #${c.chunkId} (Score: ${c.score.toFixed(4)}): ${c.content}`).join("\n")
+          ? "\n\n**引用溯源：**\n" + m.citations.map((c, i) => `- [${i + 1}] ${c.fileName || `文档 #${c.docId}`} · 分块 #${c.chunkIndex != null ? c.chunkIndex + 1 : c.chunkId} (Score: ${c.score.toFixed(4)}): ${c.content}`).join("\n")
           : "";
         return `${roleLabel}\n\n${m.content}${cites}`;
       }).join("\n\n---\n\n");
@@ -733,27 +751,22 @@ export default function ChatPage() {
     showToast(`已导出 ${filename}（已保存到浏览器默认下载目录）`, "success");
   }
 
-  /** 导出 PDF：生成打印视图后调用浏览器打印（可另存为 PDF），无需引入第三方库 */
+  /** 导出 PDF：优先打开打印视图；浏览器拦截弹窗时降级为下载打印版 HTML 文件 */
   function handleExportPdf() {
     if (messages.length === 0) return;
     const escapeHtml = (text: string) =>
       text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-    const win = window.open("", "_blank", "width=900,height=760");
-    if (!win) {
-      showToast("浏览器拦截了打印窗口，请允许弹窗后重试", "error");
-      return;
-    }
     const rows = messages
       .map((m) => {
         const cites = m.citations && m.citations.length > 0
           ? `<div class="cites"><strong>参考来源</strong><ol>${m.citations
-              .map((c) => `<li>文档 #${c.docId} · 分块 #${c.chunkId} · 相关度 ${c.score.toFixed(4)}<br/>${escapeHtml(c.content)}</li>`)
+              .map((c) => `<li>${escapeHtml(c.fileName || `文档 #${c.docId}`)} · 分块 #${c.chunkIndex != null ? c.chunkIndex + 1 : c.chunkId} · 相关度 ${c.score.toFixed(4)}<br/>${escapeHtml(c.content)}</li>`)
               .join("")}</ol></div>`
           : "";
         return `<section class="msg ${m.role}"><div class="role">${m.role === "user" ? "用户" : "Nexus 助手"}</div><div class="content">${escapeHtml(m.content)}</div>${cites}</section>`;
       })
       .join("");
-    win.document.write(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/>
+    const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/>
 <title>${escapeHtml(currentKbName)} - NexusRAG 对话导出</title>
 <style>
 body{font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;color:#111827;margin:32px;line-height:1.6}
@@ -765,9 +778,27 @@ h1{font-size:18px;margin:0 0 4px}.meta{font-size:11px;color:#6b7280;margin-botto
 @media print{body{margin:12mm}.msg{border-color:#ddd}}
 </style></head><body>
 <h1>${escapeHtml(currentKbName)}</h1>
-<div class="meta">导出时间：${new Date().toLocaleString("zh-CN", { hour12: false })} · 对话 ${messages.length} 条消息 · NexusRAG</div>
+<div class="meta">导出时间：${new Date().toLocaleString("zh-CN", { hour12: false })}（${localTimezoneLabel()}） · 对话 ${messages.length} 条消息 · NexusRAG</div>
 ${rows}
-</body></html>`);
+</body></html>`;
+    const win = window.open("", "_blank", "width=900,height=760");
+    if (!win) {
+      // 弹窗被拦截时的兜底：下载可直接打开打印的 HTML 文件，不依赖弹窗权限
+      const filename = `nexusrag-chat-${activeConversationId ?? "session"}-print-${localDateStamp()}.html`;
+      const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      a.style.display = "none";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      showToast(`浏览器拦截了打印窗口，已改为下载打印版文件 ${filename}；在浏览器中打开后按 Ctrl+P 即可另存为 PDF`, "info");
+      return;
+    }
+    win.document.write(html);
     win.document.close();
     win.focus();
     setTimeout(() => win.print(), 350);
@@ -776,6 +807,10 @@ ${rows}
 
   /** 开启会话分享：生成/复用只读链接并复制到剪贴板 */
   async function handleCreateShare() {
+    if (isViewer) {
+      showToast("只读成员模式无法创建分享链接", "error");
+      return;
+    }
     if (!activeConversationId) {
       showToast("请先选择或创建会话后再分享", "error");
       return;
@@ -924,6 +959,10 @@ ${rows}
 
   /** 回答反馈闭环：对助手消息点赞/点踩（再次点击同一按钮可撤销） */
   async function handleFeedback(msg: ChatMessage, value: "like" | "dislike") {
+    if (isViewer) {
+      showToast("只读成员模式无法提交反馈", "error");
+      return;
+    }
     if (!activeConversationId) {
       showToast("未保存的临时会话暂不支持反馈，请先创建会话", "info");
       return;
@@ -954,6 +993,10 @@ ${rows}
 
   /** B-10：重新生成 = 截断该条回答后重新提交，替换而非追加；isRetry 防止重复落库 */
   function handleRegenerate(assistantIdx: number) {
+    if (isViewer) {
+      showToast("只读成员模式无法重新生成", "error");
+      return;
+    }
     if (streaming || submitLockRef.current) return;
     const target = messages[assistantIdx];
     if (!target || target.role !== "assistant") return;
@@ -1148,7 +1191,7 @@ ${rows}
                       ) : streaming ? (
                         <div className="space-y-2">
                           <span className={subtleText}>
-                            {coldStartHint ? "后端响应较慢，仍在等待结果..." : "思考中..."}
+                            {coldStartHint ? "正在唤醒后端服务（首次冷启动约需 30–60 秒）..." : "思考中..."}
                             {streamElapsed > 0 ? `（已等待 ${streamElapsed} 秒）` : ""}
                           </span>
                           {coldStartHint && (
@@ -1257,7 +1300,9 @@ ${rows}
                         <button
                           type="button"
                           onClick={() => handleRegenerate(msgIdx)}
-                          className={`px-2 py-1 rounded-lg text-[11px] inline-flex items-center gap-1 transition-colors hover:bg-slate-500/10 ${subtleText}`}
+                          disabled={isViewer}
+                          title={isViewer ? "只读成员模式无法重新生成" : "重新生成"}
+                          className={`px-2 py-1 rounded-lg text-[11px] inline-flex items-center gap-1 transition-colors hover:bg-slate-500/10 disabled:opacity-40 disabled:cursor-not-allowed ${subtleText}`}
                           aria-label="重新生成"
                         >
                           <RotateCcw className="w-3.5 h-3.5" />
@@ -1266,12 +1311,13 @@ ${rows}
                         <button
                           type="button"
                           onClick={() => handleFeedback(msg, "like")}
-                          className={`px-2 py-1 rounded-lg text-[11px] inline-flex items-center gap-1 transition-colors hover:bg-slate-500/10 ${
+                          disabled={isViewer}
+                          className={`px-2 py-1 rounded-lg text-[11px] inline-flex items-center gap-1 transition-colors hover:bg-slate-500/10 disabled:opacity-40 disabled:cursor-not-allowed ${
                             msg.feedback === "like" ? "text-[#059669]" : subtleText
                           }`}
                           aria-label="点赞该回答"
                           aria-pressed={msg.feedback === "like"}
-                          title="回答有帮助，点个赞"
+                          title={isViewer ? "只读成员模式无法提交反馈" : "回答有帮助，点个赞"}
                         >
                           <ThumbsUp className="w-3.5 h-3.5" />
                           <span>{msg.feedback === "like" ? "已赞" : "赞"}</span>
@@ -1279,12 +1325,13 @@ ${rows}
                         <button
                           type="button"
                           onClick={() => handleFeedback(msg, "dislike")}
-                          className={`px-2 py-1 rounded-lg text-[11px] inline-flex items-center gap-1 transition-colors hover:bg-slate-500/10 ${
+                          disabled={isViewer}
+                          className={`px-2 py-1 rounded-lg text-[11px] inline-flex items-center gap-1 transition-colors hover:bg-slate-500/10 disabled:opacity-40 disabled:cursor-not-allowed ${
                             msg.feedback === "dislike" ? "text-[#DC2626]" : subtleText
                           }`}
                           aria-label="点踩该回答"
                           aria-pressed={msg.feedback === "dislike"}
-                          title="回答不准确或没用，点个踩"
+                          title={isViewer ? "只读成员模式无法提交反馈" : "回答不准确或没用，点个踩"}
                         >
                           <ThumbsDown className="w-3.5 h-3.5" />
                           <span>{msg.feedback === "dislike" ? "已踩" : "踩"}</span>
@@ -1419,18 +1466,25 @@ ${rows}
               : "bg-white/85 border-slate-200"
           }`}
         >
+          {isViewer && (
+            <div role="status" className="px-3 py-2 rounded-xl bg-[#D97706]/10 border border-[#D97706]/30 text-[11px] text-[#B45309] dark:text-[#FBBF24]">
+              只读成员模式：可查看历史会话、引用与导出内容，无法发送消息、重新生成或提交反馈。
+            </div>
+          )}
           <div className="flex items-center gap-2 min-w-0 flex-wrap">
             <textarea
               ref={composerInputRef}
               value={input}
               rows={1}
+              disabled={isViewer}
               onChange={(e) => {
                 setInput(e.target.value);
                 autoResizeComposer(e.target);
               }}
               onKeyDown={handleComposerKeyDown}
-              placeholder="输入问题，Enter 发送"
-              className="flex-1 min-w-[140px] bg-transparent px-3 py-2 text-sm focus:outline-none resize-none max-h-36 leading-relaxed"
+              placeholder={isViewer ? "只读成员模式，无法输入消息" : "输入问题，Enter 发送"}
+              aria-label={isViewer ? "只读成员模式，无法输入消息" : "输入问题"}
+              className="flex-1 min-w-[140px] bg-transparent px-3 py-2 text-sm focus:outline-none resize-none max-h-36 leading-relaxed disabled:opacity-60 disabled:cursor-not-allowed"
             />
             {streaming && streamElapsed > 0 && (
               <span className={`text-xs px-2 shrink-0 ${streamSlow ? "text-[#D97706]" : subtleText}`}>
@@ -1451,9 +1505,10 @@ ${rows}
             ) : (
               <button
                 type="submit"
-                disabled={!input.trim()}
-                className="w-10 h-10 rounded-xl bg-[#2563EB] hover:bg-blue-500 disabled:opacity-40 text-white flex items-center justify-center transition-colors shrink-0"
-                aria-label="发送消息"
+                disabled={isViewer || !input.trim()}
+                title={isViewer ? "只读成员模式无法发送消息" : "发送消息"}
+                className="w-10 h-10 rounded-xl bg-[#2563EB] hover:bg-blue-500 disabled:opacity-40 text-white flex items-center justify-center transition-colors shrink-0 disabled:cursor-not-allowed"
+                aria-label={isViewer ? "只读成员模式无法发送消息" : "发送消息"}
               >
                 <Send className="w-4 h-4" />
               </button>
@@ -1595,8 +1650,7 @@ ${rows}
                     aria-haspopup="dialog"
                   >
                     <Wrench className="w-3 h-3" />
-                    {totalEnabled} 个工具可用
-                    {disabledCount > 0 ? `（已禁用 ${disabledCount}）` : ""}
+                    {totalEnabled} 个工具可用（内置 {enabledBuiltin} · MCP {enabledMcp}{disabledCount > 0 ? `，已禁用 ${disabledCount}` : ""}）
                   </button>
                 );
               })()}
@@ -1764,10 +1818,11 @@ ${rows}
           >
             <div className="flex items-center justify-between border-b border-inherit pb-3">
               <div>
-                <h3 className="text-sm font-semibold">文档分块预览</h3>
+                <h3 className="text-sm font-semibold break-all">
+                  {previewCitation.fileName || `文档 #${previewCitation.docId}`}
+                </h3>
                 <p className={`text-[11px] ${subtleText}`}>
-                  文档 #{previewCitation.docId}
-                  {" · "}
+                  {previewCitation.fileName ? `文档 #${previewCitation.docId} · ` : ""}
                   {previewCitation.chunkIndex != null
                     ? `第 ${previewCitation.chunkIndex + 1} 块`
                     : `Chunk #${previewCitation.chunkId}`}
@@ -1879,12 +1934,20 @@ ${rows}
                   {typeof window !== "undefined" ? `${window.location.origin}/share?token=${shareToken}` : shareToken}
                 </code>
                 <div className={`flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] ${subtleText}`}>
-                  <span>访问 {shareInfo?.viewCount ?? 0} 次</span>
                   <span>
-                    最近访问 {shareInfo?.lastViewedAt ? formatDateTime(shareInfo.lastViewedAt) : "暂无"}
-                  </span>
-                  <span>
-                    有效期 {shareInfo?.expiresAt ? formatDateTime(shareInfo.expiresAt) : "永久"}
+                    {language === "en"
+                      ? `Viewed ${shareInfo?.viewCount ?? 0} times · last viewed ${
+                          shareInfo?.lastViewedAt ? formatDateTime(shareInfo.lastViewedAt) : "never"
+                        } · ${
+                          shareInfo?.expiresAt
+                            ? `expires ${formatDateTime(shareInfo.expiresAt)}`
+                            : "never expires"
+                        }`
+                      : `访问 ${shareInfo?.viewCount ?? 0} 次 · 最近访问 ${
+                          shareInfo?.lastViewedAt ? formatDateTime(shareInfo.lastViewedAt) : "暂无"
+                        } · 有效期 ${
+                          shareInfo?.expiresAt ? formatDateTime(shareInfo.expiresAt) : "永久"
+                        }`}
                   </span>
                   <span>{shareInfo?.hasPassword ? "已设置访问密码" : "无访问密码"}</span>
                 </div>
@@ -1978,9 +2041,19 @@ ${rows}
                       <div className="min-w-0">
                         <div className="font-medium truncate">{item.title || `对话 #${item.id}`}</div>
                         <div className={`text-[10px] mt-0.5 ${subtleText}`}>
-                          访问 {item.shareViewCount ?? 0} 次 · 最近{" "}
-                          {item.shareLastViewedAt ? formatDateTime(item.shareLastViewedAt) : "暂无"} ·{" "}
-                          {item.shareExpiresAt ? `到期 ${formatDateTime(item.shareExpiresAt)}` : "永久"}
+                          {language === "en"
+                            ? `Viewed ${item.shareViewCount ?? 0} times · last viewed ${
+                                item.shareLastViewedAt ? formatDateTime(item.shareLastViewedAt) : "never"
+                              } · ${
+                                item.shareExpiresAt
+                                  ? `expires ${formatDateTime(item.shareExpiresAt)}`
+                                  : "never expires"
+                              }`
+                            : `访问 ${item.shareViewCount ?? 0} 次 · 最近 ${
+                                item.shareLastViewedAt ? formatDateTime(item.shareLastViewedAt) : "暂无"
+                              } · ${
+                                item.shareExpiresAt ? `到期 ${formatDateTime(item.shareExpiresAt)}` : "永久"
+                              }`}
                         </div>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">

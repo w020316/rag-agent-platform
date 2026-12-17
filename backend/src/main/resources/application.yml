@@ -89,6 +89,10 @@ management:
         enabled: true
       show-details: when_authorized
   health:
+    # SMTP 在免费实例出站端口常被拦截，邮件健康检查会把 /actuator/health 拖成 DOWN；
+    # 邮件可用性改由业务侧探测与回退处理，不参与整体存活探针。
+    mail:
+      enabled: false
     redis:
       enabled: ${REDIS_HEALTH_ENABLED:false}
 

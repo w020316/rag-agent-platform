@@ -30,6 +30,7 @@ public class AuthController {
     private final LoginAttemptService loginAttemptService;
     private final org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
     private final org.springframework.beans.factory.ObjectProvider<org.springframework.mail.javamail.JavaMailSender> mailSenderProvider;
+    private final PasswordResetMailer passwordResetMailer;
 
     @org.springframework.beans.factory.annotation.Value("${app.public-url:https://nexusrag-app.onrender.com}")
     private String publicUrl;
@@ -281,10 +282,14 @@ public class AuthController {
     public ApiResponse<Map<String, Object>> revokeOtherSessions(HttpServletRequest request) {
         Long userId = TenantContext.getUserId();
         String currentJti = currentJti(request);
+        // 与会话列表口径一致：仅注销最近 30 天创建的有效会话，避免返回数量与列表可见数量不一致
         int updated = currentJti == null
-                ? jdbcTemplate.update("UPDATE sys_session SET revoked = TRUE WHERE user_id = ?", userId)
+                ? jdbcTemplate.update(
+                        "UPDATE sys_session SET revoked = TRUE WHERE user_id = ? AND revoked = FALSE AND created_at > NOW() - INTERVAL '30 days'",
+                        userId)
                 : jdbcTemplate.update(
-                        "UPDATE sys_session SET revoked = TRUE WHERE user_id = ? AND jti <> ?", userId, currentJti);
+                        "UPDATE sys_session SET revoked = TRUE WHERE user_id = ? AND revoked = FALSE AND created_at > NOW() - INTERVAL '30 days' AND jti <> ?",
+                        userId, currentJti);
         return ApiResponse.ok(Map.of("revoked", updated));
     }
 
@@ -395,12 +400,18 @@ public class AuthController {
         SysUser update = new SysUser();
         update.setId(userId);
         boolean changed = false;
-        if (req.getEmail() != null && !req.getEmail().isBlank()) {
+        if (req.getEmail() != null) {
             String email = req.getEmail().trim();
-            validateEmail(email);
-            update.setEmail(email);
-            user.setEmail(email);
-            changed = true;
+            if (email.isEmpty()) {
+                // A3：显式传空字符串表示清除绑定邮箱（updateById 默认忽略 null，需单独置空）
+                jdbcTemplate.update("UPDATE sys_user SET email = NULL WHERE id = ?", userId);
+                user.setEmail(null);
+            } else {
+                validateEmail(email);
+                update.setEmail(email);
+                user.setEmail(email);
+                changed = true;
+            }
         }
         if (req.getNickname() != null) {
             String nickname = req.getNickname().trim();
@@ -448,36 +459,74 @@ public class AuthController {
                 .last("LIMIT 1"));
         var mailSender = mailSenderProvider.getIfAvailable();
         boolean mailConfigured = mailSender != null && mailHost != null && !mailHost.isBlank();
+        boolean mailAvailable = MailAvailability.isUsable(mailConfigured);
         boolean emailSent = false;
         boolean hadEmail = user != null && user.getEmail() != null && !user.getEmail().isBlank();
-        boolean sendFailed = false;
-        if (user != null && hadEmail && mailConfigured) {
+        if (user != null && hadEmail && mailAvailable) {
             String token = java.util.UUID.randomUUID().toString().replace("-", "");
             try {
                 jdbcTemplate.update(
                         "INSERT INTO password_reset_token (user_id, token, expires_at) VALUES (?, ?, NOW() + INTERVAL '30 minutes')",
                         user.getId(), token);
-                org.springframework.mail.SimpleMailMessage mail = new org.springframework.mail.SimpleMailMessage();
-                mail.setTo(user.getEmail());
-                mail.setSubject("NexusRAG 密码重置");
-                mail.setText("请在 30 分钟内打开以下链接重置密码：\n"
-                        + publicUrl + "/reset-password?token=" + token
-                        + "\n\n如非本人操作，请忽略本邮件。");
-                mailSender.send(mail);
+                // 异步发信：响应耗时不再随账号是否存在/邮箱是否绑定而变化，避免计时侧信道枚举账号
+                passwordResetMailer.sendResetLink(user.getEmail(), publicUrl + "/reset-password?token=" + token);
                 emailSent = true;
             } catch (Exception e) {
-                sendFailed = true;
-                // 邮件发送失败时回退到管理员重置通道
+                MailAvailability.markFailure();
+                // 令牌落库失败时回退到管理员重置通道
             }
         }
         Map<String, Object> data = new java.util.LinkedHashMap<>();
         data.put("mailConfigured", mailConfigured);
+        data.put("mailAvailable", mailConfigured && MailAvailability.isUsable(mailConfigured));
         data.put("emailSent", emailSent);
         // 防账号枚举：无论账号是否存在/是否绑定邮箱/发送是否成功，统一返回相同文案，
         // 不暴露账号存在性或邮箱绑定状态。
-        data.put("message", mailConfigured
-                ? "如果该账号已绑定邮箱，重置链接将在 30 分钟内发送至该邮箱，请留意查收；如未收到，请联系团队所有者/管理员重置密码"
-                : "当前平台未配置邮件服务，请联系团队所有者/管理员重置密码");
+        String message;
+        if (!mailConfigured) {
+            message = "当前平台未配置邮件服务，请联系团队所有者/管理员重置密码";
+        } else if (!mailAvailable) {
+            message = "邮件服务当前暂不可用，暂时无法发送重置链接；请联系团队所有者/管理员重置密码";
+        } else {
+            message = "如果该账号已绑定邮箱，重置链接将在 30 分钟内发送至该邮箱，请留意查收；如未收到，请联系团队所有者/管理员重置密码";
+        }
+        data.put("message", message);
+        return ApiResponse.ok(data);
+    }
+
+    /** 重置链接预校验（B27）：页面加载时即告知链接是否有效，而不是等填写完新密码提交后才报错 */
+    @GetMapping("/reset-password/validate")
+    public ApiResponse<Map<String, Object>> validateResetPasswordToken(@RequestParam(required = false) String token) {
+        String t = token == null ? "" : token.trim();
+        Map<String, Object> data = new java.util.LinkedHashMap<>();
+        if (t.isEmpty()) {
+            data.put("valid", false);
+            data.put("reason", "missing");
+            return ApiResponse.ok(data);
+        }
+        java.util.List<Map<String, Object>> rows = jdbcTemplate.query(
+                "SELECT used, (expires_at > NOW()) AS fresh FROM password_reset_token "
+                        + "WHERE token = ? ORDER BY id DESC LIMIT 1",
+                (rs, rowNum) -> {
+                    Map<String, Object> row = new java.util.LinkedHashMap<>();
+                    row.put("used", rs.getBoolean("used"));
+                    row.put("fresh", rs.getBoolean("fresh"));
+                    return row;
+                },
+                t);
+        if (rows.isEmpty()) {
+            data.put("valid", false);
+            data.put("reason", "invalid");
+        } else if (Boolean.TRUE.equals(rows.get(0).get("used"))) {
+            data.put("valid", false);
+            data.put("reason", "used");
+        } else if (!Boolean.TRUE.equals(rows.get(0).get("fresh"))) {
+            data.put("valid", false);
+            data.put("reason", "expired");
+        } else {
+            data.put("valid", true);
+            data.put("reason", "ok");
+        }
         return ApiResponse.ok(data);
     }
 

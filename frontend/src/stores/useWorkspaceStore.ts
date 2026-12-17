@@ -19,6 +19,8 @@ interface WorkspaceState {
   avatar: string | null;
   /** 用户角色：user / admin（管理员控制台入口用） */
   role: string | null;
+  /** 租户内角色：OWNER / ADMIN / MEMBER / VIEWER（只读成员前端只读模式用） */
+  tenantRole: string | null;
   themeMode: ThemeMode;
   /** 兼容旧代码：由 themeMode 解析出的布尔值 */
   darkMode: boolean;
@@ -41,6 +43,7 @@ interface WorkspaceState {
   setUsername: (username: string | null) => void;
   setProfileDisplay: (data: { nickname?: string | null; avatar?: string | null }) => void;
   setRole: (role: string | null) => void;
+  setTenantRole: (tenantRole: string | null) => void;
   setThemeMode: (mode: ThemeMode) => void;
   setLanguage: (language: Language) => void;
   /** 兼容旧代码：切换明暗两态 */
@@ -105,6 +108,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   nickname: null,
   avatar: null,
   role: null,
+  tenantRole: null,
   themeMode: "system",
   darkMode: true,
   language: "zh",
@@ -130,6 +134,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       avatar: avatar === undefined ? state.avatar : avatar,
     })),
   setRole: (role) => set({ role }),
+  setTenantRole: (tenantRole) => set({ tenantRole }),
   setThemeMode: (themeMode) => {
     if (typeof window !== "undefined") {
       localStorage.setItem("nexusrag_theme", themeMode);
@@ -231,6 +236,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({
       username: null,
       role: null,
+      tenantRole: null,
       conversations: [],
       conversationsLoading: false,
       conversationsLoaded: false,

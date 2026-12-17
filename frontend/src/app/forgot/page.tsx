@@ -4,12 +4,16 @@ import React, { useState } from "react";
 import Link from "next/link";
 import { AlertCircle, KeyRound, Sparkles } from "lucide-react";
 import { api } from "../../lib/api";
+import { AutoTranslate } from "../../components/AutoTranslate";
+
+const ATTEMPT_TIMEOUTS = [20_000, 60_000];
 
 export default function ForgotPasswordPage() {
   const [account, setAccount] = useState("");
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [retryNotice, setRetryNotice] = useState<string | null>(null);
   const [elapsed, setElapsed] = useState(0);
 
   React.useEffect(() => {
@@ -30,8 +34,26 @@ export default function ForgotPasswordPage() {
     setLoading(true);
     setError(null);
     setMessage(null);
+    setRetryNotice(null);
     try {
-      const res = await api.forgotPassword(account.trim());
+      let res: Awaited<ReturnType<typeof api.forgotPassword>> | null = null;
+      let lastErr: unknown = null;
+      for (let attempt = 0; attempt < ATTEMPT_TIMEOUTS.length; attempt++) {
+        try {
+          res = await api.forgotPassword(account.trim(), { timeoutMs: ATTEMPT_TIMEOUTS[attempt] });
+          break;
+        } catch (err) {
+          lastErr = err;
+          const text = err instanceof Error ? err.message : "";
+          const isTimeout = /超时|timeout|timed out|abort/i.test(text);
+          if (attempt === 0 && isTimeout) {
+            setRetryNotice("首次请求超时（可能是首次冷启动），正在自动重试并继续等待，请勿关闭页面...");
+            continue;
+          }
+          throw err;
+        }
+      }
+      if (!res) throw lastErr instanceof Error ? lastErr : new Error("提交失败，请稍后重试");
       setMessage(
         res.message ||
           "如果该账号已绑定邮箱，重置链接将在 30 分钟内发送至该邮箱，请留意查收；如未收到，请联系团队所有者/管理员在「团队成员」页重置密码"
@@ -40,6 +62,7 @@ export default function ForgotPasswordPage() {
       setError(err instanceof Error ? err.message : "提交失败，请稍后重试");
     } finally {
       setLoading(false);
+      setRetryNotice(null);
     }
   }
 
@@ -72,7 +95,7 @@ export default function ForgotPasswordPage() {
           />
           {error && (
             <p className="text-[11px] text-red-400 flex items-center gap-1">
-              <AlertCircle className="w-3.5 h-3.5" />
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
               {error}
             </p>
           )}
@@ -89,9 +112,12 @@ export default function ForgotPasswordPage() {
             {loading ? `提交中...${elapsed > 0 ? ` 已等待 ${elapsed} 秒` : ""}` : "发送重置链接"}
           </button>
           {loading && elapsed >= 3 && (
-            <p className="text-[11px] text-amber-300/90 leading-relaxed">
-              服务响应较慢（可能是首次冷启动），正在继续等待，请勿关闭页面...
-            </p>
+            <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-300 leading-relaxed space-y-1">
+              <p>
+                正在唤醒后端服务（首次冷启动约需 30–60 秒），已等待 {elapsed} 秒，请勿关闭页面...
+              </p>
+              {retryNotice && <p>{retryNotice}</p>}
+            </div>
           )}
         </form>
 
@@ -108,6 +134,7 @@ export default function ForgotPasswordPage() {
           若未收到邮件（未绑定邮箱或平台未配置邮件服务），请联系团队所有者/管理员在「团队成员」页（团队概况与管理入口）为你重置登录密码；全局管理员也可在「管理控制台 → 用户管理」重置。单成员团队无法由他人重置时，可联系全局管理员协助。
         </p>
       </div>
+      <AutoTranslate />
     </div>
   );
 }
