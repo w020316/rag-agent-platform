@@ -38,6 +38,16 @@ class DocumentParserServiceTest {
                 parser.parseStream(new ByteArrayInputStream(new byte[]{1, 2}), "exe"));
     }
 
+    /** P3-11 回归：损坏/加密 PDF 必须给出可读原因（不会把异常堆栈直接抛给用户） */
+    @Test
+    void parseCorruptPdf_shouldThrowReadableBizException() {
+        byte[] corrupt = "%PDF-1.4 not-a-real-pdf".getBytes(StandardCharsets.UTF_8);
+        BizException ex = assertThrows(BizException.class, () ->
+                parser.parseStream(new ByteArrayInputStream(corrupt), "pdf"));
+        assertTrue(ex.getMessage().contains("PDF"), ex.getMessage());
+        assertTrue(ex.getMessage().contains("损坏") || ex.getMessage().contains("加密"), ex.getMessage());
+    }
+
     /** P0-2 回归：PDF 提取文本中的 NUL 字节必须被清洗，否则 Postgres 拒绝写入（invalid byte sequence 0x00） */
     @Test
     void parseStream_shouldStripNulAndControlCharacters() throws Exception {

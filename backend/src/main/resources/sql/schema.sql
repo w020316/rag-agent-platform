@@ -13,7 +13,6 @@ CREATE TABLE IF NOT EXISTS sys_user (
 
 -- 用户角色（管理员控制台，M-1）：admin 可访问 /api/admin/**
 ALTER TABLE sys_user ADD COLUMN IF NOT EXISTS role VARCHAR(16) NOT NULL DEFAULT 'user';
-UPDATE sys_user SET role = 'admin' WHERE username = 'xwtx' AND role <> 'admin';
 -- 最后登录时间（管理员用户管理展示，P1-N2）
 ALTER TABLE sys_user ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMP;
 -- 账号启停（运维治理）：禁用后禁止登录且现有 Token 失效
@@ -80,6 +79,8 @@ CREATE TABLE IF NOT EXISTS kb_document (
 ALTER TABLE kb_document ADD COLUMN IF NOT EXISTS file_content BYTEA;
 -- 总切片数（进度条与预计剩余）：切片完成后回写，chunk_count 为已完成数
 ALTER TABLE kb_document ADD COLUMN IF NOT EXISTS total_chunks INT NOT NULL DEFAULT 0;
+-- 文档失败原因（v2.8.0）：异步索引失败/解析失败的友好文案回写，前端文档列表可直接展示
+ALTER TABLE kb_document ADD COLUMN IF NOT EXISTS error_message TEXT;
 
 -- Document Chunks with pgvector (1024 dims for BAAI/bge-m3) + tsvector for hybrid search
 CREATE TABLE IF NOT EXISTS kb_chunk (
@@ -151,13 +152,9 @@ ALTER TABLE message ADD COLUMN IF NOT EXISTS tool_calls JSONB;
 -- 回答反馈闭环（点赞/点踩）：like / dislike，NULL 表示未反馈
 ALTER TABLE message ADD COLUMN IF NOT EXISTS feedback VARCHAR(16);
 
--- 管理员账号种子（2026-12-10 起：账号/密码均为 xwtx；哈希为 bcrypt("xwtx")）
--- ON CONFLICT 仅在当前哈希等于旧默认种子哈希时才重置，不覆盖用户自定义密码
-INSERT INTO sys_user (username, password_hash, email, tenant_id)
-VALUES ('xwtx', '$2a$10$Q7noFoE3ZWEjnln/2V1/uOTcuggNoIN0KtJywv1oZYK7luHeeSvvC', 'admin@nexusrag.local', 3)
-ON CONFLICT (username) DO UPDATE
-SET password_hash = EXCLUDED.password_hash
-WHERE sys_user.password_hash = '$2a$10$M1yDpSTiHHGr2MhKDFMFp.f3CNW2MQEF5ShyVzwnnNwkAS8TvyfoC';
+-- 管理员账号种子（v2.8.0 / P2-12 起不再在 SQL 中写入任何默认密码）
+-- 初始管理员由 DatabaseSchemaInitializer 创建：密码取 ADMIN_INIT_PASSWORD，未设置则随机生成并仅在启动日志打印一次
+-- 已存在管理员账号的线上数据库不会被修改（不要在此处重置任何既有密码哈希）
 
 -- RAG Observability Traces
 CREATE TABLE IF NOT EXISTS rag_trace (
@@ -265,8 +262,12 @@ CREATE TABLE IF NOT EXISTS sys_config (
     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 INSERT INTO sys_config (config_key, config_value)
-VALUES ('rag.retrieval.min-score', '0.2'), ('rate.limit.per-minute', '30')
+VALUES ('rag.retrieval.min-score', '0.5'), ('rate.limit.per-minute', '30')
 ON CONFLICT (config_key) DO NOTHING;
+-- v2.8.0：相关性阈值默认值 0.2 → 0.5（0.5*向量余弦 + 0.5*词法重叠口径下，0.42 左右的低相关引用不再进入引用）
+-- 仅当仍为旧默认值 0.2 时迁移，保留管理员在运行期自定义过的阈值
+UPDATE sys_config SET config_value = '0.5'
+WHERE config_key = 'rag.retrieval.min-score' AND config_value = '0.2';
 
 -- 文档版本（覆盖更新时递增）与更新时间
 ALTER TABLE kb_document ADD COLUMN IF NOT EXISTS version INT NOT NULL DEFAULT 1;

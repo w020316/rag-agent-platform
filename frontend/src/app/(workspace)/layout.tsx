@@ -12,8 +12,21 @@ import {
 import { api } from "../../lib/api";
 import { AutoTranslate } from "../../components/AutoTranslate";
 
-const CHANGELOG_VERSION = "v2.7.0";
+const CHANGELOG_VERSION = "v2.8.0";
 const CHANGELOG_ITEMS = [
+  {
+    version: "v2.8.0",
+    date: "2026-12-18",
+    notes: [
+      "AI 通道与容错：支持配置多个 OpenAI 兼容备用通道（AI_FALLBACKS，可接 freeai 本地免费网关或 Groq 等免费额度），上游 429/5xx/超时自动冷却并切换下一个通道，流式在首个 token 前无感切换；文档入库重试优先遵循 Retry-After，失败原因写入文档记录并展示",
+      "引用准确性：默认相关性阈值提升至 0.50，未命中时不再附带低相关引用；限流/5xx 提示改为「自动退避重试并切换备用通道」，不再承诺固定恢复时长",
+      "问答与知识库状态一致：知识库列表加载失败给出错误提示与重试并禁止发送，不再显示为「还没有知识库」；欢迎文案与快捷问题随是否已选知识库动态切换",
+      "只读成员与权限：只读成员可正常提问、检索与查看，写操作仍被拦截并说明原因；跨租户或不存在资源统一返回 404",
+      "停止与保存：首个 token 前停止不写入空内容或残余字符；上游报错不保存半截回答、不覆盖原回答；用户主动停止仍保留已生成内容",
+      "安全：用户名白名单校验（前后端一致）；知识库/审计/用户/用量/评估的 CSV 导出统一防公式注入；分享设置弹窗回填当前到期时间与密码状态且仅提交改动字段；初始管理员不再使用弱默认口令（由 ADMIN_INIT_PASSWORD 指定或随机生成）",
+      "体验与可访问性：我的操作日志动作与详情分列展示；注册页邀请码改为中性提示（提交后校验）；帮助页代码高亮对比度、调试页批次对比下拉可访问名称、知识库卡片交互结构、新建知识库弹窗焦点管理；调试页新增「模型通道状态」面板",
+    ],
+  },
   {
     version: "v2.7.0",
     date: "2026-12-17",
@@ -395,7 +408,7 @@ export default function WorkspaceLayout({
                 className="px-4 py-2 text-[11px] font-medium flex items-center gap-2 bg-[#D97706]/12 text-[#B45309] dark:text-[#FBBF24] border-b border-[#D97706]/30"
               >
                 <span className="inline-block w-1.5 h-1.5 rounded-full bg-current shrink-0" aria-hidden="true" />
-                <span>只读成员模式：可查看知识库、历史会话与检索结果，无法发送消息或创建、修改、删除内容。</span>
+                <span>只读成员（VIEWER）模式：可正常提问、检索与查看知识库/历史会话/引用；无法修改知识库、成员或分享设置。</span>
               </div>
             )}
             {children}

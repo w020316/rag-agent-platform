@@ -845,13 +845,22 @@ export default function SettingsPage() {
                 <p className={`text-xs py-2 text-center ${subtleText}`}>暂无操作记录</p>
               ) : (
                 <div className="space-y-1.5">
+                  {/* P2-7：动作列只展示动作标签、详情列只展示详情（分列对齐，避免「删除账号删除用户…」式拼接） */}
+                  <div className={`grid grid-cols-[92px_1fr_auto] gap-2 text-[10px] uppercase tracking-wider ${subtleText}`}>
+                    <span>动作</span>
+                    <span>详情</span>
+                    <span>时间</span>
+                  </div>
                   {auditLogs.slice(0, 10).map((log) => (
-                    <div key={log.id} className="text-[11px] flex items-start justify-between gap-3">
-                      <span className="min-w-0">
-                        <span className="font-medium">{auditActionLabel(log.action)}</span>
-                        <span className={`ml-1.5 ${subtleText}`}>
-                          {normalizeAuditDetail(log.action, log.detail) || "-"}
-                        </span>
+                    <div
+                      key={log.id}
+                      className="grid grid-cols-[92px_1fr_auto] gap-2 text-[11px] items-start"
+                    >
+                      <span className="font-medium truncate" title={auditActionLabel(log.action)}>
+                        {auditActionLabel(log.action)}
+                      </span>
+                      <span className={`min-w-0 break-words ${subtleText}`}>
+                        {normalizeAuditDetail(log.action, log.detail) || "-"}
                       </span>
                       <span className={`shrink-0 tabular-nums ${subtleText}`}>
                         {formatDateTime(log.createdAt)}

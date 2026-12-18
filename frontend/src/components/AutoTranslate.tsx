@@ -278,6 +278,12 @@ const EXACT_PATTERNS: Array<[RegExp, string]> = [
   [/^「(.+)」分段上传成功，正在解析与分块$/, "\"$1\" parts uploaded — parsing and chunking"],
   [/^「(.+)」分段上传失败：(.+)$/, "\"$1\" part upload failed: $2"],
   [/^向量权重 ([\d.]+) · 词法权重 ([\d.]+)$/, "Vector weight $1 · Lexical weight $2"],
+  /* ===== v2.8.0 ===== */
+  [/^当前到期时间：(.+)（保持不变则不提交修改）$/, "Current expiry: $1 (unchanged unless edited)"],
+  [/^冷却剩余 (\d+)s$/, "Cooldown $1s left"],
+  [/^选择知识库 (.+)$/, "Select knowledge base $1"],
+  [/^知识库名称（重命名 (.+)）$/, "Knowledge base name (rename $1)"],
+  [/^知识库列表加载失败$/, "Failed to load knowledge bases"],
 ];
 
 /** 片段两侧的标点/空白（用于 JSX 文本被插值切成片段时仍能命中文案） */

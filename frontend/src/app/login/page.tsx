@@ -7,6 +7,7 @@ import { AlertCircle, CircleHelp, Sparkles } from "lucide-react";
 import { api } from "../../lib/api";
 import { AutoTranslate } from "../../components/AutoTranslate";
 import { t } from "../../lib/i18n";
+import { usernameError } from "../../lib/validation";
 import { useWorkspaceStore, loadStoredLanguage } from "../../stores/useWorkspaceStore";
 
 export default function LoginPage() {
@@ -22,6 +23,8 @@ export default function LoginPage() {
   const [authErrorIsServer, setAuthErrorIsServer] = useState(false);
   const [touched, setTouched] = useState({ username: false, password: false, confirmPassword: false, email: false });
   const [submitting, setSubmitting] = useState(false);
+  /** 水合完成前禁用提交：避免原生 GET 表单提交把账号密码带进 URL（P2-13） */
+  const [mounted, setMounted] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [coldStartHint, setColdStartHint] = useState(false);
   /** 团队邀请码（通过邀请链接进入时自动切到注册并携带） */
@@ -31,6 +34,7 @@ export default function LoginPage() {
   const [capsLock, setCapsLock] = useState(false);
 
   useEffect(() => {
+    setMounted(true);
     const params = new URLSearchParams(window.location.search);
     const invite = params.get("invite");
     if (invite) {
@@ -82,7 +86,14 @@ export default function LoginPage() {
     emailValue.length > 0 &&
     (emailValue.length > 128 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(emailValue));
 
-  const usernameInvalid = touched.username && authForm.username.trim().length < 2;
+  // 注册模式按后端白名单校验用户名；登录模式保留旧的宽度校验以兼容历史账号
+  const usernameErrorMsg =
+    touched.username && authMode === "register"
+      ? usernameError(authForm.username)
+      : touched.username && authForm.username.trim().length < 2
+      ? "用户名至少需要 2 个字符"
+      : null;
+  const usernameInvalid = !!usernameErrorMsg;
   const passwordInvalid = touched.password && authForm.password.length === 0;
   const registerPasswordError =
     authMode === "register" && touched.password && authForm.password.length > 0
@@ -113,6 +124,7 @@ export default function LoginPage() {
 
   async function handleAuth(e: React.FormEvent) {
     e.preventDefault();
+    if (!mounted) return;
     setTouched({ username: true, password: true, confirmPassword: true, email: true });
     // 字段级校验错误已在输入框下方就地展示，避免顶部错误条重复提示
     if (authMode === "login") {
@@ -122,7 +134,7 @@ export default function LoginPage() {
       }
     }
     if (authMode === "register") {
-      if (authForm.username.trim().length < 2) {
+      if (usernameError(authForm.username)) {
         setAuthError("", false);
         return;
       }
@@ -301,11 +313,11 @@ export default function LoginPage() {
 
         {authMode === "register" && inviteCode && (
           <div className="p-3 rounded-xl bg-[#2563EB]/10 border border-[#2563EB]/30 text-[11px] text-blue-300">
-            已识别团队邀请码 <code className="font-mono">{inviteCode}</code>，注册后将自动加入该团队。
+            已填入邀请码 <code className="font-mono">{inviteCode}</code>，提交后将校验；校验通过即加入对应团队。
           </div>
         )}
 
-        <form onSubmit={handleAuth} className="space-y-3.5" noValidate>
+        <form onSubmit={handleAuth} method="post" className="space-y-3.5" noValidate>
           <div className="space-y-1">
             <label htmlFor="auth-username" className="text-xs font-medium text-slate-300">
               {t(language, "login.username")}
@@ -328,7 +340,7 @@ export default function LoginPage() {
               }`}
             />
             {usernameInvalid && (
-              <p className="text-[11px] text-red-400">用户名至少需要 2 个字符</p>
+              <p className="text-[11px] text-red-400">{usernameErrorMsg}</p>
             )}
           </div>
 
@@ -471,7 +483,7 @@ export default function LoginPage() {
               {authErrorIsServer && (
                 <button
                   type="submit"
-                  disabled={submitting}
+                  disabled={submitting || !mounted}
                   className="px-2.5 py-1 rounded-lg bg-red-500/20 hover:bg-red-500/30 text-red-300 font-medium shrink-0 transition-colors"
                 >
                   重试
@@ -482,7 +494,7 @@ export default function LoginPage() {
 
           <button
             type="submit"
-            disabled={submitting}
+            disabled={submitting || !mounted}
             className="w-full h-12 rounded-xl bg-[#2563EB] hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-medium transition-all active:scale-[0.99]"
           >
             {submitting

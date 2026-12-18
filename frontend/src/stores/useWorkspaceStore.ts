@@ -35,6 +35,8 @@ interface WorkspaceState {
   knowledgeBases: KnowledgeBase[];
   knowledgeBasesLoading: boolean;
   knowledgeBasesLoaded: boolean;
+  /** 知识库列表加载失败原因（null 表示成功）：非空时前端必须展示错误态与重试，不得当作空列表 */
+  knowledgeBasesError: string | null;
   selectedKbId: number | null;
 
   streaming: boolean;
@@ -122,6 +124,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   knowledgeBases: [],
   knowledgeBasesLoading: false,
   knowledgeBasesLoaded: false,
+  knowledgeBasesError: null,
   selectedKbId: null,
 
   streaming: false,
@@ -203,7 +206,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     if (typeof window !== "undefined" && !get().username && !localStorage.getItem("nexusrag_user")) {
       return;
     }
-    set({ knowledgeBasesLoading: true });
+    set({ knowledgeBasesLoading: true, knowledgeBasesError: null });
     try {
       const list = await api.listKbs();
       const currentSelected = get().selectedKbId;
@@ -211,6 +214,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         knowledgeBases: list,
         knowledgeBasesLoading: false,
         knowledgeBasesLoaded: true,
+        knowledgeBasesError: null,
         selectedKbId:
           currentSelected && list.some((kb) => kb.id === currentSelected)
             ? currentSelected
@@ -219,8 +223,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
             : null,
       });
     } catch (err) {
-      set({ knowledgeBasesLoading: false, knowledgeBasesLoaded: true });
-      get().showToast(err instanceof Error ? err.message : "加载知识库列表失败");
+      // 加载失败必须保留明确错误态（供页面展示错误提示 + 重试），不能静默退化为「没有知识库」
+      const message = err instanceof Error && err.message ? err.message : "加载知识库列表失败";
+      set({
+        knowledgeBasesLoading: false,
+        knowledgeBasesLoaded: true,
+        knowledgeBasesError: message,
+      });
+      get().showToast(message);
     }
   },
 
@@ -244,6 +254,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       knowledgeBases: [],
       knowledgeBasesLoading: false,
       knowledgeBasesLoaded: false,
+      knowledgeBasesError: null,
       selectedKbId: null,
       streaming: false,
     });

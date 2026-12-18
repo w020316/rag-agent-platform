@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AlertCircle, Sparkles, UserPlus } from "lucide-react";
 import { api } from "../../lib/api";
+import { usernameError } from "../../lib/validation";
 import { AutoTranslate } from "../../components/AutoTranslate";
 import { loadStoredLanguage, useWorkspaceStore } from "../../stores/useWorkspaceStore";
 
@@ -15,11 +16,14 @@ export default function RegisterPage() {
   const [touched, setTouched] = useState({ username: false, email: false, password: false, confirmPassword: false });
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  /** 水合完成前禁用提交：避免原生 GET 表单提交把账号密码带进 URL（P2-13） */
+  const [mounted, setMounted] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [coldStartHint, setColdStartHint] = useState(false);
   const [redirectTo, setRedirectTo] = useState("/chat");
 
   useEffect(() => {
+    setMounted(true);
     setLanguage(loadStoredLanguage());
     const params = new URLSearchParams(window.location.search);
     const invite = params.get("invite");
@@ -57,7 +61,8 @@ export default function RegisterPage() {
     return "强";
   }
 
-  const usernameInvalid = touched.username && form.username.trim().length < 2;
+  const usernameErrorMsg = touched.username ? usernameError(form.username) : null;
+  const usernameInvalid = !!usernameErrorMsg;
   const emailValue = form.email.trim();
   const emailInvalid = touched.email && emailValue.length > 0 && (emailValue.length > 128 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(emailValue));
   const passwordError = touched.password && form.password.length > 0 ? passwordStrengthError(form.password) : null;
@@ -66,9 +71,10 @@ export default function RegisterPage() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (!mounted) return;
     setTouched({ username: true, email: true, password: true, confirmPassword: true });
     setError("");
-    if (form.username.trim().length < 2) return;
+    if (usernameError(form.username)) return;
     if (passwordStrengthError(form.password)) return;
     if (form.confirmPassword !== form.password) return;
     if (emailValue && (emailValue.length > 128 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(emailValue))) return;
@@ -126,11 +132,11 @@ export default function RegisterPage() {
 
         {form.inviteCode.trim() && (
           <div className="p-3 rounded-xl bg-[#2563EB]/10 border border-[#2563EB]/30 text-[11px] text-blue-300">
-            已识别团队邀请码，注册后将自动加入对应团队。
+            已填入邀请码，提交后将校验；校验通过即加入对应团队。
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-3" noValidate>
+        <form onSubmit={handleSubmit} method="post" className="space-y-3" noValidate>
           <div className="space-y-1">
             <label htmlFor="reg-username" className="text-xs font-medium text-slate-300">用户名</label>
             <input
@@ -143,12 +149,12 @@ export default function RegisterPage() {
                 setForm({ ...form, username: e.target.value });
                 if (error) setError("");
               }}
-              placeholder="2 个字符以上"
+              placeholder="2-32 个字符（中英文、数字、_ . -）"
               className={`w-full h-12 px-4 text-sm rounded-xl bg-[#090D16]/80 border transition-colors focus:outline-none ${
                 usernameInvalid ? "border-[#DC2626] focus:border-[#DC2626]" : "border-slate-700/80 focus:border-[#2563EB]"
               }`}
             />
-            {usernameInvalid && <p className="text-[11px] text-red-400">用户名至少需要 2 个字符</p>}
+            {usernameErrorMsg && <p className="text-[11px] text-red-400">{usernameErrorMsg}</p>}
           </div>
 
           <div className="space-y-1">
@@ -269,7 +275,7 @@ export default function RegisterPage() {
 
           <button
             type="submit"
-            disabled={submitting}
+            disabled={submitting || !mounted}
             className="w-full h-12 rounded-xl bg-[#2563EB] hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-medium transition-all active:scale-[0.99]"
           >
             {submitting ? `注册中...${elapsed > 0 ? ` 已等待 ${elapsed} 秒` : ""}` : "创建账号"}

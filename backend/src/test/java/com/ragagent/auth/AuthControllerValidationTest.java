@@ -25,4 +25,23 @@ class AuthControllerValidationTest {
         String tooLong = "a".repeat(120) + "@example.com";
         assertThrows(BizException.class, () -> AuthController.validateEmail(tooLong));
     }
+
+    @Test
+    void validateUsername_shouldEnforceWhitelist() {
+        assertDoesNotThrow(() -> AuthController.validateUsername("alice"));
+        assertDoesNotThrow(() -> AuthController.validateUsername("张三_01"));
+        assertDoesNotThrow(() -> AuthController.validateUsername("dev.user-1"));
+        assertDoesNotThrow(() -> AuthController.validateUsername("ab"));
+
+        // 长度边界
+        assertThrows(BizException.class, () -> AuthController.validateUsername("a"));
+        assertThrows(BizException.class, () -> AuthController.validateUsername("a".repeat(33)));
+        assertThrows(BizException.class, () -> AuthController.validateUsername(null));
+        assertThrows(BizException.class, () -> AuthController.validateUsername("   "));
+        // 特殊字符 / XSS 载荷
+        assertThrows(BizException.class, () -> AuthController.validateUsername("<script>alert(1)</script>"));
+        assertThrows(BizException.class, () -> AuthController.validateUsername("bad name"));
+        assertThrows(BizException.class, () -> AuthController.validateUsername("a';DROP TABLE"));
+        assertThrows(BizException.class, () -> AuthController.validateUsername("emoji😀"));
+    }
 }

@@ -108,8 +108,13 @@ public class DocumentIngestService {
         if (e instanceof com.ragagent.common.BizException biz) {
             return biz.getMessage();
         }
-        // 上游模型限流/超时/鉴权错误优先走统一友好化映射（与聊天口径一致）
-        if (lower.contains("rpm") || lower.contains("rate limit") || lower.contains("timeout")
+        // 多通道路由已生成含通道数的友好文案（v2.8.0）
+        if (e instanceof com.ragagent.ai.AiRoutingException routed) {
+            return "向量化失败：" + routed.getFriendlyMessage();
+        }
+        // 上游模型限流/超时/鉴权/5xx 错误优先走统一友好化映射（与聊天口径一致）
+        if (com.ragagent.ai.UpstreamFailure.isRetryable(e)
+                || lower.contains("rpm") || lower.contains("rate limit") || lower.contains("timeout")
                 || lower.contains("timed out") || lower.contains("openai") || lower.contains("http")) {
             return "向量化失败：" + com.ragagent.common.ModelErrorMessages.friendly(raw);
         }
@@ -208,16 +213,35 @@ public class DocumentIngestService {
         return filename.substring(idx + 1).toLowerCase(Locale.ROOT);
     }
 
+    /** 单批 embedding 的最大尝试次数：首次 + 5 次退避重试（等待 1/2/4/8/16 秒，封顶 20 秒；429 优先遵循 Retry-After） */
+    private static final int EMBED_MAX_ATTEMPTS = 6;
+    private static final long EMBED_MAX_BACKOFF_MS = 20_000L;
+
+    /**
+     * v2.8.0：识别 429/5xx/超时/连接失败，退避重试 5 次（等待 1/2/4/8/16 秒，封顶 20 秒；共 6 次尝试），
+     * 上游给出 Retry-After 时优先按该时长等待；仍失败才抛错由调用方标记文档 FAILED 并落 error_message。
+     * 非瞬时错误（如维度不匹配、参数错误）立即失败，不做无意义的重复请求。
+     */
     private List<Embedding> embedWithRetry(List<TextSegment> segments) throws InterruptedException {
         RuntimeException lastError = null;
-        for (int attempt = 1; attempt <= 3; attempt++) {
+        for (int attempt = 1; attempt <= EMBED_MAX_ATTEMPTS; attempt++) {
             try {
                 return embeddingModel.embedAll(segments).content();
             } catch (RuntimeException e) {
                 lastError = e;
-                log.warn("Embedding attempt {}/3 failed: {}", attempt, e.getMessage());
-                if (attempt < 3) {
-                    Thread.sleep(2000L * attempt);
+                boolean retryable = com.ragagent.ai.UpstreamFailure.isRetryable(e)
+                        || e instanceof com.ragagent.ai.AiRoutingException;
+                log.warn("Embedding attempt {}/{} failed (retryable={}): {}",
+                        attempt, EMBED_MAX_ATTEMPTS, retryable, e.getMessage());
+                if (!retryable) {
+                    break;
+                }
+                if (attempt < EMBED_MAX_ATTEMPTS) {
+                    long retryAfter = com.ragagent.ai.UpstreamFailure.retryAfterMillis(e);
+                    long delay = retryAfter > 0
+                            ? retryAfter
+                            : (1000L << (attempt - 1));
+                    Thread.sleep(Math.min(delay, EMBED_MAX_BACKOFF_MS));
                 }
             }
         }

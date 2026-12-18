@@ -28,8 +28,11 @@ export default function ResetPasswordPage() {
   const [error, setError] = useState<string | null>(null);
   const [checking, setChecking] = useState(true);
   const [linkInvalid, setLinkInvalid] = useState(false);
+  /** 水合完成前禁用提交：避免原生 GET 表单提交把新密码带进 URL（P2-13） */
+  const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
+    setMounted(true);
     const t = new URLSearchParams(window.location.search).get("token") || "";
     setToken(t);
     if (!t) {
@@ -61,6 +64,7 @@ export default function ResetPasswordPage() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (!mounted) return;
     const nextErrors: { next?: string; confirm?: string } = {};
     if (newPassword.length < 6) nextErrors.next = "密码至少需要 6 个字符";
     else if (!/[a-zA-Z]/.test(newPassword) || !/\d/.test(newPassword)) {
@@ -112,7 +116,7 @@ export default function ResetPasswordPage() {
             </Link>
           </div>
         ) : (
-          <form onSubmit={handleSubmit} className="space-y-3" noValidate>
+          <form onSubmit={handleSubmit} method="post" className="space-y-3" noValidate>
             <div className="space-y-1">
               <input
                 type="password"
@@ -148,7 +152,7 @@ export default function ResetPasswordPage() {
             {error && <p className="text-[11px] text-red-400">{error}</p>}
             <button
               type="submit"
-              disabled={submitting || !token}
+              disabled={submitting || !token || !mounted}
               className="w-full h-11 rounded-xl bg-[#2563EB] hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-medium"
             >
               {submitting ? "提交中..." : "重置密码"}

@@ -33,6 +33,9 @@ public class RerankService {
     @Value("${rag.rerank.model:BAAI/bge-reranker-v2-m3}")
     private String rerankModel;
 
+    /** 绝对相关守卫：词法重叠为 0 时，向量余弦相似度低于该值的分块不进入引用（避免「无答案仍附低相关引用」） */
+    public static final double ABSOLUTE_VECTOR_GUARD = 0.70;
+
     @Data
     public static class RerankResult {
         private Long chunkId;
@@ -44,9 +47,33 @@ public class RerankService {
         private double rerankScore;
         private Double vectorScore;
         private Double fulltextScore;
+        /** 词法重叠度（0~1）：查询词元在分块中的覆盖率，词法兜底重排时直接参与融合分计算 */
+        private double lexicalScore;
+        /** 是否由词法兜底重排产生（绝对相关守卫仅作用于本地融合分，不干扰外部重排模型的评分口径） */
+        private boolean lexicalFallback;
         private double score;
         /** 仅检索调试使用：该分块是否低于当前生效相关性阈值（P1-3） */
         private Boolean belowThreshold;
+
+        /**
+         * 相关性判定（v2.8.0）：
+         * 1) 融合分（0.5*向量余弦 + 0.5*词法重叠）必须达到阈值（默认 0.5）；
+         * 2) 绝对相关守卫：词法重叠为 0 时，仅当向量相似度 ≥ 0.70 才允许进入引用。
+         * 未命中的提问（如知识库中不存在的产品名）因此不会附带低相关引用。
+         */
+        public static boolean isRelevant(RerankResult result, double minScore) {
+            if (result == null) {
+                return false;
+            }
+            if (result.getRerankScore() < minScore) {
+                return false;
+            }
+            if (result.isLexicalFallback() && result.getLexicalScore() <= 0.0) {
+                double vector = result.getVectorScore() != null ? result.getVectorScore() : 0.0;
+                return vector >= ABSOLUTE_VECTOR_GUARD;
+            }
+            return true;
+        }
 
         public RerankResult(Long chunkId, Long docId, String content, double baseScore, double rerankScore) {
             this(chunkId, docId, null, content, baseScore, rerankScore, null, null, rerankScore);
@@ -130,6 +157,7 @@ public class RerankService {
                         c.getScore(), score, c.getVectorScore(), c.getFulltextScore(), score
                 );
                 rr.setChunkIndex(c.getChunkIndex());
+                rr.setLexicalScore(computeOverlap(tokenize(query), c.getContent()));
                 reranked.add(rr);
             }
         }
@@ -159,6 +187,8 @@ public class RerankService {
                     c.getScore(), combined, c.getVectorScore(), c.getFulltextScore(), combined
             );
             rr.setChunkIndex(c.getChunkIndex());
+            rr.setLexicalScore(lexicalOverlap);
+            rr.setLexicalFallback(true);
             results.add(rr);
         }
 

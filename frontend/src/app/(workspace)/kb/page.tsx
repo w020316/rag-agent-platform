@@ -22,6 +22,7 @@ import { api, DocumentChunk, fetchDocumentBlob, KbDocument, KnowledgeBase } from
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { MarkdownView } from "../../../components/MarkdownView";
 import { formatExportTime, localDateStamp, localTimezoneLabel } from "../../../lib/time";
+import { csvLine } from "../../../lib/csv";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
 
 export default function KnowledgeBasePage() {
@@ -31,6 +32,7 @@ export default function KnowledgeBasePage() {
     knowledgeBases,
     knowledgeBasesLoading,
     knowledgeBasesLoaded,
+    knowledgeBasesError,
     selectedKbId,
     setKnowledgeBases,
     setSelectedKbId,
@@ -41,6 +43,7 @@ export default function KnowledgeBasePage() {
   const isViewer = tenantRole === "VIEWER";
 
   const [docs, setDocs] = useState<KbDocument[]>([]);
+
   const [newKbName, setNewKbName] = useState("");
   const [newKbDesc, setNewKbDesc] = useState("");
   const [newKbChunkSize, setNewKbChunkSize] = useState(500);
@@ -48,6 +51,9 @@ export default function KnowledgeBasePage() {
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [showNewKb, setShowNewKb] = useState(false);
   const [createKbError, setCreateKbError] = useState("");
+  /** 新建知识库弹窗可访问性（P2-15）：触发按钮、弹窗容器 ref 用于聚焦首输入 / 焦点陷阱 / 归还焦点 */
+  const newKbTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const newKbFormRef = useRef<HTMLFormElement | null>(null);
   const [dragging, setDragging] = useState(false);
   const [creatingKb, setCreatingKb] = useState(false);
   const [deleteKbBusy, setDeleteKbBusy] = useState(false);
@@ -95,6 +101,52 @@ export default function KnowledgeBasePage() {
     uploadId?: string;
   } | null>(null);
   const [originalPreview, setOriginalPreview] = useState<{ doc: KbDocument; text: string } | null>(null);
+
+  // 新建知识库弹窗：打开时聚焦首个输入、Tab 焦点陷阱、Esc 关闭、关闭后焦点归还触发按钮
+  useEffect(() => {
+    if (!showNewKb) return;
+    const form = newKbFormRef.current;
+    if (!form) return;
+    const focusables = () =>
+      Array.from(
+        form.querySelectorAll<HTMLElement>(
+          'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), a[href]'
+        )
+      ).filter((el) => el.offsetParent !== null);
+    const timer = window.setTimeout(() => {
+      focusables()[0]?.focus();
+    }, 0);
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setShowNewKb(false);
+        newKbTriggerRef.current?.focus();
+        return;
+      }
+      if (e.key === "Tab") {
+        const items = focusables();
+        if (items.length === 0) return;
+        const firstEl = items[0];
+        const lastEl = items[items.length - 1];
+        if (e.shiftKey && document.activeElement === firstEl) {
+          e.preventDefault();
+          lastEl.focus();
+        } else if (!e.shiftKey && document.activeElement === lastEl) {
+          e.preventDefault();
+          firstEl.focus();
+        }
+      }
+    };
+    form.addEventListener("keydown", handleKey);
+    return () => {
+      window.clearTimeout(timer);
+      form.removeEventListener("keydown", handleKey);
+      if (newKbTriggerRef.current && document.contains(newKbTriggerRef.current)) {
+        newKbTriggerRef.current.focus();
+      }
+    };
+  }, [showNewKb]);
+
 
   // P1-6：预览抽屉支持 ESC 关闭，弥补小屏下关闭按钮不明显的问题
   useEffect(() => {
@@ -524,15 +576,16 @@ export default function KnowledgeBasePage() {
     }
     const tzLabel = localTimezoneLabel();
     const header = `fileName,fileType,status,chunkCount,version,createdAt(本地时间 ${tzLabel})`;
+    // P2-11：文件名是用户可控值（上传/重命名），必须走统一 csvLine 做公式注入防护（= + - @ 前置 '）+ 引号/换行转义
     const rows = filteredDocs.map((d) =>
-      [
-        `"${d.fileName.replace(/"/g, '""')}"`,
-        d.fileType,
-        d.status,
+      csvLine([
+        d.fileName ?? "",
+        d.fileType ?? "",
+        d.status ?? "",
         d.chunkCount ?? 0,
         d.version ?? 1,
         formatExportTime(d.createdAt),
-      ].join(",")
+      ])
     );
     const blob = new Blob(["\uFEFF" + [header, ...rows].join("\n")], {
       type: "text/csv;charset=utf-8",
@@ -904,6 +957,8 @@ export default function KnowledgeBasePage() {
           </div>
         </div>
         <button
+          ref={newKbTriggerRef}
+          type="button"
           onClick={() => {
             if (isViewer) {
               showToast("只读成员模式无法创建知识库", "error");
@@ -965,6 +1020,10 @@ export default function KnowledgeBasePage() {
 
         {showNewKb && (
           <form
+            ref={newKbFormRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label="新建知识库"
             onSubmit={handleCreateKb}
             noValidate
             className={`p-4 rounded-2xl border space-y-3 ${cardBg}`}
@@ -973,6 +1032,8 @@ export default function KnowledgeBasePage() {
               <input
                 id="kb-name"
                 name="kbName"
+                autoFocus
+                aria-label="知识库名称"
                 value={newKbName}
                 aria-invalid={!!createKbError && !newKbName.trim()}
                 onChange={(e) => {
@@ -989,6 +1050,7 @@ export default function KnowledgeBasePage() {
               <input
                 id="kb-desc"
                 name="kbDesc"
+                aria-label="知识库描述（可选）"
                 value={newKbDesc}
                 onChange={(e) => setNewKbDesc(e.target.value)}
                 placeholder="描述（可选）"
@@ -1068,6 +1130,22 @@ export default function KnowledgeBasePage() {
                   <div key={i} className={`h-16 rounded-xl border animate-pulse ${cardBg}`} />
                 ))}
               </div>
+            ) : knowledgeBasesError ? (
+              <div role="alert" className="p-4 rounded-xl border border-[#DC2626]/40 bg-[#DC2626]/10 text-xs space-y-2">
+                <div className="font-semibold text-[#DC2626]">知识库列表加载失败</div>
+                <p className={subtleText}>
+                  无法获取知识库列表，请重试后再操作（当前并无可确认的空列表结论）。原因：{knowledgeBasesError}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void loadKnowledgeBases();
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white text-xs font-medium"
+                >
+                  重试
+                </button>
+              </div>
             ) : knowledgeBases.length === 0 ? (
               <div className={`p-4 rounded-xl border text-xs ${cardBg} ${subtleText}`}>
                 暂无知识库，点击右上角「新建知识库」创建。
@@ -1080,31 +1158,25 @@ export default function KnowledgeBasePage() {
                   return (
                     <div
                       key={kb.id}
-                      onClick={() => setSelectedKbId(kb.id)}
-                      role="button"
-                      tabIndex={0}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ") setSelectedKbId(kb.id);
-                      }}
-                      className={`group w-full text-left px-3.5 py-3 rounded-xl border text-sm flex items-start justify-between gap-2.5 cursor-pointer transition-all ${
+                      className={`group w-full text-left px-3.5 py-3 rounded-xl border text-sm flex items-start justify-between gap-2.5 transition-all ${
                         active
                           ? "bg-[#2563EB]/10 border-[#2563EB] text-[#2563EB] font-medium shadow-sm"
                           : `${cardBg} hover:border-slate-400 dark:hover:border-slate-600`
                       }`}
                     >
-                      <div className="flex items-start gap-2.5 min-w-0">
-                        <BookOpen className="w-4 h-4 shrink-0 mt-0.5" />
-                        <div className="min-w-0">
-                          {isEditing ? (
-                            <div className="space-y-1">
+                      <div className="flex-1 min-w-0">
+                        {isEditing ? (
+                          <div className="flex items-start gap-2.5 min-w-0">
+                            <BookOpen className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                            <div className="min-w-0 flex-1 space-y-1">
                               <input
                                 autoFocus
                                 value={editingKbName}
+                                aria-label={`知识库名称（重命名 ${kb.name}）`}
                                 onChange={(e) => {
                                   setEditingKbName(e.target.value);
                                   if (kbRenameError) setKbRenameError("");
                                 }}
-                                onClick={(e) => e.stopPropagation()}
                                 onKeyDown={(e) => {
                                   if (e.key === "Enter") handleSaveKbRename(kb.id);
                                   if (e.key === "Escape") {
@@ -1125,10 +1197,7 @@ export default function KnowledgeBasePage() {
                               <div className="flex items-center gap-1">
                                 <button
                                   type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleSaveKbRename(kb.id);
-                                  }}
+                                  onClick={() => handleSaveKbRename(kb.id)}
                                   className="px-2 py-0.5 rounded-md text-[10px] bg-[#059669] text-white inline-flex items-center gap-0.5"
                                 >
                                   <Check className="w-3 h-3" />
@@ -1136,8 +1205,7 @@ export default function KnowledgeBasePage() {
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
+                                  onClick={() => {
                                     setEditingKbId(null);
                                     setKbRenameError("");
                                   }}
@@ -1148,24 +1216,34 @@ export default function KnowledgeBasePage() {
                                 </button>
                               </div>
                             </div>
-                          ) : (
-                            <div className="truncate">{kb.name}</div>
-                          )}
-                          <div className={`text-xs mt-0.5 ${subtleText}`}>
-                            {`${kb.documentCount != null ? `${kb.documentCount} 个文档 · ` : ""}${kb.chunkSize ? `分块 ${kb.chunkSize}/${kb.chunkOverlap}` : ""}`}
                           </div>
-                          {kb.description && !isEditing && (
-                            <div className={`text-xs truncate mt-0.5 ${subtleText}`}>
-                              {kb.description}
-                            </div>
-                          )}
-                        </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedKbId(kb.id)}
+                            aria-pressed={active}
+                            aria-label={`选择知识库 ${kb.name}`}
+                            className="w-full text-left flex items-start gap-2.5 min-w-0 cursor-pointer"
+                          >
+                            <BookOpen className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                            <span className="min-w-0 block">
+                              <span className="block truncate">{kb.name}</span>
+                              <span className={`block text-xs mt-0.5 ${subtleText}`}>
+                                {`${kb.documentCount != null ? `${kb.documentCount} 个文档 · ` : ""}${kb.chunkSize ? `分块 ${kb.chunkSize}/${kb.chunkOverlap}` : ""}`}
+                              </span>
+                              {kb.description && (
+                                <span className={`block text-xs truncate mt-0.5 ${subtleText}`}>
+                                  {kb.description}
+                                </span>
+                              )}
+                            </span>
+                          </button>
+                        )}
                       </div>
                       <div className="flex flex-col gap-1 shrink-0">
                         <button
                           type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
+                          onClick={() => {
                             if (isViewer) return;
                             setEditingKbId(kb.id);
                             setEditingKbName(kb.name);
@@ -1180,8 +1258,7 @@ export default function KnowledgeBasePage() {
                         </button>
                         <button
                           type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
+                          onClick={() => {
                             if (isViewer) return;
                             setChunkEditKb(kb);
                             setChunkEditSize(kb.chunkSize ?? 500);
@@ -1196,8 +1273,7 @@ export default function KnowledgeBasePage() {
                         </button>
                         <button
                           type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
+                          onClick={() => {
                             if (isViewer) return;
                             setDeleteKbTarget({ id: kb.id, name: kb.name });
                           }}

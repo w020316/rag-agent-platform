@@ -183,7 +183,10 @@ public class ConversationService {
 
     /**
      * 分享增强：可设置有效期与访问密码。
-     * 重复开启时保留原 token（已发出的链接继续有效），并更新有效期/密码。
+     * 重复开启时保留原 token（已发出的链接继续有效）。
+     * v2.8.0 部分更新语义（修复「直接保存会静默改配置」）：
+     * - expiresInHours 为 null：保持当前有效期不变；0：改为永久有效；>0：按小时数重设；
+     * - password 为 null/空：保持当前访问密码不变（绝不返回明文哈希给前端）。
      */
     public Conversation enableShare(Long conversationId, Long tenantId, Long userId,
                                     Integer expiresInHours, String password) {
@@ -192,27 +195,47 @@ public class ConversationService {
         if (token == null || token.isBlank()) {
             token = randomToken();
         }
-        Conversation update = new Conversation();
-        update.setId(conversationId);
-        update.setShareToken(token);
-        update.setShareExpiresAt(expiresInHours != null
-                ? LocalDateTime.now().plusHours(Math.min(Math.max(expiresInHours, 1), 24 * 365))
-                : null);
+        LocalDateTime newExpiresAt = conversation.getShareExpiresAt();
+        if (expiresInHours != null) {
+            newExpiresAt = expiresInHours <= 0
+                    ? null
+                    : LocalDateTime.now().plusHours(Math.min(Math.max(expiresInHours, 1), 24 * 365));
+        }
+        String newPasswordHash = conversation.getSharePasswordHash();
         if (password != null && !password.isBlank()) {
             if (password.length() < 4 || password.length() > 32) {
                 throw new BizException(400, "访问密码长度需在 4 到 32 个字符之间");
             }
-            update.setSharePasswordHash(passwordEncoder.encode(password));
-        } else {
-            // 未填密码时沿用原密码；如需移除密码请先取消分享
+            newPasswordHash = passwordEncoder.encode(password);
         }
-        conversationMapper.updateById(update);
+        conversationMapper.update(null, new LambdaUpdateWrapper<Conversation>()
+                .eq(Conversation::getId, conversationId)
+                .eq(Conversation::getTenantId, tenantId)
+                .eq(Conversation::getUserId, userId)
+                .set(Conversation::getShareToken, token)
+                .set(Conversation::getShareExpiresAt, newExpiresAt)
+                .set(Conversation::getSharePasswordHash, newPasswordHash));
         conversation.setShareToken(token);
-        conversation.setShareExpiresAt(update.getShareExpiresAt());
-        if (update.getSharePasswordHash() != null) {
-            conversation.setSharePasswordHash(update.getSharePasswordHash());
-        }
+        conversation.setShareExpiresAt(newExpiresAt);
+        conversation.setSharePasswordHash(newPasswordHash);
         return conversation;
+    }
+
+    /** 当前会话的分享设置（不含密码/密码哈希，前端弹窗回填用） */
+    public Map<String, Object> getShareInfo(Long conversationId, Long tenantId, Long userId) {
+        Conversation conversation = getConversation(conversationId, tenantId, userId);
+        boolean shared = conversation.getShareToken() != null && !conversation.getShareToken().isBlank();
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("shared", shared);
+        data.put("token", shared ? conversation.getShareToken() : null);
+        data.put("expiresAt", conversation.getShareExpiresAt() != null
+                ? conversation.getShareExpiresAt().toString() : null);
+        data.put("hasPassword", conversation.getSharePasswordHash() != null
+                && !conversation.getSharePasswordHash().isBlank());
+        data.put("viewCount", conversation.getShareViewCount() != null ? conversation.getShareViewCount() : 0);
+        data.put("lastViewedAt", conversation.getShareLastViewedAt() != null
+                ? conversation.getShareLastViewedAt().toString() : null);
+        return data;
     }
 
     /** 当前用户已开启分享的会话列表（含访问统计） */

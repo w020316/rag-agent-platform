@@ -201,6 +201,26 @@ export interface SharedConversationInfo {
   lastViewedAt?: string | null;
 }
 
+/** 当前会话的分享设置（v2.8.0：弹窗回填有效期与是否已设密码；后端绝不返回密码） */
+export interface ShareSettings {
+  shared: boolean;
+  token?: string | null;
+  expiresAt?: string | null;
+  hasPassword?: boolean;
+  viewCount?: number;
+  lastViewedAt?: string | null;
+}
+
+/** 模型通道状态（GET /api/ai/providers，不含 apiKey / baseUrl） */
+export interface AiProviderStatus {
+  name: string;
+  role: string;
+  model: string;
+  status: "UP" | "COOLING" | "DOWN";
+  cooldownRemainingSec: number;
+  lastError?: string | null;
+}
+
 export interface ShareListItem extends Conversation {
   shareExpiresAt?: string | null;
   shareViewCount?: number;
@@ -383,7 +403,10 @@ export function friendlyModelMessage(msg: string): string {
   }
   const lower = m.toLowerCase();
   if (lower.includes("rpm limit") || lower.includes("rate limit") || lower.includes("too many requests") || lower.includes("429")) {
-    return "上游模型服务限流中（请求过于频繁），请稍等约 1 分钟后重试；大文档索引期间更容易触发";
+    return "上游模型服务限流中（请求过于频繁或配额受限），系统已自动退避重试并切换备用通道；请稍后重试，若持续出现请检查模型服务配额";
+  }
+  if (lower.includes("503") || lower.includes("service unavailable") || lower.includes("502") || lower.includes("bad gateway") || lower.includes("504") || lower.includes("gateway timeout")) {
+    return "上游模型服务暂时不可用（服务端异常），系统会自动退避重试并切换备用通道，请稍后重试";
   }
   if (lower.includes("timeout") || lower.includes("timed out")) {
     return "模型服务响应超时，请稍后重试";
@@ -868,13 +891,24 @@ export const api = {
   shareConversation: (id: number, options: { expiresInHours?: number | null; password?: string | null } = {}) =>
     request<SharedConversationInfo>(`/api/conversations/${id}/share`, {
       method: "POST",
-      body: JSON.stringify(options),
+      // 仅提交实际改动的字段：未改有效期不传 expiresInHours，未改密码不传 password
+      body: JSON.stringify({
+        ...(options.expiresInHours !== undefined ? { expiresInHours: options.expiresInHours } : {}),
+        ...(options.password ? { password: options.password } : {}),
+      }),
     }, { timeoutMs: 20_000 }),
+
+  /** 当前会话的分享设置（有效期 / 是否已设密码，用于弹窗回填） */
+  getShareSettings: (id: number) =>
+    request<ShareSettings>(`/api/conversations/${id}/share`),
 
   unshareConversation: (id: number) =>
     request<void>(`/api/conversations/${id}/share`, { method: "DELETE" }),
 
   listShares: () => request<ShareListItem[]>("/api/conversations/shares"),
+
+  /** 模型通道状态（主通道 + AI_FALLBACKS 备用通道，失败静默降级由调用方处理） */
+  listAiProviders: () => request<AiProviderStatus[]>("/api/ai/providers"),
 
   /** 回答反馈闭环：对会话内的助手消息点赞/点踩，feedback 为空清除 */
   setMessageFeedback: (conversationId: number, messageId: number, feedback: "like" | "dislike" | null) =>

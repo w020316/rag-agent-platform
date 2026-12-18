@@ -26,12 +26,14 @@ function normalizeLang(lang: string): string {
   return "";
 }
 
+// P2-15 / axe：代码高亮在浅色与深色主题下都需达到 WCAG AA（≥ 4.5:1）对比度，
+// 原 600 档在浅色底（尤其半透明 slate 背景上）仅 2.83–3.59:1，统一提升到 700 档（深色仍用 300/400 档）
 const TOKEN_CLASS = {
-  comment: "text-slate-500 italic",
-  string: "text-emerald-600 dark:text-emerald-400",
-  number: "text-amber-600 dark:text-amber-400",
-  keyword: "text-sky-600 dark:text-sky-400",
-  property: "text-sky-600 dark:text-sky-400",
+  comment: "text-slate-600 dark:text-slate-400 italic",
+  string: "text-emerald-700 dark:text-emerald-300",
+  number: "text-amber-700 dark:text-amber-300",
+  keyword: "text-sky-700 dark:text-sky-300",
+  property: "text-sky-700 dark:text-sky-300",
 };
 
 /** 将代码切分为高亮片段；无法识别的语言按纯文本渲染 */

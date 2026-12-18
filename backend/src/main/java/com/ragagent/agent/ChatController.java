@@ -155,9 +155,10 @@ public class ChatController {
                 List<RerankService.RerankResult> ranked = rawChunks.isEmpty()
                         ? List.of()
                         : rerankService.rerank(retrievalQuestion, rawChunks, topK);
-                // 相关性阈值过滤：未命中的问题不再塞入无关引用
+                // 相关性阈值过滤（v2.8.0）：融合分达到阈值 + 绝对相关守卫（词法重叠为 0 时要求向量相似度足够高），
+                // 未命中的提问不再塞入无关引用，citations 为空时走「未命中」分支
                 reranked = ranked.stream()
-                        .filter(r -> r.getRerankScore() >= minScore)
+                        .filter(r -> RerankService.RerankResult.isRelevant(r, minScore))
                         .toList();
                 chunks = reranked.stream()
                         .map(r -> {
@@ -276,6 +277,8 @@ public class ChatController {
         AtomicBoolean saved = new AtomicBoolean(false);
         /** 仅正常完成时才允许「重新生成」覆盖原助手回答；中止/超时/异常必须保留原回答 */
         AtomicBoolean completedNormally = new AtomicBoolean(false);
+        /** 上游模型/流式报错标记（v2.8.1）：该路径不把未完成的半截回答保存为普通助手消息 */
+        AtomicBoolean upstreamFailed = new AtomicBoolean(false);
         java.util.concurrent.atomic.AtomicInteger tokenUsage = new java.util.concurrent.atomic.AtomicInteger(0);
         /** 本次落库的助手消息 ID：随 done 事件回传前端，用于点赞/点踩反馈定位 */
         java.util.concurrent.atomic.AtomicLong savedMessageId = new java.util.concurrent.atomic.AtomicLong(-1);
@@ -285,15 +288,17 @@ public class ChatController {
         Runnable persistAssistant = () -> {
             if (saved.compareAndSet(false, true)) {
                 boolean isRegenerate = !req.resolvePersistUserMessage();
-                boolean allowOverwrite = completedNormally.get();
                 if (conversationId != null) {
                     String content = sanitizeAssistantText(fullResponse.toString());
-                    // 重新生成被中止/超时/出错时，绝不把半截回答覆盖到原助手消息上
-                    boolean skipRegeneratePartial = isRegenerate && !allowOverwrite;
-                    if (!content.isEmpty() && !skipRegeneratePartial) {
+                    // v2.8.1（QA 返工）：明确区分持久化策略——
+                    // 正常完成：保存（重新生成时可覆盖原回答）；上游报错（429/5xx/超时/异常）：不落库半截回答、不覆盖原回答；
+                    // 重新生成被用户中止：不覆盖原回答；用户中途停止：已输出可见内容（≥2 字符）保留，首 token 前停止不落库空/1 字符残余
+                    boolean shouldSave = shouldPersistAssistant(
+                            completedNormally.get(), upstreamFailed.get(), isRegenerate, content);
+                    if (shouldSave) {
                         Message savedMsg = conversationService.saveAssistantMessage(
                                 conversationId, content, chunks, toolCallRecords,
-                                isRegenerate && allowOverwrite);
+                                isRegenerate && completedNormally.get());
                         if (savedMsg != null && savedMsg.getId() != null) {
                             savedMessageId.set(savedMsg.getId());
                         }
@@ -416,6 +421,8 @@ public class ChatController {
                 })
                 .onError(error -> {
                     log.warn("Streaming chat error: {}", error.getMessage());
+                    // 上游报错（429/5xx/超时/流中断）：标记后由 persistAssistant 跳过半截回答落库（trace 仍记录）
+                    upstreamFailed.set(true);
                     persistAssistant.run();
                     try {
                         // 严重 #3：限流等上游异常友好化，不暴露 Java 类名与裸 JSON
@@ -429,6 +436,30 @@ public class ChatController {
                 .start();
 
         return emitter;
+    }
+
+    /**
+     * 助手回答持久化判定（v2.8.1，QA 返工）：
+     * - 正常完成：非空即保存（重新生成时由调用方覆盖原回答）；
+     * - 上游报错（429/5xx/超时/流异常）：不保存未完成的半截回答，也不覆盖原回答；
+     * - 重新生成被用户中止：不覆盖原回答（保留既有行为）；
+     * - 用户中途停止：已输出可见内容（≥2 字符）保留既有行为，首 token 前停止（空 / 1 字符残余）不落库。
+     */
+    static boolean shouldPersistAssistant(boolean completedNormally, boolean upstreamFailed,
+                                          boolean regenerate, String sanitizedContent) {
+        if (sanitizedContent == null || sanitizedContent.isEmpty()) {
+            return false;
+        }
+        if (completedNormally) {
+            return true;
+        }
+        if (upstreamFailed) {
+            return false;
+        }
+        if (regenerate) {
+            return false;
+        }
+        return sanitizedContent.trim().length() >= 2;
     }
 
     /** 上游未返回 tokenUsage 时的兜底估算（中文约 1.5 字/token，英文约 4 字符/token） */
@@ -526,7 +557,7 @@ public class ChatController {
             return withTenant(delegate::getCurrentTime);
         }
 
-        @Tool("查询指定知识库的文档统计信息，包括名称和已就绪的文档数量。当前会话未选择知识库时不要调用本工具")
+        @Tool("查询指定知识库的文档统计信息：知识库名称、已就绪文档数、失败文档数与分块（切片）总数。当前会话未选择知识库时不要调用本工具")
         public String getKnowledgeBaseStats(@P("知识库ID") Long kbId) {
             if (isDisabled("getKnowledgeBaseStats")) return "该工具已被用户本次临时禁用，请直接告知用户未调用该工具。";
             Long effectiveKbId = (kbId == null || kbId <= 0) ? sessionKbId : kbId;

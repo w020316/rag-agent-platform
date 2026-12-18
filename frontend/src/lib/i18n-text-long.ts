@@ -50,8 +50,8 @@ export const longDict: Record<string, string> = {
     "Account disabled or forgot password?",
   "提问或检索提示「上游模型服务限流」怎么办？":
     "What does \"upstream model rate-limited\" mean?",
-  "平台使用的模型服务存在每分钟请求数（RPM）配额限制，大文档索引期间更容易触发。请稍等约 1 分钟后重试；持续出现请联系管理员检查模型服务配额。":
-    "The model service has a per-minute (RPM) quota, more likely hit during large-document indexing. Wait about a minute and retry; if it persists, ask an admin to check the model service quota.",
+  "平台使用的模型服务存在每分钟请求数（RPM）配额限制，大文档索引期间更容易触发。系统会自动退避重试并切换备用通道；请稍后重试，持续出现请联系管理员检查模型服务配额。":
+    "The model service has a per-minute (RPM) quota, more likely hit during large-document indexing. The system retries with backoff and fails over to backup providers; retry later, and if it persists ask an admin to check the model quota.",
   "帮助：新增 MCP 工具注册流程与检索参数调整说明":
     "Help: added MCP tool registration and retrieval parameter guides",
   "团队：邀请成员新增「使用步骤」说明；成员未填写邮箱时悬停给出补充指引":

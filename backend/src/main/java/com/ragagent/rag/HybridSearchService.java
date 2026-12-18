@@ -227,10 +227,17 @@ public class HybridSearchService {
                 return embeddingModel.embed(query).content();
             } catch (RuntimeException e) {
                 lastError = e;
-                log.warn("Query embedding attempt {}/3 failed: {}", attempt, e.getMessage());
+                boolean retryable = com.ragagent.ai.UpstreamFailure.isRetryable(e)
+                        || e instanceof com.ragagent.ai.AiRoutingException;
+                log.warn("Query embedding attempt {}/3 failed (retryable={}): {}", attempt, retryable, e.getMessage());
+                if (!retryable) {
+                    break;
+                }
                 if (attempt < 3) {
+                    long retryAfter = com.ragagent.ai.UpstreamFailure.retryAfterMillis(e);
+                    long delay = retryAfter > 0 ? Math.min(retryAfter, 20_000L) : Math.min(2000L * attempt, 20_000L);
                     try {
-                        Thread.sleep(2000L * attempt);
+                        Thread.sleep(delay);
                     } catch (InterruptedException ie) {
                         Thread.currentThread().interrupt();
                         break;

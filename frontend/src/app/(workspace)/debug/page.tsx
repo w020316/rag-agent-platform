@@ -2,8 +2,9 @@
 
 import React, { useEffect, useState } from "react";
 import { Activity, Download, Menu, Pencil, Play, RefreshCw, Save, Search, Trash2, X } from "lucide-react";
-import { api, EvalAnnotation, EvalBatch, EvalBatchCompareItem, RagEval, RagTrace, SearchDebugChunk, SearchDebugResponse } from "../../../lib/api";
+import { api, AiProviderStatus, EvalAnnotation, EvalBatch, EvalBatchCompareItem, RagEval, RagTrace, SearchDebugChunk, SearchDebugResponse } from "../../../lib/api";
 import { formatDateTime, formatExportTime, localDateStamp, localTimezoneLabel, toLocalIso } from "../../../lib/time";
+import { csvLine } from "../../../lib/csv";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
 
@@ -78,8 +79,12 @@ export default function DebugPage() {
 
   const [query, setQuery] = useState("");
   const [topK, setTopK] = useState(5);
+  /** 模型通道状态（v2.8.0）：主通道 + AI_FALLBACKS 备用通道；请求失败静默降级，不阻塞页面 */
+  const [aiProviders, setAiProviders] = useState<AiProviderStatus[]>([]);
+  const [aiProvidersLoading, setAiProvidersLoading] = useState(false);
+  const [aiProvidersError, setAiProvidersError] = useState<string | null>(null);
   /** 检索参数（P1-3）：与聊天页同口径的阈值与混合权重，可现场调整 */
-  const [minScore, setMinScore] = useState(0.2);
+  const [minScore, setMinScore] = useState(0.5);
   const [vectorWeight, setVectorWeight] = useState(0.5);
   const [appliedConfig, setAppliedConfig] = useState<SearchDebugResponse | null>(null);
   const [searching, setSearching] = useState(false);
@@ -400,16 +405,16 @@ export default function DebugPage() {
       const rows = evals.map((e) => {
         const annotated = e.annotations?.length ?? 0;
         const relevant = e.annotations?.filter((a) => a.relevant).length ?? 0;
-        return [
+        return csvLine([
           e.id,
-          `"${e.query.replace(/"/g, '""')}"`,
+          e.query,
           e.topK,
           e.precisionK != null ? e.precisionK.toFixed(4) : "",
           e.mrr != null ? e.mrr.toFixed(4) : "",
           annotated,
           relevant,
           e.createdAt ? formatExportTime(e.createdAt) : "",
-        ].join(",");
+        ]);
       });
       content = "\uFEFF" + [header, ...rows].join("\n");
       mime = "text/csv;charset=utf-8";
@@ -520,6 +525,26 @@ export default function DebugPage() {
     }
   }
 
+  async function loadAiProviders() {
+    setAiProvidersLoading(true);
+    setAiProvidersError(null);
+    try {
+      const list = await api.listAiProviders();
+      setAiProviders(Array.isArray(list) ? list : []);
+    } catch (err) {
+      // 静默降级：通道状态只是辅助信息，失败不影响检索调试主流程
+      setAiProviders([]);
+      setAiProvidersError(err instanceof Error ? err.message : "加载模型通道状态失败");
+    } finally {
+      setAiProvidersLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void loadAiProviders();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const headerBg = darkMode
     ? "bg-[#0F172A]/90 border-slate-800"
     : "bg-white/90 border-slate-200";
@@ -555,6 +580,78 @@ export default function DebugPage() {
       </header>
 
       <div className="flex-1 overflow-y-auto p-4 md:p-8 max-w-5xl w-full mx-auto space-y-6">
+        {/* 模型通道状态（v2.8.0）：展示主通道与 AI_FALLBACKS 备用通道的健康状态与冷却剩余 */}
+        <section className={`p-4 rounded-2xl border space-y-2 ${cardBg}`} aria-label="模型通道状态">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-xs font-semibold flex items-center gap-2">
+              <Activity className="w-4 h-4 text-[#2563EB]" />
+              <span>模型通道状态</span>
+            </h2>
+            <button
+              type="button"
+              onClick={() => void loadAiProviders()}
+              disabled={aiProvidersLoading}
+              className={`px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] inline-flex items-center gap-1 disabled:opacity-50 ${subtleText}`}
+            >
+              <RefreshCw className={`w-3 h-3 ${aiProvidersLoading ? "animate-spin" : ""}`} />
+              刷新
+            </button>
+          </div>
+          {aiProvidersError ? (
+            <p className={`text-[11px] ${subtleText}`}>
+              通道状态暂不可用（不影响检索与问答）：{aiProvidersError}
+            </p>
+          ) : aiProviders.length === 0 ? (
+            <p className={`text-[11px] ${subtleText}`}>
+              {aiProvidersLoading ? "正在加载模型通道状态..." : "暂无模型通道信息"}
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {aiProviders.map((provider) => {
+                const statusLabel =
+                  provider.status === "UP"
+                    ? "正常"
+                    : provider.status === "COOLING"
+                    ? "冷却中"
+                    : "不可用";
+                const statusCls =
+                  provider.status === "UP"
+                    ? "bg-[#059669]/15 text-[#059669]"
+                    : provider.status === "COOLING"
+                    ? "bg-[#D97706]/15 text-[#D97706]"
+                    : "bg-[#DC2626]/15 text-[#DC2626]";
+                return (
+                  <div
+                    key={`${provider.name}-${provider.role}`}
+                    className="px-3 py-2 rounded-xl border border-slate-300/60 dark:border-slate-700 text-[11px] space-y-1"
+                    title={provider.lastError || undefined}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium truncate">{provider.name}</span>
+                      <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0 ${statusCls}`}>
+                        {statusLabel}
+                      </span>
+                    </div>
+                    <div className={`${subtleText} truncate`}>
+                      {provider.role === "primary" ? "主通道" : "备用通道"} · {provider.model || "-"}
+                    </div>
+                    {provider.cooldownRemainingSec > 0 && (
+                      <div className={`${subtleText} tabular-nums`}>
+                        {`冷却剩余 ${provider.cooldownRemainingSec}s`}
+                      </div>
+                    )}
+                    {provider.lastError && (
+                      <div className="text-[#DC2626] truncate" title={provider.lastError}>
+                        {provider.lastError}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
         {/* Single-point KB search debug panel */}
         <section className={`p-5 rounded-2xl border space-y-4 ${cardBg}`}>
           <div className="flex items-center justify-between">
@@ -1228,6 +1325,7 @@ export default function DebugPage() {
               <div className="text-[11px] font-medium">批次对比</div>
               <select
                 value={leftBatch ?? ""}
+                aria-label="基线批次"
                 onChange={(e) => setLeftBatch(e.target.value ? Number(e.target.value) : null)}
                 className="w-full px-2 py-1.5 text-[11px] rounded-lg bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
               >
@@ -1240,6 +1338,7 @@ export default function DebugPage() {
               </select>
               <select
                 value={rightBatch ?? ""}
+                aria-label="对比批次"
                 onChange={(e) => setRightBatch(e.target.value ? Number(e.target.value) : null)}
                 className="w-full px-2 py-1.5 text-[11px] rounded-lg bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
               >

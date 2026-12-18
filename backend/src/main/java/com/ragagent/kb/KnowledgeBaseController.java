@@ -357,7 +357,8 @@ public class KnowledgeBaseController {
                 .eq(KbDocument::getTenantId, tenantId)
                 .in(KbDocument::getId, docIds));
         if (owned == null || owned != docIds.size()) {
-            throw new BizException(403, "包含不存在或无权删除的文档");
+            // 跨租户/不存在资源统一 404，不暴露「存在但无权」的差异（防资源枚举）
+            throw new BizException(404, "包含不存在或不属于当前租户的文档");
         }
         String placeholders = String.join(",", java.util.Collections.nCopies(docIds.size(), "?"));
         Object[] chunkArgs = new Object[docIds.size() + 2];
@@ -406,7 +407,8 @@ public class KnowledgeBaseController {
                 .eq(KbDocument::getTenantId, tenantId)
                 .in(KbDocument::getId, docIds));
         if (owned == null || owned != docIds.size()) {
-            throw new BizException(403, "包含不存在或无权移动的文档");
+            // 跨租户/不存在资源统一 404，不暴露「存在但无权」的差异（防资源枚举）
+            throw new BizException(404, "包含不存在或不属于当前租户的文档");
         }
         String placeholders = String.join(",", java.util.Collections.nCopies(docIds.size(), "?"));
         Object[] args = new Object[docIds.size() + 1];
@@ -801,8 +803,8 @@ public class KnowledgeBaseController {
                 : 0.5;
         List<HybridSearchService.RetrievedChunk> candidates = hybridSearchService.search(kbId, tenantId, req.getQuery(), k * 2);
         List<RerankService.RerankResult> reranked = rerankService.rerank(req.getQuery(), candidates, k, vectorWeight);
-        // 与聊天页同口径标记低相关分块，调试页可直观看到「真实过滤逻辑」（P1-3）
-        reranked.forEach(r -> r.setBelowThreshold(r.getRerankScore() < scoreThreshold));
+        // 与聊天页同口径标记低相关分块（阈值 + 绝对相关守卫），调试页可直观看到「真实过滤逻辑」（P1-3）
+        reranked.forEach(r -> r.setBelowThreshold(!RerankService.RerankResult.isRelevant(r, scoreThreshold)));
         long hitCount = reranked.stream().filter(r -> !Boolean.TRUE.equals(r.getBelowThreshold())).count();
         long latencyMs = System.currentTimeMillis() - start;
         return ApiResponse.ok(new SearchDebugResp(
@@ -839,9 +841,12 @@ public class KnowledgeBaseController {
 
     @GetMapping("/{kbId}/documents")
     public ApiResponse<List<KbDocument>> listDocuments(@PathVariable Long kbId) {
+        Long tenantId = TenantContext.getTenantId();
+        // 跨租户/不存在的知识库统一 404，而不是返回空列表（资源授权语义一致）
+        resolveKb(kbId, tenantId);
         List<KbDocument> docs = docMapper.selectList(new LambdaQueryWrapper<KbDocument>()
                 .eq(KbDocument::getKbId, kbId)
-                .eq(KbDocument::getTenantId, TenantContext.getTenantId())
+                .eq(KbDocument::getTenantId, tenantId)
                 .orderByDesc(KbDocument::getId));
         return ApiResponse.ok(docs);
     }

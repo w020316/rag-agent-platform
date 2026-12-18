@@ -156,10 +156,48 @@ function ToolCallCard({ tc, cardBg, subtleText }: { tc: ToolCallEvent; cardBg: s
 
 const BUILTIN_TOOLS = [
   { name: "getCurrentTime", label: "获取当前时间", description: "按北京时间返回当前日期时间" },
-  { name: "getKnowledgeBaseStats", label: "查询知识库统计", description: "查询知识库名称与已就绪文档数量" },
+  { name: "getKnowledgeBaseStats", label: "查询知识库统计", description: "查询知识库名称、已就绪/失败文档数与分块总数" },
   { name: "listMcpTools", label: "列出外部 MCP 工具", description: "列出当前租户已启用的 MCP 工具及参数说明" },
   { name: "callMcpTool", label: "调用外部 MCP 工具", description: "调用已启用的外部 MCP 工具（禁用后所有外部工具均不可用）" },
 ];
+
+/** 已选知识库时的快捷问题（基于资料检索 + 引用溯源） */
+const KB_QUICK_QUESTIONS = [
+  "总结当前知识库的核心内容",
+  "列出文档中提到的关键技术指标",
+  "对比不同方案的优缺点与适用场景",
+  "提取文档中的关键步骤与注意事项",
+];
+
+/** 未选择知识库时的通用快捷问题（通用问答模式，不涉及引用） */
+const GENERAL_QUICK_QUESTIONS = [
+  "帮我梳理本周的工作重点",
+  "写一封得体的项目进度同步邮件",
+  "解释一下 RAG 与向量检索的区别",
+  "如何设计一个可扩展的微服务架构",
+];
+
+/**
+ * 把当前分享的到期时间映射到弹窗的有效期选项（永久 / 1 天 / 7 天 / 30 天）：
+ * 映射到最接近的档位，真实到期时间同时展示在选项下方。
+ */
+function mapExpiryHours(expiresAt?: string | null): number {
+  if (!expiresAt) return 0;
+  const remainingMs = new Date(expiresAt).getTime() - Date.now();
+  if (!Number.isFinite(remainingMs) || remainingMs <= 0) return 0;
+  const hours = remainingMs / 3_600_000;
+  const options = [24, 168, 720];
+  let best = options[0];
+  let bestDiff = Number.POSITIVE_INFINITY;
+  for (const option of options) {
+    const diff = Math.abs(option - hours);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = option;
+    }
+  }
+  return best;
+}
 
 export default function ChatPage() {
   const {
@@ -167,8 +205,10 @@ export default function ChatPage() {
     language,
     tenantRole,
     knowledgeBases,
+    knowledgeBasesError,
     selectedKbId,
     setSelectedKbId,
+    loadKnowledgeBases,
     conversations,
     activeConversationId,
     setActiveConversationId,
@@ -186,7 +226,7 @@ export default function ChatPage() {
   const [input, setInput] = useState("");
   const [topK, setTopK] = useState(4);
   const [carryHistory, setCarryHistory] = useState(true);
-  /** 高级参数折叠区（缺失内容 #10）：相关性阈值，null = 跟随服务端默认（当前 0.20） */
+  /** 高级参数折叠区（缺失内容 #10）：相关性阈值，null = 跟随服务端默认（当前 0.50） */
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [minScore, setMinScore] = useState<number | null>(null);
   const [coldStartHint, setColdStartHint] = useState(false);
@@ -197,6 +237,12 @@ export default function ChatPage() {
   const [shareToken, setShareToken] = useState<string | null>(null);
   const [shareInfo, setShareInfo] = useState<SharedConversationInfo | null>(null);
   const [shareExpiry, setShareExpiry] = useState(0);
+  /** 用户是否在本次弹窗中实际改过有效期（未改则不提交 expiresInHours，避免静默改配置） */
+  const [shareExpiryTouched, setShareExpiryTouched] = useState(false);
+  /** 当前分享是否已设置访问密码（弹窗回填提示：已设置密码，留空表示不修改） */
+  const [shareHasPassword, setShareHasPassword] = useState(false);
+  /** 当前分享的实际到期时间（展示给用户核对） */
+  const [shareCurrentExpiresAt, setShareCurrentExpiresAt] = useState<string | null>(null);
   const [sharePassword, setSharePassword] = useState("");
   const [shareList, setShareList] = useState<ShareListItem[]>([]);
   const [shareListLoading, setShareListLoading] = useState(false);
@@ -400,8 +446,8 @@ export default function ChatPage() {
 
   async function handleSend(e: React.FormEvent) {
     e.preventDefault();
-    if (isViewer) {
-      showToast("只读成员模式无法发送消息", "error");
+    if (knowledgeBasesError) {
+      showToast("知识库列表加载失败，请先点击「重试」后再发送", "error");
       return;
     }
     if (!input.trim() || streaming) return;
@@ -430,8 +476,8 @@ export default function ChatPage() {
     opts?: { truncateFrom?: number; isRetry?: boolean; allowRecover?: boolean }
   ) {
     if (!questionText) return;
-    if (isViewer) {
-      showToast("只读成员模式无法发送消息", "error");
+    if (knowledgeBasesError) {
+      showToast("知识库列表加载失败，请先点击「重试」后再发送", "error");
       return;
     }
     // P0-1：同步提交锁 + 短窗口同文去重。streaming 是异步 setState，
@@ -823,13 +869,31 @@ ${rows}
       showToast(message, "error");
       return;
     }
+    // 已有分享且本次什么都没改：直接复制当前链接，不提交任何字段
+    if (!shareExpiryTouched && !password && shareToken) {
+      setShareOpen(true);
+      const existingUrl = `${window.location.origin}/share?token=${shareToken}`;
+      try {
+        await navigator.clipboard.writeText(existingUrl);
+        showToast("分享设置未改动，已复制当前分享链接", "info");
+      } catch {
+        showToast("分享设置未改动，请手动复制分享链接", "info");
+      }
+      return;
+    }
     setShareBusy(true);
     setShareError(null);
     try {
-      const info = await api.shareConversation(activeConversationId, {
-        expiresInHours: shareExpiry > 0 ? shareExpiry : null,
-        password: password || null,
-      });
+      // 仅提交用户实际改动的字段：未改有效期不传 expiresInHours，未改密码不传 password
+      const payload: { expiresInHours?: number | null; password?: string | null } = {};
+      if (shareExpiryTouched) {
+        // 0 表示永久有效（后端显式清空到期时间），>0 表示从当前时刻起的有效期小时数
+        payload.expiresInHours = shareExpiry > 0 ? shareExpiry : 0;
+      }
+      if (password) {
+        payload.password = password;
+      }
+      const info = await api.shareConversation(activeConversationId, payload);
       setShareInfo(info);
       setShareToken(info.token);
       setShareOpen(true);
@@ -859,18 +923,42 @@ ${rows}
       const items = Array.isArray(list) ? list : [];
       setShareList(items);
       const current = items.find((s) => s.id === activeConversationId);
-      if (current) {
-        setShareToken(current.shareToken ?? null);
+      // 分享信息接口（含 expiresAt / hasPassword，绝不返回密码）优先，列表项兜底
+      let settings: Awaited<ReturnType<typeof api.getShareSettings>> | null = null;
+      if (activeConversationId != null) {
+        try {
+          settings = await api.getShareSettings(activeConversationId);
+        } catch {
+          settings = null;
+        }
+      }
+      const shared = settings?.shared ?? !!current;
+      if (shared) {
+        const token = settings?.token ?? current?.shareToken ?? null;
+        const expiresAt = settings?.expiresAt ?? current?.shareExpiresAt ?? null;
+        const hasPassword = settings?.hasPassword ?? current?.hasPassword ?? false;
+        setShareToken(token);
         setShareInfo({
-          token: current.shareToken ?? "",
-          expiresAt: current.shareExpiresAt ?? null,
-          viewCount: current.shareViewCount ?? 0,
-          lastViewedAt: current.shareLastViewedAt ?? null,
-          hasPassword: current.hasPassword ?? false,
+          token: token ?? "",
+          expiresAt,
+          viewCount: settings?.viewCount ?? current?.shareViewCount ?? 0,
+          lastViewedAt: settings?.lastViewedAt ?? current?.shareLastViewedAt ?? null,
+          hasPassword,
         });
+        // 回填当前有效期与密码状态：未改动时不会提交这些字段（避免直接保存静默改配置）
+        setShareHasPassword(hasPassword);
+        setShareCurrentExpiresAt(expiresAt);
+        setShareExpiry(mapExpiryHours(expiresAt));
+        setShareExpiryTouched(false);
+        setSharePassword("");
       } else if (activeConversationId != null) {
         setShareToken(null);
         setShareInfo(null);
+        setShareHasPassword(false);
+        setShareCurrentExpiresAt(null);
+        setShareExpiry(0);
+        setShareExpiryTouched(false);
+        setSharePassword("");
       }
     } catch (err) {
       setShareListError(err instanceof Error ? err.message : "加载分享列表失败");
@@ -880,6 +968,8 @@ ${rows}
   }
 
   function openSharePanel() {
+    setShareExpiryTouched(false);
+    setShareError(null);
     setShareOpen(true);
     loadShareList();
   }
@@ -993,10 +1083,6 @@ ${rows}
 
   /** B-10：重新生成 = 截断该条回答后重新提交，替换而非追加；isRetry 防止重复落库 */
   function handleRegenerate(assistantIdx: number) {
-    if (isViewer) {
-      showToast("只读成员模式无法重新生成", "error");
-      return;
-    }
     if (streaming || submitLockRef.current) return;
     const target = messages[assistantIdx];
     if (!target || target.role !== "assistant") return;
@@ -1106,6 +1192,29 @@ ${rows}
       <div className="flex-1 overflow-y-auto px-4 py-6 md:py-8">
         <div className="max-w-3xl w-full mx-auto space-y-6">
           {/* 空知识库引导（C-9） */}
+          {/* 知识库列表加载失败：显式错误态 + 重试，不静默当作「没有知识库」 */}
+          {knowledgeBasesError && (
+            <div
+              role="alert"
+              className="p-4 rounded-2xl border border-[#DC2626]/40 bg-[#DC2626]/10 text-xs flex flex-wrap items-center gap-3"
+            >
+              <div className="flex-1 min-w-[200px] space-y-1">
+                <div className="font-semibold text-[#DC2626]">知识库列表加载失败</div>
+                <p className={subtleText}>
+                  无法获取知识库列表，已暂停发送问题（避免把问题静默当作「不使用知识库」提交）。原因：{knowledgeBasesError}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  void loadKnowledgeBases();
+                }}
+                className="px-3 py-1.5 rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white text-xs font-medium shrink-0"
+              >
+                重试
+              </button>
+            </div>
+          )}
           {selectedKbEmpty && messages.length === 0 && !loadingHistory && (
             <div className="p-4 rounded-2xl border border-[#D97706]/40 bg-[#D97706]/10 text-xs space-y-1.5">
               <div className="font-semibold text-[#D97706]">
@@ -1125,18 +1234,15 @@ ${rows}
                 <Sparkles className="w-6 h-6" />
               </div>
               <h2 className="text-lg font-semibold tracking-tight">
-                基于企业知识库的精准问答
+                {boundKbId != null ? "基于企业知识库的精准问答" : "通用智能问答助手"}
               </h2>
               <p className={`text-xs max-w-md leading-relaxed ${subtleText}`}>
-                在下方选择知识库或在知识库管理页上传文档，即可体验向量 + 全文混合检索与引用溯源。
+                {boundKbId != null
+                  ? "在下方选择知识库或在知识库管理页上传文档，即可体验向量 + 全文混合检索与引用溯源。"
+                  : "当前未选择知识库，将使用通用问答模式直接回答（不检索资料、不标注引用）；在下方选择知识库后可基于企业资料作答。"}
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-3 w-full max-w-2xl text-left">
-                {[
-                  "总结当前知识库的核心内容",
-                  "列出文档中提到的关键技术指标",
-                  "对比不同方案的优缺点与适用场景",
-                  "提取文档中的关键步骤与注意事项",
-                ].map((q) => (
+                {(boundKbId != null ? KB_QUICK_QUESTIONS : GENERAL_QUICK_QUESTIONS).map((q) => (
                   <button
                     key={q}
                     type="button"
@@ -1300,8 +1406,7 @@ ${rows}
                         <button
                           type="button"
                           onClick={() => handleRegenerate(msgIdx)}
-                          disabled={isViewer}
-                          title={isViewer ? "只读成员模式无法重新生成" : "重新生成"}
+                          title="重新生成" 
                           className={`px-2 py-1 rounded-lg text-[11px] inline-flex items-center gap-1 transition-colors hover:bg-slate-500/10 disabled:opacity-40 disabled:cursor-not-allowed ${subtleText}`}
                           aria-label="重新生成"
                         >
@@ -1468,7 +1573,7 @@ ${rows}
         >
           {isViewer && (
             <div role="status" className="px-3 py-2 rounded-xl bg-[#D97706]/10 border border-[#D97706]/30 text-[11px] text-[#B45309] dark:text-[#FBBF24]">
-              只读成员模式：可查看历史会话、引用与导出内容，无法发送消息、重新生成或提交反馈。
+              只读成员（VIEWER）：可正常提问、检索与查看引用，但无法提交反馈、修改知识库/成员或分享设置。
             </div>
           )}
           <div className="flex items-center gap-2 min-w-0 flex-wrap">
@@ -1476,14 +1581,13 @@ ${rows}
               ref={composerInputRef}
               value={input}
               rows={1}
-              disabled={isViewer}
               onChange={(e) => {
                 setInput(e.target.value);
                 autoResizeComposer(e.target);
               }}
               onKeyDown={handleComposerKeyDown}
-              placeholder={isViewer ? "只读成员模式，无法输入消息" : "输入问题，Enter 发送"}
-              aria-label={isViewer ? "只读成员模式，无法输入消息" : "输入问题"}
+              placeholder="输入问题，Enter 发送"
+              aria-label="输入问题"
               className="flex-1 min-w-[140px] bg-transparent px-3 py-2 text-sm focus:outline-none resize-none max-h-36 leading-relaxed disabled:opacity-60 disabled:cursor-not-allowed"
             />
             {streaming && streamElapsed > 0 && (
@@ -1505,10 +1609,10 @@ ${rows}
             ) : (
               <button
                 type="submit"
-                disabled={isViewer || !input.trim()}
-                title={isViewer ? "只读成员模式无法发送消息" : "发送消息"}
+                disabled={!input.trim() || !!knowledgeBasesError}
+                title={knowledgeBasesError ? "知识库列表加载失败，请先重试后再发送" : "发送消息"}
                 className="w-10 h-10 rounded-xl bg-[#2563EB] hover:bg-blue-500 disabled:opacity-40 text-white flex items-center justify-center transition-colors shrink-0 disabled:cursor-not-allowed"
-                aria-label={isViewer ? "只读成员模式无法发送消息" : "发送消息"}
+                aria-label={knowledgeBasesError ? "知识库列表加载失败，无法发送" : "发送消息"}
               >
                 <Send className="w-4 h-4" />
               </button>
@@ -1522,6 +1626,7 @@ ${rows}
                 <select
                   value={selectedKbId ?? ""}
                   onChange={(e) => handleKbChange(e.target.value)}
+                  disabled={!!knowledgeBasesError}
                   aria-label="选择知识库"
                   title={
                     selectedKbId
@@ -1530,7 +1635,9 @@ ${rows}
                   }
                   className={`text-xs py-1 pr-2 rounded-md bg-transparent focus:outline-none max-w-[160px] truncate ${subtleText}`}
                 >
-                  <option value="">不使用知识库</option>
+                  <option value="">
+                    {knowledgeBasesError ? "知识库列表加载失败，请先重试" : "不使用知识库"}
+                  </option>
                   {knowledgeBases.map((kb) => (
                     <option key={kb.id} value={kb.id}>
                       {kb.name}
@@ -1543,7 +1650,7 @@ ${rows}
                     当前知识库暂无文档，请先到「知识库」页上传
                   </span>
                 )}
-                {!selectedKbId && knowledgeBases.length === 0 && (
+                {!knowledgeBasesError && !selectedKbId && knowledgeBases.length === 0 && (
                   <a
                     href="/kb"
                     className="text-[11px] text-[#D97706] hover:underline"
@@ -1563,7 +1670,7 @@ ${rows}
                 value={topK}
                 onChange={(e) => setTopK(Number(e.target.value))}
                 aria-label="检索 TopK"
-                title="TopK：每次检索召回的分块数量。召回后仍会按服务端相关性阈值（默认 0.20）过滤，低分块会被丢弃，因此实际引用数可能少于 TopK；可在「检索调试」页查看每个分块的得分"
+                title="TopK：每次检索召回的分块数量。召回后仍会按服务端相关性阈值（默认 0.50）过滤，低分块会被丢弃，因此实际引用数可能少于 TopK；可在「检索调试」页查看每个分块的得分"
                 className={`text-xs py-1 px-1.5 rounded-md bg-transparent focus:outline-none ${subtleText}`}
               >
                 {[1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20].map((k) => (
@@ -1597,7 +1704,7 @@ ${rows}
               </label>
               <label
                 className={`flex items-center gap-1.5 text-xs cursor-pointer select-none ${subtleText}`}
-                title="开启后按本次提问的相关性阈值过滤引用来源：优先使用「高级」中自定义的阈值，否则使用服务端默认阈值（当前约 0.20）"
+                title="开启后按本次提问的相关性阈值过滤引用来源：优先使用「高级」中自定义的阈值，否则使用服务端默认阈值（当前约 0.50）"
               >
                 <input
                   type="checkbox"
@@ -1605,7 +1712,7 @@ ${rows}
                   onChange={(e) => {
                     const checked = e.target.checked;
                     setCitationOnlyQualified(checked);
-                    setCitationThreshold(checked ? (minScore ?? retrievalMeta?.minScore ?? 0.2) : 0);
+                    setCitationThreshold(checked ? (minScore ?? retrievalMeta?.minScore ?? 0.5) : 0);
                   }}
                   className="accent-[#2563EB]"
                 />
@@ -1874,7 +1981,11 @@ ${rows}
                 <span className={subtleText}>有效期</span>
                 <select
                   value={shareExpiry}
-                  onChange={(e) => setShareExpiry(Number(e.target.value))}
+                  aria-label="分享有效期"
+                  onChange={(e) => {
+                    setShareExpiry(Number(e.target.value));
+                    setShareExpiryTouched(true);
+                  }}
                   className="w-full px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
                 >
                   <option value={0}>永久有效</option>
@@ -1882,16 +1993,29 @@ ${rows}
                   <option value={168}>7 天</option>
                   <option value={720}>30 天</option>
                 </select>
+                {shareToken && (
+                  <span className={`block text-[10px] ${subtleText}`}>
+                    {shareCurrentExpiresAt
+                      ? `当前到期时间：${formatDateTime(shareCurrentExpiresAt)}（保持不变则不提交修改）`
+                      : "当前为永久有效（保持不变则不提交修改）"}
+                  </span>
+                )}
               </label>
               <label className="text-xs space-y-1 block">
                 <span className={subtleText}>访问密码（可选，4-32 位）</span>
                 <input
                   value={sharePassword}
+                  aria-label="访问密码（留空表示不修改）"
                   onChange={(e) => setSharePassword(e.target.value)}
                   maxLength={32}
-                  placeholder="留空表示不设密码"
+                  placeholder={shareHasPassword ? "已设置密码，留空表示不修改" : "留空表示不设密码"}
                   className="w-full px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
                 />
+                {shareHasPassword && (
+                  <span className={`block text-[10px] ${subtleText}`}>
+                    已设置访问密码；留空表示继续使用原密码，填写新密码才会覆盖
+                  </span>
+                )}
               </label>
             </div>
             <div className="flex justify-end">

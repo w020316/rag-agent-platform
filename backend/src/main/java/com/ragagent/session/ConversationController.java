@@ -248,6 +248,13 @@ public class ConversationController {
         return ApiResponse.ok(data);
     }
 
+    /** 分享设置详情（v2.8.0：弹窗回填当前有效期/是否已设密码；绝不返回密码） */
+    @GetMapping("/{id}/share")
+    public ApiResponse<Map<String, Object>> shareInfo(@PathVariable Long id) {
+        return ApiResponse.ok(conversationService.getShareInfo(
+                id, TenantContext.getTenantId(), TenantContext.getUserId()));
+    }
+
     /** 我的分享列表（含访问统计） */
     @GetMapping("/shares")
     public ApiResponse<List<Map<String, Object>>> shares() {

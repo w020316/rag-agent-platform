@@ -51,6 +51,26 @@ public class AuthController {
         private String inviteCode;
     }
 
+    /** 注册请求：用户名走统一白名单（禁用 <script> 等特殊字符） */
+    @Data
+    public static class RegisterRequest {
+        @NotBlank(message = "用户名不能为空")
+        @Size(min = 2, max = 32, message = "用户名长度需在 2 到 32 个字符之间")
+        @jakarta.validation.constraints.Pattern(
+                regexp = AuthController.USERNAME_REGEX,
+                message = "用户名仅支持中英文、数字、下划线、点与短横线（2-32 个字符），不能包含空格或特殊字符")
+        private String username;
+        @NotBlank(message = "密码不能为空")
+        @Size(min = 4, max = 128, message = "密码长度需在 4 到 128 个字符之间")
+        private String password;
+        private String email;
+        /** 团队邀请码：注册时携带则加入邀请方租户 */
+        private String inviteCode;
+    }
+
+    /** 用户名白名单：中英文、数字、下划线、点与短横线，2-32 字符 */
+    public static final String USERNAME_REGEX = "^[A-Za-z0-9_\\u4e00-\\u9fa5.-]{2,32}$";
+
     @Data
     public static class ChangePasswordReq {
         @NotBlank(message = "原密码不能为空")
@@ -80,10 +100,11 @@ public class AuthController {
     }
 
     @PostMapping("/register")
-    public ApiResponse<Map<String, Object>> register(@Valid @RequestBody AuthRequest req,
+    public ApiResponse<Map<String, Object>> register(@Valid @RequestBody RegisterRequest req,
                                                      HttpServletRequest request,
                                                      HttpServletResponse response) {
         String username = req.getUsername().trim();
+        validateUsername(username);
         validatePasswordStrength(req.getPassword());
         String registerEmail = req.getEmail() != null ? req.getEmail().trim() : "";
         if (!registerEmail.isEmpty()) {
@@ -468,9 +489,9 @@ public class AuthController {
                 jdbcTemplate.update(
                         "INSERT INTO password_reset_token (user_id, token, expires_at) VALUES (?, ?, NOW() + INTERVAL '30 minutes')",
                         user.getId(), token);
-                // 异步发信：响应耗时不再随账号是否存在/邮箱是否绑定而变化，避免计时侧信道枚举账号
-                passwordResetMailer.sendResetLink(user.getEmail(), publicUrl + "/reset-password?token=" + token);
-                emailSent = true;
+                // P3-14：同步发送并按 SMTP 真实结果设置 emailSent（仅发送成功才算已送达）
+                emailSent = passwordResetMailer.sendResetLink(
+                        user.getEmail(), publicUrl + "/reset-password?token=" + token);
             } catch (Exception e) {
                 MailAvailability.markFailure();
                 // 令牌落库失败时回退到管理员重置通道
@@ -600,6 +621,14 @@ public class AuthController {
         jdbcTemplate.update("DELETE FROM sys_user WHERE id = ? AND tenant_id = ?", userId, tenantId);
         clearAuthCookie(request, response);
         return ApiResponse.ok(null);
+    }
+
+    /** 用户名统一白名单校验（注册/改名等写入入口共用） */
+    public static void validateUsername(String username) {
+        if (username == null || username.isBlank() || !username.matches(USERNAME_REGEX)) {
+            throw new BizException(400,
+                    "用户名仅支持中英文、数字、下划线、点与短横线（2-32 个字符），不能包含空格或特殊字符");
+        }
     }
 
     /** 注册/改密码强度校验（C-3）：至少 6 位且同时包含字母与数字 */

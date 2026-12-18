@@ -21,7 +21,7 @@ public class RuntimeConfigService {
 
     private final JdbcTemplate jdbcTemplate;
 
-    @Value("${rag.retrieval.min-score:0.2}")
+    @Value("${rag.retrieval.min-score:0.5}")
     private double defaultMinScore;
 
     private volatile Map<String, String> cache = Map.of();

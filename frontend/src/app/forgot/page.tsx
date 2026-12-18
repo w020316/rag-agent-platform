@@ -11,10 +11,16 @@ const ATTEMPT_TIMEOUTS = [20_000, 60_000];
 export default function ForgotPasswordPage() {
   const [account, setAccount] = useState("");
   const [loading, setLoading] = useState(false);
+  /** 水合完成前禁用提交：避免原生 GET 表单提交把输入带入 URL（P2-13） */
+  const [mounted, setMounted] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [retryNotice, setRetryNotice] = useState<string | null>(null);
   const [elapsed, setElapsed] = useState(0);
+
+  React.useEffect(() => {
+    setMounted(true);
+  }, []);
 
   React.useEffect(() => {
     if (!loading) {
@@ -27,6 +33,7 @@ export default function ForgotPasswordPage() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (!mounted) return;
     if (!account.trim()) {
       setError("请输入用户名或邮箱");
       return;
@@ -79,7 +86,7 @@ export default function ForgotPasswordPage() {
           </div>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-3">
+        <form onSubmit={handleSubmit} method="post" className="space-y-3">
           <label htmlFor="forgot-account" className="block text-xs text-slate-300">
             用户名或邮箱
           </label>
@@ -106,7 +113,7 @@ export default function ForgotPasswordPage() {
           )}
           <button
             type="submit"
-            disabled={loading}
+            disabled={loading || !mounted}
             className="w-full h-11 rounded-xl bg-[#2563EB] hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-medium"
           >
             {loading ? `提交中...${elapsed > 0 ? ` 已等待 ${elapsed} 秒` : ""}` : "发送重置链接"}

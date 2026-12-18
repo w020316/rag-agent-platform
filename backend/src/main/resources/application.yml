@@ -68,11 +68,18 @@ app:
   timezone: ${APP_TIMEZONE:Asia/Shanghai}
   # 前端公开地址：用于密码重置邮件链接
   public-url: ${APP_PUBLIC_URL:https://nexusrag-app.onrender.com}
+  # AI 多上游故障转移（v2.8.0）：AI_FALLBACKS 分号分隔，条目 name|baseUrl|apiKey|chatModel|embeddingModel
+  ai:
+    fallbacks: ${AI_FALLBACKS:}
+    cooldown-seconds: ${AI_COOLDOWN_SECONDS:60}
+    max-cooldown-seconds: ${AI_MAX_COOLDOWN_SECONDS:300}
+    fallback-timeout-seconds: ${AI_FALLBACK_TIMEOUT_SECONDS:60}
 
 rag:
-  # 相关性阈值：词法兜底重排分数（0.5*向量余弦 + 0.5*词法重叠）低于该值的分块不进入上下文与引用
+  # 相关性阈值：融合重排分数（0.5*向量余弦 + 0.5*词法重叠）低于该值的分块不进入上下文与引用
+  # v2.8.0 默认由 0.2 调整为 0.5（未命中问题不再附带约 0.42 的低相关引用）
   retrieval:
-    min-score: ${RAG_RETRIEVAL_MIN_SCORE:0.2}
+    min-score: ${RAG_RETRIEVAL_MIN_SCORE:0.5}
   rerank:
     url: ${RAG_RERANK_URL:}
     api-key: ${RAG_RERANK_API_KEY:}

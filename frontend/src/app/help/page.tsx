@@ -115,11 +115,11 @@ const FAQ: FaqItem[] = [
   {
     zh: {
       q: "提问或检索提示「上游模型服务限流」怎么办？",
-      a: "平台使用的模型服务存在每分钟请求数（RPM）配额限制，大文档索引期间更容易触发。请稍等约 1 分钟后重试；持续出现请联系管理员检查模型服务配额。",
+      a: "平台使用的模型服务存在每分钟请求数（RPM）配额限制，大文档索引期间更容易触发。系统会自动退避重试并切换备用通道；请稍后重试，持续出现请联系管理员检查模型服务配额。",
     },
     en: {
       q: "What does \"upstream model rate-limited\" mean?",
-      a: "The model service has a per-minute (RPM) quota, more likely hit during large-document indexing. Wait about a minute and retry; if it persists, ask an admin to check the model service quota.",
+      a: "The model service has a per-minute (RPM) quota, more likely hit during large-document indexing. The system retries with backoff and fails over to backup providers; retry later, and if it persists ask an admin to check the model quota.",
     },
   },
 ];
@@ -306,7 +306,7 @@ const EVAL_GUIDE = {
       "MRR（平均倒数排名）：第一条相关结果出现位置的倒数。排第 1 位得 1.0、第 2 位得 0.5、未命中得 0，衡量「正确答案排得靠不靠前」。",
       "沉淀方式：在「检索调试」页执行检索并标注相关性后保存评估；也可在 RAG Traces 表中一键「沉淀」，把线上真实问答转为评估用例（默认把命中分块标注为相关，可复核调整）。",
       "批量回归：在「检索调试」页创建评测批次（问题 | 期望分块 ID），对比不同版本批次的 Precision / MRR 变化，用于验证阈值或模型调整的效果。",
-      "阈值影响：服务端相关性阈值（默认 0.20）会过滤低分分块——调高会减少引用但更精准，调低会召回更多但可能引入弱相关引用。",
+      "阈值影响：服务端相关性阈值（默认 0.50）会过滤低分分块——调高会减少引用但更精准，调低会召回更多但可能引入弱相关引用。",
     ],
   },
   en: {
@@ -316,7 +316,7 @@ const EVAL_GUIDE = {
       "MRR (Mean Reciprocal Rank): the reciprocal of the first relevant result's rank. Rank 1 scores 1.0, rank 2 scores 0.5, a miss scores 0 — how early the right answer appears.",
       "Saving evaluations: run a search and label relevance in Retrieval Debug, then save the evaluation; or click Save case in RAG Traces to turn a production Q&A into an eval case (hit chunks are pre-labeled relevant and can be reviewed).",
       "Batch regression: create eval batches in Retrieval Debug (question | expected chunk IDs) and compare Precision / MRR across batches to validate threshold or model changes.",
-      "Threshold impact: the server-side relevance threshold (default 0.20) filters low-score chunks — higher reduces citations but is stricter; lower recalls more but may include weakly relevant citations.",
+      "Threshold impact: the server-side relevance threshold (default 0.50) filters low-score chunks — higher reduces citations but is stricter; lower recalls more but may include weakly relevant citations.",
     ],
   },
 };

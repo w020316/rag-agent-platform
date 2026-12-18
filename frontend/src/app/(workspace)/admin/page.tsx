@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { api, AdminHealth, AuditLogItem, TenantRow, TrendPoint } from "../../../lib/api";
 import { formatExportTime, localDateStamp, localTimezoneLabel } from "../../../lib/time";
+import { csvLine } from "../../../lib/csv";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
 
@@ -517,18 +518,17 @@ export default function AdminPage() {
         return;
       }
       const tz = localTimezoneLabel();
-      const escapeCsv = (value: unknown) => `"${String(value ?? "").replace(/"/g, '""')}"`;
       const header = `时间(本地时间 ${tz}),操作人,动作,对象类型,对象ID,详情,动作代码`;
       const rows = list.map((a) =>
-        [
+        csvLine([
           formatExportTime(a.createdAt),
-          escapeCsv(a.actorName ?? ""),
-          escapeCsv(actionLabel(a.action)),
-          escapeCsv(targetTypeLabel(a.targetType)),
-          escapeCsv(a.targetId ?? ""),
-          escapeCsv(normalizeAuditDetail(a.action, a.detail)),
-          escapeCsv(a.action),
-        ].join(",")
+          a.actorName ?? "",
+          actionLabel(a.action),
+          targetTypeLabel(a.targetType),
+          a.targetId ?? "",
+          normalizeAuditDetail(a.action, a.detail),
+          a.action,
+        ])
       );
       const blob = new Blob(["\uFEFF" + [header, ...rows].join("\n")], {
         type: "text/csv;charset=utf-8",
@@ -575,19 +575,18 @@ export default function AdminPage() {
         return;
       }
       const tz = localTimezoneLabel();
-      const escapeCsv = (value: unknown) => `"${String(value ?? "").replace(/"/g, '""')}"`;
       const header = `ID,用户名,邮箱,全局角色,状态,租户ID,最后登录(本地时间 ${tz}),创建时间(本地时间 ${tz})`;
       const rows = all.map((u) =>
-        [
+        csvLine([
           u.id,
-          escapeCsv(u.username),
-          escapeCsv(u.email ?? ""),
-          escapeCsv(roleLabel(u.role)),
-          escapeCsv(u.disabled ? "已禁用" : "正常"),
+          u.username,
+          u.email ?? "",
+          roleLabel(u.role),
+          u.disabled ? "已禁用" : "正常",
           u.tenantId,
           formatExportTime(u.lastLoginAt),
           formatExportTime(u.createdAt),
-        ].join(",")
+        ])
       );
       const blob = new Blob(["\uFEFF" + [header, ...rows].join("\n")], {
         type: "text/csv;charset=utf-8",
@@ -719,7 +718,7 @@ export default function AdminPage() {
     }
     const header = "date,users,docs,conversations,messages,traces";
     const rows = trend.map((t) =>
-      [t.date, t.users, t.docs, t.conversations, t.messages, t.traces].join(",")
+      csvLine([t.date, t.users, t.docs, t.conversations, t.messages, t.traces])
     );
     const blob = new Blob(["\uFEFF" + [header, ...rows].join("\n")], {
       type: "text/csv;charset=utf-8",

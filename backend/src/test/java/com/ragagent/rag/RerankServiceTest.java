@@ -62,6 +62,42 @@ class RerankServiceTest {
         assertTrue(results.get(1).getRerankScore() < results.get(0).getRerankScore());
     }
 
+    /**
+     * v2.8.0 回归（P1-4）：知识库中不存在的提问（如「量子咖啡机 X900」）只可能拿到低相关引用：
+     * 融合分约 0.42 低于默认阈值 0.5，且词法重叠为 0 时受绝对相关守卫约束，不得进入引用。
+     */
+    @Test
+    void isRelevant_shouldFilterLowScoreAndZeroOverlapResults() {
+        // 未命中：词法重叠 0，向量 0.84 → 融合分 0.42
+        RerankService.RerankResult lowScore = new RerankService.RerankResult(
+                1L, 10L, "text.md", "完全无关的文档内容", 0.80, 0.42, 0.84, 0.0, 0.42);
+        lowScore.setLexicalScore(0.0);
+        lowScore.setLexicalFallback(true);
+        assertFalse(RerankService.RerankResult.isRelevant(lowScore, 0.5),
+                "低于阈值 0.5 的分块不应进入引用");
+
+        // 即使阈值被调低到 0.2，词法重叠 0 且向量相似度 < 0.70 时仍被绝对相关守卫过滤
+        RerankService.RerankResult zeroOverlap = new RerankService.RerankResult(
+                2L, 10L, "text.md", "弱相关文档", 0.30, 0.30, 0.60, 0.0, 0.30);
+        zeroOverlap.setLexicalScore(0.0);
+        zeroOverlap.setLexicalFallback(true);
+        assertFalse(RerankService.RerankResult.isRelevant(zeroOverlap, 0.2),
+                "词法重叠为 0 且向量相似度不足时应被绝对相关守卫过滤");
+
+        // 真正命中：词法重叠 > 0 且分数达标
+        RerankService.RerankResult relevant = new RerankService.RerankResult(
+                3L, 10L, "text.md", "清音P3 的颗粒物 CADR 为 400", 0.90, 0.62, 0.70, 1.0, 0.62);
+        relevant.setLexicalScore(0.5);
+        relevant.setLexicalFallback(true);
+        assertTrue(RerankService.RerankResult.isRelevant(relevant, 0.5));
+
+        // 外部重排模型给出高分时不做词法守卫（口径不同）
+        RerankService.RerankResult external = new RerankService.RerankResult(
+                4L, 10L, "text.md", "语义命中", 0.40, 0.88, 0.50, 0.0, 0.88);
+        external.setLexicalFallback(false);
+        assertTrue(RerankService.RerankResult.isRelevant(external, 0.5));
+    }
+
     /** 便捷构造器：按 HybridSearchService.RetrievedChunk 全参构造填充 fileName 后包装 */
     private static class RetrievedChunkBuilder {
         private final Long chunkId;

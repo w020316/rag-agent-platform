@@ -2,6 +2,7 @@ import type { Language } from "./i18n";
 import { longDict } from "./i18n-text-long";
 import { v26Dict } from "./i18n-text-v26";
 import { v27Dict } from "./i18n-text-v27";
+import { v28Dict } from "./i18n-text-v28";
 
 /**
  * 全站业务文案翻译（缺失功能 #3：完整英文国际化）。
@@ -859,7 +860,8 @@ export const ZH_EN: Record<string, string> = {
   "在下方选择知识库或在知识库管理页上传文档，即可体验向量 + 全文混合检索与引用溯源。": "Pick a KB below or upload documents on the KB page to try hybrid retrieval with citations.",
   "暂无已注册的 MCP 工具，点击右上角「注册工具」添加。工具按租户隔离，仅本租户可见。": "No MCP tools yet — click \"Register tool\". Tools are tenant-isolated and visible only here.",
   "| 401 | 未登录或凭证无效 | 重新登录，或检查 API Key 是否被吊销 |": "| 401 | Not signed in or invalid credential | Sign in again; check if the API key was revoked |",
-  "上游模型服务限流中（请求过于频繁），请稍等约 1 分钟后重试；大文档索引期间更容易触发": "Upstream model rate-limited (too frequent). Wait ~1 minute and retry; large-doc indexing triggers it more",
+  "上游模型服务限流中（请求过于频繁或配额受限），系统已自动退避重试并切换备用通道；请稍后重试，若持续出现请检查模型服务配额": "Upstream model rate-limited (too frequent or quota-limited). The system already retried with backoff and failed over to backup providers; retry later and check the quota if it persists",
+  "上游模型服务暂时不可用（服务端异常），系统会自动退避重试并切换备用通道，请稍后重试": "Upstream model service temporarily unavailable (server error). The system retries with backoff and fails over to backup providers; retry later",
   "将永久删除你的全部数据（对话、知识库、文档、评估记录、API Key），此操作不可恢复。": "This permanently deletes all your data (chats, KBs, documents, evaluations, API keys). Cannot be undone.",
   "回答正文全面支持 Markdown 渲染（标题/表格/代码块/列表），引用角标可点击溯源": "Full Markdown rendering (headings/tables/code/lists) with clickable citation badges",
   "端点 URL（如 https://api.example.com/mcp/weather）": "Endpoint URL (e.g. https://api.example.com/mcp/weather)",
@@ -896,7 +898,7 @@ export const ZH_EN: Record<string, string> = {
   "上传文档：支持 .pdf / .docx / .md / .txt / .csv / .json，单文件 ≤ 10MB，支持批量拖拽上传。": "Upload: .pdf / .docx / .md / .txt / .csv / .json, up to 10MB each, batch drag-and-drop supported.",
   "（分块 ID 用逗号分隔，可留空）。": " (chunk IDs comma-separated, optional).",
   "系统会逐题执行检索并计算 Precision@K / MRR，用于版本间回归对比。": "Each question is searched and scored (Precision@K / MRR) for cross-version regression.",
-  "平台使用的模型服务存在每分钟请求数（RPM）配额限制，大文档索引期间更容易触发。请稍等约 1 分钟后重试；持续出现请联系管理员检查模型服务配额。": "The model service has a per-minute (RPM) quota; large-document indexing triggers it more. Wait about a minute and retry; if it persists, ask an admin to check the quota.",
+  "平台使用的模型服务存在每分钟请求数（RPM）配额限制，大文档索引期间更容易触发。系统会自动退避重试并切换备用通道；请稍后重试，持续出现请联系管理员检查模型服务配额。": "The model service has a per-minute (RPM) quota; large-document indexing triggers it more. The system retries with backoff and fails over to backup providers; retry later, and if it persists ask an admin to check the quota.",
   "| POST | /api/chat/stream | SSE 流式问答（kbId / question / conversationId） |": "| POST | /api/chat/stream | SSE streaming Q&A (kbId / question / conversationId) |",
   "用户管理：角色调整（user / admin）、重置密码（生成一次性临时密码）、启用 / 禁用 / 删除账号；所有敏感操作都会记录在审计日志中。": "Users: role changes (user/admin), password reset (one-time temp), enable/disable/delete; every sensitive action is audit-logged.",
   "支持 .pdf / .docx / .md / .txt / .csv / .json · 单文件 ≤ 10MB（更大文件自动分片续传，≤ 100MB）": "Supports .pdf / .docx / .md / .txt / .csv / .json · ≤10MB per file (larger files auto-chunked, ≤100MB)",
@@ -910,6 +912,7 @@ export const ZH_EN: Record<string, string> = {
   "沉淀方式：在「检索调试」页执行检索并标注相关性后保存评估；也可在 RAG Traces 表中一键「沉淀」，把线上真实问答转为评估用例（默认把命中分块标注为相关，可复核调整）。": "How to distill: run a search on the Debug page, annotate relevance and save; or one-click \"Distill\" in RAG Traces to turn real Q&A into eval cases (hit chunks default to relevant; review anytime).",
   ...longDict,
   ...v26Dict,
+  ...v28Dict,
   ...v27Dict,
 };
 

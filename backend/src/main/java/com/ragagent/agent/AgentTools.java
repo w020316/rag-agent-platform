@@ -27,6 +27,7 @@ public class AgentTools {
     private final KnowledgeBaseMapper kbMapper;
     private final KbDocumentMapper docMapper;
     private final McpToolRegistry mcpToolRegistry;
+    private final org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
 
     /** 业务时区：默认 Asia/Shanghai，避免服务器 UTC 时间被直接当作本地时间作答 */
     @Value("${app.timezone:Asia/Shanghai}")
@@ -48,7 +49,7 @@ public class AgentTools {
         }
     }
 
-    @Tool("查询指定知识库的文档统计信息，包括名称和已就绪的文档数量")
+    @Tool("查询指定知识库的文档统计信息：知识库名称、已就绪文档数、失败文档数与分块（切片）总数")
     public String getKnowledgeBaseStats(@P("知识库ID") Long kbId) {
         Long tenantId = TenantContext.getTenantId();
         KnowledgeBase kb = kbMapper.selectOne(new LambdaQueryWrapper<KnowledgeBase>()
@@ -61,7 +62,23 @@ public class AgentTools {
                 .eq(KbDocument::getKbId, kbId)
                 .eq(KbDocument::getTenantId, tenantId)
                 .eq(KbDocument::getStatus, "READY"));
-        return String.format("知识库「%s」共有 %d 份已就绪文档。", kb.getName(), docCount);
+        Long failedCount = docMapper.selectCount(new LambdaQueryWrapper<KbDocument>()
+                .eq(KbDocument::getKbId, kbId)
+                .eq(KbDocument::getTenantId, tenantId)
+                .eq(KbDocument::getStatus, "FAILED"));
+        Long chunkCount;
+        try {
+            chunkCount = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM kb_chunk WHERE kb_id = ? AND tenant_id = ?",
+                    Long.class, kbId, tenantId);
+        } catch (Exception e) {
+            chunkCount = null;
+        }
+        return String.format("知识库「%s」共有 %d 份已就绪文档、%d 份处理失败文档，已建立 %d 个分块索引。",
+                kb.getName(),
+                docCount != null ? docCount : 0L,
+                failedCount != null ? failedCount : 0L,
+                chunkCount != null ? chunkCount : 0L);
     }
 
     @Tool("列出当前租户已启用的外部 MCP 工具及其功能描述与参数 Schema")
