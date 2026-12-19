@@ -73,8 +73,21 @@
 ## 五、遗留 / 待办 / 运维事项
 
 1. **首轮 4 个未点名的 P2**：待补充完整报告后处理。
-2. **P2-12 线上残留 QA 演示数据**：未执行清理。建议流程：先盘点 `sys_user` 中非正式账号（按创建时间与角色）→ 优先用管理台「租户视图→删除租户」/「删除用户」级联清理 → 生产执行前 DBA 备份与复核。
+2. **P2-12 线上残留 QA 演示数据**：已于 2026-12-19 完成清理（见第六节）；仅 `小吴`（租户 27）待确认是否删除。
 3. **默认管理员口令**：已有管理员不会被自动重置；若线上仍为弱口令需人工在管理台改密。新部署可用 `ADMIN_INIT_PASSWORD` 指定（建议强口令）。
 4. **真实邮件送达**（P3-14 剩余部分）：依赖部署环境 SMTP 配置，代码链路已保证 `emailSent` 真实。
 5. **无法本地验证的环境项**：本机无 PostgreSQL/Redis，未做完整 Spring Boot 启动与真实 DB 迁移验证；未跑真实浏览器/axe（可访问性对比度为按 Tailwind oklch 实算、i18n 为静态扫描）；`AI_FALLBACKS` 未在真实 Render 上启用（本地网关仅本机可用，线上按需配置免费厂商 Key）。
 6. **低危备注**：SSE 120s 容器超时（`ChatController.onTimeout`）未置 `upstreamFailed`，极端慢流场景可能保留 ≥2 字符半截回答（当前未作为阻塞项）。
+
+## 六、上线后线上复验与 QA 残留数据清理（2026-12-19）
+
+**v2.8.0 线上指纹（三个新确定性行为，均在 `https://rag-agent-backend-4045.onrender.com` 实测）**
+- `GET /api/ai/providers`（带管理员会话）返回 200 与通道快照 `[{name:"primary", role:"primary", model:"agnes-3.0-flash", status:"UP", cooldownRemainingSec:0, lastError:null}]`（旧版无该路由）；
+- `GET /api/conversations/65/share` 返回 200 `{shared:false, token:null, expiresAt:null, hasPassword:false, viewCount:0, lastViewedAt:null}`（旧版无该路由）；
+- `POST /api/auth/register` 用户名 `<script>x</script>` 返回 `400 用户名仅支持中英文、数字、下划线、点与短横线（2-32 个字符）…`（旧版无白名单校验）。
+- 前端：Render `nexusrag-app` 与 Vercel 的 `app/(workspace)/layout` chunk 均含 `v2.8.0` 公告。
+
+**QA 残留数据清理（通过管理接口 `DELETE /api/admin/tenants/{id}` 级联删除，清理前已备份清单到本地）**
+- 删除 26 个测试/探测租户及其全部数据（用户、知识库、文档、分块、会话、评估、Trace、API Key、MCP 工具、邀请、审计）：租户 ID `2, 5, 7, 8, 10, 11, 12, 14, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 30, 33, 40, 41, 44, 50, 79, 80`（对应账号多为 `probe_*`、`vprobe*`、`sec_*`、`lead_probe_*`、`join_test_*`、`qa*`、`audit_*`、`nexusqa*` 等）。
+- 清理后剩余 2 个租户：`3`（管理员 `xwtx`，原有 2 知识库 / 3 文档 / 8 会话未改动）与 `27`（`小吴`，无任何知识库/文档/会话，来源不明，**暂保留待确认**）。
+- 管理员账号与口令未做任何修改。
