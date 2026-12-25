@@ -5,6 +5,8 @@ import Link from "next/link";
 import { BookOpen, CircleHelp, Code2, MessageSquare, Rocket, Search, ThumbsDown, ThumbsUp } from "lucide-react";
 import { loadStoredTheme, resolveDark, useWorkspaceStore, loadStoredLanguage } from "../../stores/useWorkspaceStore";
 import { MarkdownView } from "../../components/MarkdownView";
+import { SupportLinks } from "../../components/SupportLinks";
+import { SUPPORT_EMAIL } from "../../lib/support";
 
 interface FaqItem {
   zh: { q: string; a: string };
@@ -12,6 +14,26 @@ interface FaqItem {
 }
 
 const FAQ: FaqItem[] = [
+  {
+    zh: {
+      q: "为什么会提示请求过于频繁？如何恢复？",
+      a: "平台按接口负载分级限流（管理端可调整每分钟基准上限，默认 30）：heavy 重资源桶（AI 提问流 /api/chat/stream、检索调试 search-debug、批量回归 /api/evaluations/batch、工具试运行）配额等于基准上限；普通业务写请求桶配额为 max(基准×3, 60)；GET/HEAD 等读取请求放宽至 max(基准×10, 200)；登录/注册按 IP 限 20 次/分钟，忘记密码限 5 次/分钟。遇到 429 时系统按 Retry-After 自动退避并显示倒计时，请稍候再试，不要连续重发。",
+    },
+    en: {
+      q: "Why does \"requests too frequent\" appear and how do I recover?",
+      a: "Rate limits are tiered by workload (admins adjust the base per-minute limit, default 30): the heavy bucket (chat streaming /api/chat/stream, search-debug, batch evaluation /api/evaluations/batch, tool test runs) uses the base limit; regular business writes get max(base*3, 60); GET/HEAD reads are relaxed to max(base*10, 200); login/register are limited to 20/min per IP and forgot-password to 5/min. On HTTP 429 the app backs off using Retry-After with a countdown notice—wait before retrying.",
+    },
+  },
+  {
+    zh: {
+      q: "链路记录（Trace）谁能看到？Token 用量怎么理解？",
+      a: "Trace 按本人/本租户管理者分级可见：普通成员仅能看到本人产生的链路记录，租户所有者与管理员可查看本租户记录。Trace 默认保留 30 天（管理端可在 1–365 天范围内配置），支持单条删除与清空本人记录。Token 列为本次问答的总 Token 用量（含检索上下文拼装进提示词的输入 Token 与模型输出 Token），由上游模型返回；若上游未上报则如实显示未上报。",
+    },
+    en: {
+      q: "Who can see traces, and what does Token usage mean?",
+      a: "Traces are visible by ownership and tenant role: members see only their own traces, while tenant owners/admins can view traces within their tenant. Traces are retained for 30 days by default (configurable 1–365 days in Admin), with single-delete and clear-my-traces supported. The Token column shows total tokens for that turn—including input tokens from retrieved context packed into the prompt plus completion tokens—as reported by the upstream model (shown as not reported when omitted).",
+    },
+  },
   {
     zh: {
       q: "为什么我的提问显示「未命中知识库」？",
@@ -85,17 +107,17 @@ const FAQ: FaqItem[] = [
   {
     zh: {
       q: "如何邀请同事加入团队？",
-      a: "团队所有者或管理员在「团队成员」页点击「邀请成员」，选择角色与有效期后生成邀请链接；对方通过链接注册即自动加入当前租户，共享知识库与工具。邀请码一次性使用，过期或撤销后立即失效。只读成员可以查看内容但不能创建或修改数据；管理员可以管理成员与邀请。",
+      a: "团队所有者或管理员在「团队成员」页点击「邀请成员」，选择角色与有效期后生成邀请链接；对方通过链接注册即自动加入当前租户，共享知识库与工具。邀请码一次性使用，过期或撤销后立即失效。只读成员可正常提问、检索并管理本人会话，但不能修改知识库、分享链接、成员、共享评估、工具或 API Key；管理员可以管理成员与邀请。",
     },
     en: {
       q: "How do I invite teammates to the team?",
-      a: "Owners/admins click Invite Member on the Team page, pick a role and validity, and generate an invite link; signing up through it joins this tenant and shares knowledge bases & tools. Codes are single-use and expire on deadline or revoke. Viewers can read but not write; admins manage members and invites.",
+      a: "Owners/admins click Invite Member on the Team page, pick a role and validity, and generate an invite link; signing up through it joins this tenant and shares knowledge bases & tools. Codes are single-use and expire on deadline or revoke. Viewers can ask questions, rate answers and manage their own conversations, but cannot modify knowledge bases, share links, members, shared evaluations, tools or API keys; admins manage members and invites.",
     },
   },
   {
     zh: {
       q: "如何调整检索的 TopK 和相关性阈值？",
-      a: "问答输入框下方的 TopK 下拉可选择每次召回的分块数量（1~20）；点击「高级」展开相关性阈值，调低（0.05~0.15）更容易召回、调高（0.3 以上）更严格。想要精确观察每个分块的得分，请使用「检索调试」页。",
+      a: "问答输入框下方的 TopK 下拉可选择每次召回的分块数量（1~20）；点击「高级」展开相关性阈值（默认跟随服务端 0.50）。「按相关性阈值过滤」默认勾选并把阈值传给后端控制召回；取消勾选会真实以 minScore=0 请求后端召回低分候选（仍受后端向量安全下限约束），适合排查漏召回假阴性。精确观察每个分块得分请用「检索调试」页。",
     },
     en: {
       q: "How do I adjust retrieval TopK and relevance threshold?",
@@ -184,7 +206,7 @@ const API_DOC_ZH = [
   "| --- | --- | --- |",
   "| 400 | 参数错误 | 检查必填字段、文件格式与大小 |",
   "| 401 | 未登录或凭证无效 | 重新登录，或检查 API Key 是否被吊销 |",
-  "| 403 | 无权限 | 确认账号角色与租户归属，只读成员不可写 |",
+  "| 403 | 无权限 | 确认账号角色与租户归属；只读成员仅可提问、反馈与管理本人会话，写共享资源会返回 403 |",
   "| 404 | 资源不存在 | 确认知识库/会话 ID 属于当前账号 |",
   "| 409 | 冲突 | 知识库或文档重名，请更换名称 |",
   "| 429 | 限流 | 登录失败过多、请求超过每分钟限流或模型 RPM 超限，稍后重试 |",
@@ -264,7 +286,7 @@ const QUICK_START = {
     "上传文档：支持 .pdf / .docx / .md / .txt / .csv / .json；单文件 ≤ 10MB 直接上传，10MB–100MB 自动分段续传（中断可继续），支持批量拖拽上传。",
     "等待索引：文档状态从「排队中」流转到「已就绪」后即可检索；大文档会实时显示向量化进度，可随时取消。",
     "开始提问：在「智能问答」页选择知识库并提问，回答附带引用角标可点击溯源。",
-    "调试与评估：在「检索调试」页可查看三路检索得分、标注相关性并沉淀 Precision@K / MRR 评估。",
+    "调试与评估：在「检索调试」页可查看向量/全文/重排得分（未配置外部重排模型时使用词法兜底），标注相关性并沉淀统一口径的 Precision@K / MRR 评估。",
   ],
   en: [
     "Create a knowledge base: open Knowledge Base and click New Knowledge Base (chunk settings are available under advanced options).",
@@ -302,7 +324,7 @@ const EVAL_GUIDE = {
   zh: {
     title: "检索质量评估方法",
     items: [
-      "Precision@K：在标注过的检索结果中，判断为相关的比例。例如 Top-5 中标注 4 条且 3 条相关，Precision@5 = 3/4 = 0.75，衡量「返回的结果有多少是靠谱的」。",
+      "Precision@K：前 K 条结果中命中期望分块的数量 ÷ K（分母固定为 K，不因少返回或未标满而缩小）。例如 Top-5 命中期望分块 3 条，Precision@5 = 3/5 = 0.60。",
       "MRR（平均倒数排名）：第一条相关结果出现位置的倒数。排第 1 位得 1.0、第 2 位得 0.5、未命中得 0，衡量「正确答案排得靠不靠前」。",
       "沉淀方式：在「检索调试」页执行检索并标注相关性后保存评估；也可在 RAG Traces 表中一键「沉淀」，把线上真实问答转为评估用例（默认把命中分块标注为相关，可复核调整）。",
       "批量回归：在「检索调试」页创建评测批次（问题 | 期望分块 ID），对比不同版本批次的 Precision / MRR 变化，用于验证阈值或模型调整的效果。",
@@ -312,7 +334,7 @@ const EVAL_GUIDE = {
   en: {
     title: "Retrieval quality evaluation",
     items: [
-      "Precision@K: the share of annotated results judged relevant. Example: annotate 4 of Top-5 and mark 3 relevant → Precision@5 = 3/4 = 0.75 — how many returned results are trustworthy.",
+      "Precision@K: hits among the top K results divided by K (fixed denominator K). Example: 3 expected chunks hit in Top-5 gives Precision@5 = 3/5 = 0.60.",
       "MRR (Mean Reciprocal Rank): the reciprocal of the first relevant result's rank. Rank 1 scores 1.0, rank 2 scores 0.5, a miss scores 0 — how early the right answer appears.",
       "Saving evaluations: run a search and label relevance in Retrieval Debug, then save the evaluation; or click Save case in RAG Traces to turn a production Q&A into an eval case (hit chunks are pre-labeled relevant and can be reviewed).",
       "Batch regression: create eval batches in Retrieval Debug (question | expected chunk IDs) and compare Precision / MRR across batches to validate threshold or model changes.",
@@ -524,9 +546,17 @@ export default function PublicHelpPage() {
               <li key={step}>{step}</li>
             ))}
             <li>
-              {(isEn ? RESET_HELP.en : RESET_HELP.zh).mailPrefix}
-              <a href="mailto:support@nexusrag.app" className="text-[#2563EB] hover:underline mx-0.5">support@nexusrag.app</a>
-              {(isEn ? RESET_HELP.en : RESET_HELP.zh).mailSuffix}
+              {SUPPORT_EMAIL ? (
+                <>
+                  {(isEn ? RESET_HELP.en : RESET_HELP.zh).mailPrefix}
+                  <a href={`mailto:${SUPPORT_EMAIL}`} className="text-[#2563EB] hover:underline mx-0.5">{SUPPORT_EMAIL}</a>
+                  {(isEn ? RESET_HELP.en : RESET_HELP.zh).mailSuffix}
+                </>
+              ) : isEn ? (
+                "If no administrator is reachable, use the GitHub Issues channel in Feedback & Support below (do not post sensitive personal data publicly)."
+              ) : (
+                "若无法联系管理员，可通过下方「反馈与支持」中的 GitHub Issues 渠道反馈（请勿在公开工单中填写敏感个人信息）。"
+              )}
             </li>
           </ol>
         </section>
@@ -616,13 +646,8 @@ export default function PublicHelpPage() {
               ? "Found a problem or need a new feature? Reach us through the channel below:"
               : "发现问题或需要新功能，请通过以下渠道反馈："}
           </p>
+          <SupportLinks isEn={isEn} />
           <ul className="list-disc list-inside text-xs space-y-1">
-            <li>
-              {isEn ? "Email support: " : "邮件支持："}
-              <a href="mailto:support@nexusrag.app" className="text-[#2563EB] hover:underline ml-1">
-                support@nexusrag.app
-              </a>
-            </li>
             <li className={subtleText}>
               {isEn
                 ? "When reporting a platform issue, include the page, timestamp and a screenshot so we can locate it quickly."

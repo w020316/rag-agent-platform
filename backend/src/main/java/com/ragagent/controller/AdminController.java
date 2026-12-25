@@ -34,6 +34,16 @@ public class AdminController {
     private final com.ragagent.observability.MetricsService metricsService;
     private final com.ragagent.config.RuntimeConfigService runtimeConfig;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.ragagent.service.DataIntegrityService dataIntegrityService;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.ragagent.auth.PasswordResetMailer passwordResetMailer;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.ragagent.rag.RerankService rerankService;
+
+    @org.springframework.beans.factory.annotation.Value("${spring.mail.host:}")
+    private String mailHost;
+
     @org.springframework.beans.factory.annotation.Value("${langchain4j.open-ai.chat-model.model-name:}")
     private String chatModelName;
 
@@ -103,6 +113,10 @@ public class AdminController {
     public ApiResponse<Map<String, Object>> stats(@RequestParam(required = false) String range) {
         requireAdmin();
         String normalizedRange = range != null ? range.trim().toLowerCase() : "all";
+        if (normalizedRange.isEmpty()) normalizedRange = "all";
+        if (!List.of("all", "7d", "30d").contains(normalizedRange)) {
+            throw new BizException(400, "range 仅支持 all/7d/30d");
+        }
         String interval = switch (normalizedRange) {
             case "7d" -> "7 days";
             case "30d" -> "30 days";
@@ -148,6 +162,9 @@ public class AdminController {
     @GetMapping("/stats/trend")
     public ApiResponse<List<Map<String, Object>>> trend(@RequestParam(required = false) Integer days) {
         requireAdmin();
+        if (days != null && days != 7 && days != 30) {
+            throw new BizException(400, "days 仅支持 7 或 30");
+        }
         int totalDays = days != null && days == 30 ? 30 : 7;
         List<Map<String, Object>> series = new java.util.ArrayList<>();
         java.time.LocalDate today = java.time.LocalDate.now();
@@ -198,13 +215,15 @@ public class AdminController {
             args.add(like);
             args.add(like);
         }
-        if (from != null && !from.isBlank()) {
+        String fromDate = com.ragagent.common.DateParamUtils.validate(from);
+        String toDate = com.ragagent.common.DateParamUtils.validate(to);
+        if (fromDate != null) {
             where.append(" AND created_at >= ?::timestamp");
-            args.add(from.trim());
+            args.add(fromDate);
         }
-        if (to != null && !to.isBlank()) {
-            where.append(" AND created_at < ?::timestamp");
-            args.add(to.trim());
+        if (toDate != null) {
+            where.append(" AND created_at < (?::timestamp + INTERVAL '1 day')");
+            args.add(toDate);
         }
         Long total = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM audit_log" + where, Long.class, args.toArray());
@@ -292,6 +311,7 @@ public class AdminController {
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("minScore", runtimeConfig.getMinScore());
         data.put("rateLimitPerMinute", runtimeConfig.getRateLimitPerMinute());
+        data.put("traceRetentionDays", runtimeConfig.getTraceRetentionDays());
         data.put("chatModel", chatModelName);
         data.put("embeddingModel", embeddingModelName);
         return ApiResponse.ok(data);
@@ -301,6 +321,7 @@ public class AdminController {
     public static class ConfigReq {
         private Double minScore;
         private Integer rateLimitPerMinute;
+        private Integer traceRetentionDays;
     }
 
     @PutMapping("/config")
@@ -319,6 +340,16 @@ public class AdminController {
         }
         if (rawLimit != null && (rawLimit < 1 || rawLimit > 600)) {
             throw new BizException(400, "每分钟请求上限需在 1 到 600 之间，当前值：" + rawLimit);
+        }
+        if (req.getTraceRetentionDays() != null
+                && (req.getTraceRetentionDays() < 1 || req.getTraceRetentionDays() > 365)) {
+            throw new BizException(400, "Trace 保留天数需在 1 到 365 之间");
+        }
+        if (req.getTraceRetentionDays() != null) {
+            runtimeConfig.set(com.ragagent.config.RuntimeConfigService.KEY_TRACE_RETENTION,
+                    String.valueOf(req.getTraceRetentionDays()));
+            auditService.log("SYSTEM_CONFIG", "CONFIG", "trace-retention",
+                    "Trace 保留天数调整为 " + req.getTraceRetentionDays());
         }
         if (rawScore != null) {
             runtimeConfig.set(com.ragagent.config.RuntimeConfigService.KEY_MIN_SCORE, String.valueOf(rawScore));
@@ -437,6 +468,10 @@ public class AdminController {
                                     + (lastMember ? "，并清理租户数据）" : "，保留团队数据）"));
                 } else {
                     boolean disabled = "disable".equals(action);
+                    if (disabled && "OWNER".equalsIgnoreCase(target.getTenantRole())) {
+                        skipped.add(target.getUsername() + "：租户所有者");
+                        continue;
+                    }
                     if (disabled && "admin".equalsIgnoreCase(target.getRole()) && enabledAdminCount() <= 1) {
                         skipped.add(target.getUsername() + "：至少保留一个启用管理员");
                         continue;
@@ -486,6 +521,9 @@ public class AdminController {
         }
         if (id.equals(TenantContext.getUserId()) && req.getDisabled()) {
             throw new BizException(400, "不能禁用当前登录的管理员账号");
+        }
+        if (req.getDisabled() && "OWNER".equalsIgnoreCase(target.getTenantRole())) {
+            throw new BizException(400, "该账号是租户所有者，禁用将导致团队无人可管理，不能直接禁用");
         }
         if (req.getDisabled() && "admin".equalsIgnoreCase(target.getRole()) && enabledAdminCount() <= 1) {
             throw new BizException(400, "至少需要保留一个启用状态的管理员账号");
@@ -690,5 +728,77 @@ public class AdminController {
         data.put("tempPassword", custom ? null : newPassword);
         data.put("custom", custom);
         return ApiResponse.ok(data);
+    }
+
+    /* ---------------- 数据完整性治理与运维状态 ---------------- */
+
+    @GetMapping("/data-integrity/orphans")
+    public ApiResponse<Map<String, Object>> scanOrphans() {
+        requireAdmin();
+        if (dataIntegrityService == null) throw new BizException(503, "数据完整性服务未就绪");
+        return ApiResponse.ok(dataIntegrityService.scanOrphans());
+    }
+
+    @PostMapping("/data-integrity/cleanup")
+    public ApiResponse<Map<String, Integer>> cleanupOrphans() {
+        requireAdmin();
+        if (dataIntegrityService == null) throw new BizException(503, "数据完整性服务未就绪");
+        Map<String, Integer> result = dataIntegrityService.cleanupOrphans();
+        auditService.log("DATA_ORPHAN_CLEANUP", "SYSTEM", "orphans",
+                "清理孤儿数据（" + result + "）");
+        return ApiResponse.ok(result);
+    }
+
+    @GetMapping("/ops-status")
+    public ApiResponse<Map<String, Object>> opsStatus() {
+        requireAdmin();
+        Map<String, Object> mail = new LinkedHashMap<>();
+        boolean configured = mailHost != null && !mailHost.isBlank();
+        mail.put("configured", configured);
+        mail.put("available", com.ragagent.auth.MailAvailability.isUsable(configured));
+        mail.put("cooldownRemainingSec", com.ragagent.auth.MailAvailability.cooldownRemainingSeconds());
+
+        Map<String, Object> rerank = new LinkedHashMap<>();
+        boolean external = rerankService != null && rerankService.isExternalRerankEnabled();
+        rerank.put("externalEnabled", external);
+        rerank.put("mode", external ? "external" : "lexicalFallback");
+        rerank.put("model", rerankService != null ? rerankService.getRerankModelName() : "");
+
+        Map<String, Object> instance = new LinkedHashMap<>();
+        instance.put("uptimeSeconds", java.lang.management.ManagementFactory.getRuntimeMXBean().getUptime() / 1000);
+        instance.put("note", "免费实例可能休眠，未配置外部保活时不保证常驻");
+
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("mail", mail);
+        data.put("rerank", rerank);
+        data.put("instance", instance);
+        return ApiResponse.ok(data);
+    }
+
+    @PostMapping("/mail/reset")
+    public ApiResponse<Map<String, Object>> resetMailCircuit() {
+        requireAdmin();
+        com.ragagent.auth.MailAvailability.reset();
+        auditService.log("MAIL_CIRCUIT_RESET", "SYSTEM", "mail", "重置邮件通道熔断状态");
+        return opsStatus();
+    }
+
+    @PostMapping("/mail/test")
+    public ApiResponse<Map<String, Object>> testMail() {
+        requireAdmin();
+        SysUser admin = userMapper.selectById(TenantContext.getUserId());
+        String email = admin != null ? admin.getEmail() : null;
+        if (email == null || email.isBlank()) {
+            throw new BizException(400, "当前管理员账号未绑定邮箱，无法发送测试邮件");
+        }
+        if (mailHost == null || mailHost.isBlank()) {
+            throw new BizException(400, "未配置 SMTP（MAIL_HOST 为空）");
+        }
+        boolean sent = passwordResetMailer != null && passwordResetMailer.sendTestMailNow(email);
+        auditService.log("MAIL_TEST", "SYSTEM", "mail", "发送测试邮件");
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("sent", sent);
+        result.put("message", sent ? "测试邮件已发送，请查收" : "测试邮件发送失败，请检查 SMTP 连接与鉴权配置");
+        return ApiResponse.ok(result);
     }
 }

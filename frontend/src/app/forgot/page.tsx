@@ -6,7 +6,8 @@ import { AlertCircle, KeyRound, Sparkles } from "lucide-react";
 import { api } from "../../lib/api";
 import { AutoTranslate } from "../../components/AutoTranslate";
 
-const ATTEMPT_TIMEOUTS = [20_000, 60_000];
+const ATTEMPT_TIMEOUTS = [60_000, 150_000];
+const FORGOT_UNIFIED_MESSAGE = "如果该账号已绑定有效邮箱，重置链接将在稍后发送。若长时间未收到，请联系管理员重置密码。";
 
 export default function ForgotPasswordPage() {
   const [account, setAccount] = useState("");
@@ -52,19 +53,18 @@ export default function ForgotPasswordPage() {
         } catch (err) {
           lastErr = err;
           const text = err instanceof Error ? err.message : "";
-          const isTimeout = /超时|timeout|timed out|abort/i.test(text);
+          const isTimeout = /超时|唤醒|timeout|timed out|abort|不可用/i.test(text);
           if (attempt === 0 && isTimeout) {
-            setRetryNotice("首次请求超时（可能是首次冷启动），正在自动重试并继续等待，请勿关闭页面...");
+            setRetryNotice("请求超时，云端免费实例可能正在唤醒（约需 2–4 分钟），正在自动重试并继续等待，请勿关闭页面...");
             continue;
           }
           throw err;
         }
       }
       if (!res) throw lastErr instanceof Error ? lastErr : new Error("提交失败，请稍后重试");
-      setMessage(
-        res.message ||
-          "如果该账号已绑定邮箱，重置链接将在 30 分钟内发送至该邮箱，请留意查收；如未收到，请联系团队所有者/管理员在「团队成员」页重置密码"
-      );
+      // 固定防枚举文案：不展示随投递结果变化的 mailAvailable/差异文案
+      void res;
+      setMessage(FORGOT_UNIFIED_MESSAGE);
     } catch (err) {
       setError(err instanceof Error ? err.message : "提交失败，请稍后重试");
     } finally {
@@ -121,7 +121,7 @@ export default function ForgotPasswordPage() {
           {loading && elapsed >= 3 && (
             <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-300 leading-relaxed space-y-1">
               <p>
-                正在唤醒后端服务（首次冷启动约需 30–60 秒），已等待 {elapsed} 秒，请勿关闭页面...
+                正在唤醒后端服务（免费云实例休眠后首次唤醒约需 2–4 分钟），已等待 {elapsed} 秒，请勿关闭页面...
               </p>
               {retryNotice && <p>{retryNotice}</p>}
             </div>

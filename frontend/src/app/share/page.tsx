@@ -7,6 +7,7 @@ import { api, Citation, ToolCallEvent } from "../../lib/api";
 import { formatDateTime } from "../../lib/time";
 import { MarkdownView } from "../../components/MarkdownView";
 import { AutoTranslate } from "../../components/AutoTranslate";
+import { SupportLinks } from "../../components/SupportLinks";
 import { loadStoredTheme, resolveDark } from "../../stores/useWorkspaceStore";
 
 interface SharedMessage {
@@ -52,7 +53,14 @@ export default function SharedConversationPage() {
   }, [darkMode]);
 
   useEffect(() => {
-    const t = new URLSearchParams(window.location.search).get("token");
+    const params = new URLSearchParams(window.location.search);
+    const t = params.get("token");
+    // 安全：拒绝通过 URL ?password= 自动填入或提交密码（避免密码残留浏览器历史/日志），仅允许表单输入走 POST body
+    if (params.has("password")) {
+      params.delete("password");
+      const clean = `${window.location.pathname}?${params.toString()}`;
+      window.history.replaceState(null, "", clean);
+    }
     if (!t) {
       setError("分享链接缺少 token，请向分享者获取完整链接");
       setLoading(false);
@@ -169,13 +177,8 @@ export default function SharedConversationPage() {
             </div>
             <div className={`px-4 py-3 rounded-xl border text-[11px] leading-relaxed space-y-1 ${cardBg} ${subtleText}`}>
               <p>隐私提示：本页内容由分享者主动公开，可能包含企业内部信息，请勿转发到公开渠道。</p>
-              <p>
-                如发现敏感信息被误分享，请联系分享者取消分享，或通过
-                <a href="mailto:support@nexusrag.app" className="text-[#2563EB] hover:underline mx-0.5">
-                  support@nexusrag.app
-                </a>
-                联系平台处理。
-              </p>
+              <p>若发现此分享包含误发的敏感信息，请联系分享人立即关闭分享；如无法联系分享人，可通过下方渠道提交不含敏感原文的举报说明：</p>
+              <SupportLinks />
             </div>
             {messages.map((m, idx) => (
               <div

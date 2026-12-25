@@ -28,15 +28,37 @@ public class ConversationService {
     private final ObjectMapper objectMapper;
     private final PasswordEncoder passwordEncoder;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
+
     public Conversation createConversation(Long tenantId, Long userId, Long kbId, String title) {
+        String cleanTitle = title != null && !title.isBlank() ? title.trim() : "新对话";
+        if (cleanTitle.length() > 128) {
+            throw new BizException(400, "对话标题不能超过 128 个字符");
+        }
+        if (cleanTitle.contains("<") || cleanTitle.contains(">")) {
+            throw new BizException(400, "对话标题不能包含 < 或 > 尖括号");
+        }
+        validateKbOwnership(kbId, tenantId);
         Conversation conversation = new Conversation();
         conversation.setTenantId(tenantId);
         conversation.setUserId(userId);
         conversation.setKbId(kbId);
-        conversation.setTitle(title != null && !title.isBlank() ? title.trim() : "新对话");
+        conversation.setTitle(cleanTitle);
         conversation.setCreatedAt(java.time.LocalDateTime.now());
         conversationMapper.insert(conversation);
         return conversation;
+    }
+
+    private void validateKbOwnership(Long kbId, Long tenantId) {
+        if (kbId != null && jdbcTemplate != null) {
+            Long count = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM knowledge_base WHERE id = ? AND tenant_id = ?",
+                    Long.class, kbId, tenantId);
+            if (count == null || count == 0) {
+                throw new BizException(404, "知识库不存在或已被删除");
+            }
+        }
     }
 
     public List<Conversation> listConversations(Long tenantId, Long userId) {
@@ -55,14 +77,28 @@ public class ConversationService {
         return conversation;
     }
 
-    /** 清空全部历史对话（M-9） */
+    /** 清空全部历史对话（M-9），默认解绑 Trace 但保留链路记录 */
     public void deleteAllConversations(Long tenantId, Long userId) {
+        deleteAllConversations(tenantId, userId, false);
+    }
+
+    public void deleteAllConversations(Long tenantId, Long userId, boolean deleteTraces) {
         List<Long> ids = conversationMapper.selectList(new LambdaQueryWrapper<Conversation>()
                         .eq(Conversation::getTenantId, tenantId)
                         .eq(Conversation::getUserId, userId)
                         .select(Conversation::getId))
                 .stream().map(Conversation::getId).toList();
         if (!ids.isEmpty()) {
+            if (jdbcTemplate != null) {
+                if (deleteTraces) {
+                    jdbcTemplate.update("DELETE FROM rag_trace WHERE tenant_id = ? AND user_id = ? AND conversation_id IN "
+                            + "(SELECT id FROM conversation WHERE tenant_id = ? AND user_id = ?)", tenantId, userId, tenantId, userId);
+                } else {
+                    jdbcTemplate.update("UPDATE rag_trace SET conversation_id = NULL WHERE tenant_id = ? AND user_id = ? "
+                                    + "AND conversation_id IN (SELECT id FROM conversation WHERE tenant_id = ? AND user_id = ?)",
+                            tenantId, userId, tenantId, userId);
+                }
+            }
             messageMapper.delete(new LambdaQueryWrapper<Message>()
                     .in(Message::getConversationId, ids));
             conversationMapper.delete(new LambdaQueryWrapper<Conversation>()
@@ -171,6 +207,12 @@ public class ConversationService {
         if (title == null || title.isBlank()) {
             throw new BizException(400, "对话标题不能为空");
         }
+        if (title.trim().length() > 128) {
+            throw new BizException(400, "对话标题不能超过 128 个字符");
+        }
+        if (title.contains("<") || title.contains(">")) {
+            throw new BizException(400, "对话标题不能包含 < 或 > 尖括号");
+        }
         conversation.setTitle(title.trim());
         conversationMapper.updateById(conversation);
         return conversation;
@@ -197,9 +239,10 @@ public class ConversationService {
         }
         LocalDateTime newExpiresAt = conversation.getShareExpiresAt();
         if (expiresInHours != null) {
-            newExpiresAt = expiresInHours <= 0
-                    ? null
-                    : LocalDateTime.now().plusHours(Math.min(Math.max(expiresInHours, 1), 24 * 365));
+            if (expiresInHours < 0 || expiresInHours > 8760) {
+                throw new BizException(400, "有效期需为 0（永久）或 1~8760 小时，超过一年请分次续期");
+            }
+            newExpiresAt = expiresInHours == 0 ? null : LocalDateTime.now().plusHours(expiresInHours);
         }
         String newPasswordHash = conversation.getSharePasswordHash();
         if (password != null && !password.isBlank()) {
@@ -334,12 +377,48 @@ public class ConversationService {
     }
 
     public void deleteConversation(Long conversationId, Long tenantId, Long userId) {
+        deleteConversation(conversationId, tenantId, userId, false);
+    }
+
+    public void deleteConversation(Long conversationId, Long tenantId, Long userId, boolean deleteTraces) {
         getConversation(conversationId, tenantId, userId);
+        unlinkOrDeleteTraces(conversationId, tenantId, userId, deleteTraces);
         messageMapper.delete(new LambdaQueryWrapper<Message>()
                 .eq(Message::getConversationId, conversationId));
         conversationMapper.delete(new LambdaQueryWrapper<Conversation>()
                 .eq(Conversation::getId, conversationId)
                 .eq(Conversation::getTenantId, tenantId)
                 .eq(Conversation::getUserId, userId));
+    }
+
+    /** 管理员治理：仅按租户元数据删除任意成员会话，不开放正文读取 */
+    public Conversation adminDeleteConversation(Long conversationId, Long tenantId, boolean deleteTraces) {
+        List<Conversation> found = conversationMapper.selectList(new LambdaQueryWrapper<Conversation>()
+                .eq(Conversation::getId, conversationId)
+                .eq(Conversation::getTenantId, tenantId)
+                .last("LIMIT 1"));
+        if (found.isEmpty()) {
+            throw new BizException(404, "会话不存在");
+        }
+        Conversation target = found.get(0);
+        unlinkOrDeleteTraces(conversationId, tenantId, target.getUserId(), deleteTraces);
+        messageMapper.delete(new LambdaQueryWrapper<Message>()
+                .eq(Message::getConversationId, conversationId));
+        conversationMapper.delete(new LambdaQueryWrapper<Conversation>()
+                .eq(Conversation::getId, conversationId)
+                .eq(Conversation::getTenantId, tenantId));
+        return target;
+    }
+
+    private void unlinkOrDeleteTraces(Long conversationId, Long tenantId, Long ownerUserId, boolean deleteTraces) {
+        if (jdbcTemplate != null) {
+            if (deleteTraces) {
+                jdbcTemplate.update("DELETE FROM rag_trace WHERE conversation_id = ? AND tenant_id = ?",
+                        conversationId, tenantId);
+            } else {
+                jdbcTemplate.update("UPDATE rag_trace SET conversation_id = NULL WHERE conversation_id = ? AND tenant_id = ?",
+                        conversationId, tenantId);
+            }
+        }
     }
 }

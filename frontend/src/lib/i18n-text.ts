@@ -3,6 +3,7 @@ import { longDict } from "./i18n-text-long";
 import { v26Dict } from "./i18n-text-v26";
 import { v27Dict } from "./i18n-text-v27";
 import { v28Dict } from "./i18n-text-v28";
+import { v29Dict } from "./i18n-text-v29";
 
 /**
  * 全站业务文案翻译（缺失功能 #3：完整英文国际化）。
@@ -914,6 +915,7 @@ export const ZH_EN: Record<string, string> = {
   ...v26Dict,
   ...v28Dict,
   ...v27Dict,
+  ...v29Dict,
 };
 
 export function translateText(lang: Language, text: string): string {

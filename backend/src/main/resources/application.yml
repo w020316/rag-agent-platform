@@ -1,5 +1,7 @@
 server:
   port: ${PORT:8080}
+  # Tomcat RemoteIpValve：只采信内网/回环代理（默认 internal-proxies）传来的 X-Forwarded-For，直连公网请求防伪造 XFF
+  forward-headers-strategy: native
 
 spring:
   application:
@@ -13,6 +15,9 @@ spring:
     username: ${DB_USERNAME:postgres}
     password: ${DB_PASSWORD:postgres}
     driver-class-name: org.postgresql.Driver
+    hikari:
+      connection-timeout: ${DB_CONNECTION_TIMEOUT:10000}
+      validation-timeout: 5000
   mail:
     host: ${MAIL_HOST:}
     port: ${MAIL_PORT:465}
@@ -28,9 +33,9 @@ spring:
           starttls:
             enable: ${MAIL_STARTTLS:false}
           # 防止 SMTP 不可达时连接/读写无限挂起（免费云环境出站端口可能被拦），失败快速回退链接分享
-          connectiontimeout: ${MAIL_CONNECTION_TIMEOUT:10000}
-          timeout: ${MAIL_IO_TIMEOUT:15000}
-          writetimeout: ${MAIL_WRITE_TIMEOUT:15000}
+          connectiontimeout: ${MAIL_CONNECTION_TIMEOUT:5000}
+          timeout: ${MAIL_IO_TIMEOUT:8000}
+          writetimeout: ${MAIL_WRITE_TIMEOUT:8000}
   data:
     redis:
       host: ${REDIS_HOST:localhost}

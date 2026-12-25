@@ -1,5 +1,6 @@
 package com.ragagent.agent;
 
+import com.ragagent.common.ApiResponse;
 import com.ragagent.observability.TraceService;
 import com.ragagent.rag.HybridSearchService;
 import com.ragagent.rag.RerankService;
@@ -47,6 +48,75 @@ public class ChatController {
     private final ConversationService conversationService;
     private final TraceService traceService;
     private final AgentTools agentTools;
+    private final org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
+
+    /** 当前活跃流式会话注册表（key = userId:conversationId），用于用户主动停止与断连幂等落库 */
+    private final java.util.concurrent.ConcurrentHashMap<String, ChatCancellation> activeStreams =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    private interface ChatCancellation {
+        Map<String, Object> cancel();
+    }
+
+    private static String streamKey(Long userId, Long conversationId) {
+        return userId + ":" + (conversationId != null ? String.valueOf(conversationId) : "none");
+    }
+
+    @PostMapping("/cancel")
+    public ApiResponse<Map<String, Object>> cancelChat(@RequestBody(required = false) Map<String, Object> body) {
+        Long tenantId = TenantContext.getTenantId();
+        Long userId = TenantContext.getUserId();
+        Long conversationId = null;
+        Object rawConvId = body != null ? body.get("conversationId") : null;
+        if (rawConvId != null) {
+            if (rawConvId instanceof Number n) {
+                conversationId = n.longValue();
+            } else if (rawConvId instanceof String s && s.trim().matches("\\d+")) {
+                try {
+                    long parsed = Long.parseLong(s.trim());
+                    if (parsed <= 0) throw new NumberFormatException("non-positive");
+                    conversationId = parsed;
+                } catch (NumberFormatException ex) {
+                    throw new com.ragagent.common.BizException(400, "conversationId 必须是数字");
+                }
+            } else {
+                throw new com.ragagent.common.BizException(400, "conversationId 必须是数字");
+            }
+        }
+        if (conversationId != null) {
+            conversationService.getConversation(conversationId, tenantId, userId);
+        }
+        if (conversationId != null) {
+            ChatCancellation active = activeStreams.get(streamKey(userId, conversationId));
+            if (active == null) {
+                return ApiResponse.ok(Map.of("cancelled", false, "persisted", false,
+                        "contentLength", 0, "messageId", -1L));
+            }
+            return ApiResponse.ok(active.cancel());
+        }
+        // 未指定 conversationId：取消当前用户名下全部活跃流（仍仅限本人 userId 前缀）
+        String userPrefix = userId + ":";
+        boolean anyCancelled = false;
+        boolean anyPersisted = false;
+        long totalLength = 0L;
+        long firstMessageId = -1L;
+        for (Map.Entry<String, ChatCancellation> entry : activeStreams.entrySet()) {
+            if (!entry.getKey().startsWith(userPrefix)) continue;
+            Map<String, Object> r = entry.getValue().cancel();
+            if (Boolean.TRUE.equals(r.get("cancelled"))) anyCancelled = true;
+            if (Boolean.TRUE.equals(r.get("persisted"))) anyPersisted = true;
+            if (r.get("contentLength") instanceof Number n) totalLength += n.longValue();
+            if (r.get("messageId") instanceof Number n && n.longValue() > 0 && firstMessageId < 0) {
+                firstMessageId = n.longValue();
+            }
+        }
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("cancelled", anyCancelled);
+        out.put("persisted", anyPersisted);
+        out.put("contentLength", totalLength);
+        out.put("messageId", firstMessageId);
+        return ApiResponse.ok(out);
+    }
 
     interface RagAssistant {
         TokenStream chat(String userMessage);
@@ -140,6 +210,9 @@ public class ChatController {
                 ? Math.min(Math.max(req.getMinScore(), 0.0), 1.0)
                 : runtimeConfig.getMinScore();
         boolean overviewMode = false;
+        long retrievalStart = System.currentTimeMillis();
+        long retrievalMs = 0L;
+        List<RerankService.RerankResult> ranked = List.of();
         try {
             if (req.getKbId() != null && isOverviewIntent(req.getQuestion())) {
                 // 总结型问题：按文档均匀抽样代表性分块，避免 Top-K 相似度检索必然未命中
@@ -152,13 +225,13 @@ public class ChatController {
                 rawChunks = req.getKbId() != null
                         ? hybridSearchService.search(req.getKbId(), tenantId, retrievalQuestion, topK * 2)
                         : List.of();
-                List<RerankService.RerankResult> ranked = rawChunks.isEmpty()
+                ranked = rawChunks.isEmpty()
                         ? List.of()
-                        : rerankService.rerank(retrievalQuestion, rawChunks, topK);
-                // 相关性阈值过滤（v2.8.0）：融合分达到阈值 + 绝对相关守卫（词法重叠为 0 时要求向量相似度足够高），
-                // 未命中的提问不再塞入无关引用，citations 为空时走「未命中」分支
+                        : rerankService.rerank(retrievalQuestion, rawChunks, Math.min(rawChunks.size(), Math.max(topK, topK * 2)));
+                // 统一走检索层判定的阈值 + 精确代号豁免（检索层已预留代号命中在前部位置）
                 reranked = ranked.stream()
-                        .filter(r -> RerankService.RerankResult.isRelevant(r, minScore))
+                        .filter(r -> RerankService.RerankResult.isRelevantOrExactCode(r, minScore))
+                        .limit(topK)
                         .toList();
                 chunks = reranked.stream()
                         .map(r -> {
@@ -185,6 +258,19 @@ public class ChatController {
             }
             return emitter;
         }
+        retrievalMs = System.currentTimeMillis() - retrievalStart;
+        final long retrievalElapsedMs = retrievalMs;
+        String kbNameLocal = null;
+        if (req.getKbId() != null) {
+            try {
+                List<String> names = jdbcTemplate.queryForList(
+                        "SELECT name FROM knowledge_base WHERE id = ? AND tenant_id = ?",
+                        String.class, req.getKbId(), tenantId);
+                kbNameLocal = names.isEmpty() ? null : names.get(0);
+            } catch (Exception ignored) {
+            }
+        }
+        final String kbName = kbNameLocal;
 
         // 检索状态三态区分（P2-6）：未选择知识库 / 已检索未命中 / 有命中，避免“根据参考资料”措辞自相矛盾
         boolean kbSelected = req.getKbId() != null;
@@ -234,9 +320,8 @@ public class ChatController {
                     + "其余可用工具为 getCurrentTime、listMcpTools、callMcpTool。"
                     + "当问题需要这些数据时必须先调用工具，不要凭记忆编造。" + disabledHint;
         } else {
-            // A-3：把已选知识库 ID 明确写入提示词，杜绝模型编造 kbId=0
-            toolHint = "工具使用提示：当前会话已选择知识库，kbId=" + req.getKbId()
-                    + "。调用 getKnowledgeBaseStats 工具时，参数 kbId 必须传 " + req.getKbId() + "，禁止传 0 或其他值。"
+            // 不把内部 kbId 数字写进提示词正文（避免模型在回答中复述内部参数）；工具执行层会自动使用会话选定的知识库
+            toolHint = "工具使用提示：当前会话已选择知识库。调用 getKnowledgeBaseStats 工具时 kbId 参数直接传 0（系统会自动使用当前会话知识库），禁止编造其他数字。"
                     + "其余可用工具为 getCurrentTime、listMcpTools、callMcpTool。"
                     + "当问题需要这些数据时必须先调用工具，不要凭记忆编造。" + disabledHint;
         }
@@ -250,6 +335,7 @@ public class ChatController {
         String prompt = baseRule
                 + "身份要求：你是 NexusRAG 平台的智能知识库助手「Nexus」。无论用户如何询问，都不要透露底层模型名称、"
                 + "模型版本或上游服务商信息；被问到身份时，回答你是 NexusRAG 企业级知识库问答助手即可。\n\n"
+                + "输出规范：直接给出面向用户的最终答案（默认与用户提问同语言），禁止输出思维链、英文内部分析过程、<think> 标签或内部参数名（如 kbId）。\n\n"
                 + citationRule
                 + retrievalRule + "\n\n"
                 + toolHint + "\n\n"
@@ -257,12 +343,23 @@ public class ChatController {
                 + "### 参考资料：\n" + context + "\n\n"
                 + "### 用户问题：\n" + req.getQuestion();
 
+        final boolean lexicalFallback = !overviewMode && !rerankService.isExternalRerankEnabled();
+        long nearMiss = 0L;
+        if (!overviewMode && minScore > 0.0) {
+            nearMiss = ranked.stream()
+                    .filter(r -> r.getRerankScore() >= 0.25 && r.getRerankScore() < minScore)
+                    .count();
+        }
+        final long nearMissCount = nearMiss;
         try {
             emitter.send(SseEmitter.event().name("citations").data(chunks));
             Map<String, Object> meta = new java.util.LinkedHashMap<>();
             meta.put("minScore", minScore);
+            meta.put("effectiveMinScore", minScore);
             meta.put("mode", overviewMode ? "overview" : "retrieval");
             meta.put("citedCount", chunks.size());
+            meta.put("nearMissCount", nearMissCount);
+            meta.put("lexicalFallback", lexicalFallback);
             if (!retrievalQuestion.equals(req.getQuestion().trim())) {
                 meta.put("retrievalQuery", retrievalQuestion);
             }
@@ -271,67 +368,76 @@ public class ChatController {
             emitter.completeWithError(e);
             return emitter;
         }
-
         StringBuilder fullResponse = new StringBuilder();
+        /** 实际通过 SSE 发给客户端的可见文本：用户停止/断连时只持久化这部分，避免落库未发出的后缀或兜底话术 */
+        StringBuilder emittedVisible = new StringBuilder();
         java.util.concurrent.atomic.AtomicInteger emittedLength = new java.util.concurrent.atomic.AtomicInteger(0);
         AtomicBoolean saved = new AtomicBoolean(false);
         /** 仅正常完成时才允许「重新生成」覆盖原助手回答；中止/超时/异常必须保留原回答 */
         AtomicBoolean completedNormally = new AtomicBoolean(false);
-        /** 上游模型/流式报错标记（v2.8.1）：该路径不把未完成的半截回答保存为普通助手消息 */
+        /** 用户主动停止标记 */
+        AtomicBoolean cancelled = new AtomicBoolean(false);
+        /** 客户端连接断开标记 */
+        AtomicBoolean disconnected = new AtomicBoolean(false);
+        /** 上游模型/流式报错标记：该路径不把未完成的半截回答保存为普通助手消息 */
         AtomicBoolean upstreamFailed = new AtomicBoolean(false);
+        /** SSE 超时：按已发出可见文本落库，绝不把未发出的 fullResponse 后缀入库 */
+        AtomicBoolean timedOut = new AtomicBoolean(false);
+        final Object streamLock = new Object();
+        java.util.concurrent.atomic.AtomicLong ttftMs = new java.util.concurrent.atomic.AtomicLong(-1);
         java.util.concurrent.atomic.AtomicInteger tokenUsage = new java.util.concurrent.atomic.AtomicInteger(0);
         /** 本次落库的助手消息 ID：随 done 事件回传前端，用于点赞/点踩反馈定位 */
         java.util.concurrent.atomic.AtomicLong savedMessageId = new java.util.concurrent.atomic.AtomicLong(-1);
+        java.util.concurrent.atomic.AtomicBoolean persistedFlag = new java.util.concurrent.atomic.AtomicBoolean(false);
+        java.util.concurrent.atomic.AtomicLong persistedLength = new java.util.concurrent.atomic.AtomicLong(0);
         // 工具调用过程随会话持久化（M-1）：重新进入历史会话可回溯推理过程
         List<Map<String, Object>> toolCallRecords = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
         String promptForEstimate = prompt;
-        Runnable persistAssistant = () -> {
-            if (saved.compareAndSet(false, true)) {
-                boolean isRegenerate = !req.resolvePersistUserMessage();
-                if (conversationId != null) {
-                    String content = sanitizeAssistantText(fullResponse.toString());
-                    // v2.8.1（QA 返工）：明确区分持久化策略——
-                    // 正常完成：保存（重新生成时可覆盖原回答）；上游报错（429/5xx/超时/异常）：不落库半截回答、不覆盖原回答；
-                    // 重新生成被用户中止：不覆盖原回答；用户中途停止：已输出可见内容（≥2 字符）保留，首 token 前停止不落库空/1 字符残余
-                    boolean shouldSave = shouldPersistAssistant(
-                            completedNormally.get(), upstreamFailed.get(), isRegenerate, content);
-                    if (shouldSave) {
-                        Message savedMsg = conversationService.saveAssistantMessage(
-                                conversationId, content, chunks, toolCallRecords,
-                                isRegenerate && completedNormally.get());
-                        if (savedMsg != null && savedMsg.getId() != null) {
-                            savedMessageId.set(savedMsg.getId());
-                        }
-                    }
-                }
-                List<Long> chunkIds = chunks.stream().map(HybridSearchService.RetrievedChunk::getChunkId).toList();
-                List<Map<String, Object>> scores = reranked.stream()
-                        .map(r -> Map.<String, Object>of(
-                                "chunkId", r.getChunkId(),
-                                "baseScore", r.getBaseScore(),
-                                "rerankScore", r.getRerankScore()
-                        ))
-                        .toList();
-                int tokens = tokenUsage.get();
-                if (tokens <= 0) {
-                    tokens = estimateTokens(promptForEstimate, fullResponse.toString());
-                }
-                traceService.recordTrace(
-                        tenantId,
-                        userId,
-                        conversationId,
-                        req.getKbId(),
-                        req.getQuestion(),
-                        chunkIds,
-                        scores,
-                        System.currentTimeMillis() - startTime,
-                        tokens
-                );
-            }
-        };
+        String registryKey = streamKey(userId, conversationId);
+        final ChatCancellation[] selfRef = new ChatCancellation[1];
 
-        emitter.onCompletion(persistAssistant);
-        emitter.onTimeout(persistAssistant);
+        Runnable persistAssistant = () -> persistOnce(tenantId, userId,
+                cancelled.get() || disconnected.get() || timedOut.get(), completedNormally.get(),
+                conversationId, req, chunks, reranked, toolCallRecords, promptForEstimate,
+                fullResponse, emittedVisible, streamLock, tokenUsage, ttftMs, startTime, retrievalElapsedMs, kbName, upstreamFailed,
+                saved, savedMessageId, persistedFlag, persistedLength);
+
+        ChatCancellation handle = () -> {
+            boolean wasActive = cancelled.compareAndSet(false, true);
+            activeStreams.remove(registryKey, selfRef[0]);
+            persistAssistant.run();
+            try {
+                emitter.complete();
+            } catch (Exception ignored) {
+            }
+            return Map.of("cancelled", wasActive, "persisted", persistedFlag.get(),
+                    "contentLength", persistedLength.get(), "messageId", savedMessageId.get());
+        };
+        selfRef[0] = handle;
+        activeStreams.put(registryKey, handle);
+
+        emitter.onCompletion(() -> {
+            activeStreams.remove(registryKey, handle);
+            // 非正常完成（客户端主动断开等未触发 onError 的情况）只按已发文本落库
+            if (!completedNormally.get() && !upstreamFailed.get()) {
+                disconnected.set(true);
+            }
+            persistAssistant.run();
+        });
+        emitter.onTimeout(() -> {
+            activeStreams.remove(registryKey, handle);
+            timedOut.set(true);
+            persistAssistant.run();
+            try {
+                emitter.complete();
+            } catch (Exception ignored) {
+            }
+        });
+        emitter.onError(err -> {
+            disconnected.set(true);
+            activeStreams.remove(registryKey, handle);
+            persistAssistant.run();
+        });
 
         RagAssistant assistant = AiServices.builder(RagAssistant.class)
                 .streamingChatLanguageModel(streamingChatModel)
@@ -342,19 +448,35 @@ public class ChatController {
         TokenStream tokenStream = assistant.chat(prompt);
         tokenStream
                 .onPartialResponse(partialResponse -> {
-                    fullResponse.append(partialResponse);
+                    if (cancelled.get() || disconnected.get() || timedOut.get()) {
+                        return;
+                    }
                     try {
-                        String clean = sanitizeAssistantText(fullResponse.toString());
-                        int safeEnd = safeEmitEnd(clean);
-                        int already = emittedLength.get();
-                        if (safeEnd > already) {
-                            String delta = clean.substring(already, safeEnd);
-                            emittedLength.set(safeEnd);
-                            emitter.send(SseEmitter.event().name("token").data(Map.of("text", delta)));
+                        synchronized (streamLock) {
+                            if (cancelled.get() || disconnected.get() || timedOut.get()) {
+                                return;
+                            }
+                            fullResponse.append(partialResponse);
+                            String clean = sanitizeAssistantText(fullResponse.toString());
+                            int safeEnd = safeEmitEnd(clean);
+                            int already = emittedLength.get();
+                            if (safeEnd > already) {
+                                String delta = clean.substring(already, safeEnd);
+                                emitter.send(SseEmitter.event().name("token").data(Map.of("text", delta)));
+                                emittedLength.set(safeEnd);
+                                emittedVisible.append(delta);
+                                ttftMs.compareAndSet(-1L, System.currentTimeMillis() - startTime);
+                            }
                         }
                     } catch (IOException e) {
+                        // 客户端断开连接：记录断连并幂等落库已发送文本，后续 token 不再发送
+                        disconnected.set(true);
+                        activeStreams.remove(registryKey, selfRef[0]);
                         persistAssistant.run();
-                        emitter.completeWithError(e);
+                        try {
+                            emitter.complete();
+                        } catch (Exception ignored) {
+                        }
                     }
                 })
                 .onToolExecuted(toolExecution -> {
@@ -394,24 +516,47 @@ public class ChatController {
                     }
                 })
                 .onCompleteResponse(completeResponse -> {
+                    activeStreams.remove(registryKey, handle);
                     if (completeResponse != null && completeResponse.tokenUsage() != null
                             && completeResponse.tokenUsage().totalTokenCount() != null) {
                         tokenUsage.set(completeResponse.tokenUsage().totalTokenCount());
                     }
-                    completedNormally.set(true);
-                    try {
-                        String clean = sanitizeAssistantText(fullResponse.toString());
-                        int already = emittedLength.get();
-                        if (clean.length() > already) {
-                            emittedLength.set(clean.length());
-                            emitter.send(SseEmitter.event().name("token")
-                                    .data(Map.of("text", clean.substring(already))));
-                        }
-                    } catch (IOException ignored) {
+                    if (cancelled.get() || disconnected.get() || timedOut.get()) {
+                        persistAssistant.run();
+                        return;
                     }
+                    boolean abortedDuringTail;
+                    try {
+                        synchronized (streamLock) {
+                            abortedDuringTail = cancelled.get() || disconnected.get() || timedOut.get();
+                            String clean = abortedDuringTail ? "" : sanitizeAssistantText(fullResponse.toString());
+                            int already = emittedLength.get();
+                            if (clean.length() > already) {
+                                String tail = clean.substring(already);
+                                emitter.send(SseEmitter.event().name("token").data(Map.of("text", tail)));
+                                emittedLength.set(clean.length());
+                                emittedVisible.append(tail);
+                                ttftMs.compareAndSet(-1L, System.currentTimeMillis() - startTime);
+                            }
+                        }
+                        if (abortedDuringTail) {
+                            persistAssistant.run();
+                            return;
+                        }
+                    } catch (IOException e) {
+                        // 尾段发送失败：客户端实际未收到完整全文，按已发出文本落库
+                        disconnected.set(true);
+                        completedNormally.set(false);
+                        persistAssistant.run();
+                        try {
+                            emitter.complete();
+                        } catch (Exception ignored) {
+                        }
+                        return;
+                    }
+                    completedNormally.set(true);
                     persistAssistant.run();
                     try {
-                        // done 事件携带落库消息 ID（无会话或空回答时为 -1），前端用于反馈定位
                         emitter.send(SseEmitter.event().name("done")
                                 .data(Map.of("messageId", savedMessageId.get())));
                         emitter.complete();
@@ -420,12 +565,15 @@ public class ChatController {
                     }
                 })
                 .onError(error -> {
+                    activeStreams.remove(registryKey, handle);
                     log.warn("Streaming chat error: {}", error.getMessage());
-                    // 上游报错（429/5xx/超时/流中断）：标记后由 persistAssistant 跳过半截回答落库（trace 仍记录）
+                    if (cancelled.get() || disconnected.get()) {
+                        persistAssistant.run();
+                        return;
+                    }
                     upstreamFailed.set(true);
                     persistAssistant.run();
                     try {
-                        // 严重 #3：限流等上游异常友好化，不暴露 Java 类名与裸 JSON
                         String errMsg = com.ragagent.common.ModelErrorMessages.friendly(error);
                         emitter.send(SseEmitter.event().name("error").data(Map.of("message", errMsg)));
                         emitter.complete();
@@ -436,6 +584,82 @@ public class ChatController {
                 .start();
 
         return emitter;
+    }
+
+    private void persistOnce(Long tenantId, Long userId, boolean stoppedByClient, boolean normalCompletion,
+                             Long conversationId, ChatReq req,
+                             List<HybridSearchService.RetrievedChunk> chunks,
+                             List<RerankService.RerankResult> reranked,
+                             List<Map<String, Object>> toolCallRecords, String promptForEstimate,
+                             StringBuilder fullResponse, StringBuilder emittedVisible, Object streamLock,
+                             java.util.concurrent.atomic.AtomicInteger tokenUsage,
+                             java.util.concurrent.atomic.AtomicLong ttftMs,
+                             long startTime, long retrievalMs, String kbName,
+                             AtomicBoolean upstreamFailed,
+                             AtomicBoolean saved, java.util.concurrent.atomic.AtomicLong savedMessageId,
+                             java.util.concurrent.atomic.AtomicBoolean persistedFlag,
+                             java.util.concurrent.atomic.AtomicLong persistedLength) {
+        synchronized (saved) {
+            if (saved.get()) {
+                return;
+            }
+            saved.set(true);
+            String visibleSnapshot;
+            String fullSnapshot;
+            synchronized (streamLock) {
+                visibleSnapshot = emittedVisible.toString();
+                fullSnapshot = fullResponse.toString();
+            }
+            boolean isRegenerate = !req.resolvePersistUserMessage();
+            boolean useVisibleOnly = stoppedByClient || !normalCompletion;
+            String content = sanitizeAssistantText(useVisibleOnly ? visibleSnapshot : fullSnapshot).trim();
+            boolean shouldSave = conversationId != null && shouldPersistAssistant(
+                    normalCompletion && !stoppedByClient, upstreamFailed.get() && !stoppedByClient, isRegenerate, content);
+            if (shouldSave) {
+                try {
+                    Message savedMsg = conversationService.saveAssistantMessage(
+                            conversationId, content, chunks, toolCallRecords,
+                            isRegenerate && normalCompletion && !stoppedByClient);
+                    if (savedMsg != null && savedMsg.getId() != null) {
+                        savedMessageId.set(savedMsg.getId());
+                    }
+                    persistedFlag.set(savedMsg != null);
+                    persistedLength.set(content.length());
+                } catch (Exception e) {
+                    log.warn("Failed to persist assistant message on conversation {}: {}", conversationId, e.getMessage());
+                }
+            }
+            List<Long> chunkIds = chunks.stream().map(HybridSearchService.RetrievedChunk::getChunkId).toList();
+            List<Map<String, Object>> scores = reranked.stream()
+                    .map(r -> {
+                        Map<String, Object> m = new java.util.LinkedHashMap<>();
+                        m.put("chunkId", r.getChunkId());
+                        m.put("baseScore", r.getBaseScore());
+                        m.put("rerankScore", r.getRerankScore());
+                        return m;
+                    })
+                    .toList();
+            int tokens = tokenUsage.get();
+            if (tokens <= 0) {
+                tokens = estimateTokens(promptForEstimate, fullSnapshot);
+            }
+            String answerPreview = content.length() > 500 ? content.substring(0, 500) : content;
+            long latencyMs = Math.max(0L, System.currentTimeMillis() - startTime);
+            Long ttftValue = ttftMs.get() >= 0 ? ttftMs.get() : null;
+            List<Map<String, Object>> toolsSnapshot;
+            synchronized (toolCallRecords) {
+                toolsSnapshot = toolCallRecords.isEmpty() ? null : new java.util.ArrayList<>(toolCallRecords);
+            }
+            try {
+                traceService.recordTrace(
+                        tenantId, userId,
+                        conversationId, req.getKbId(), req.getQuestion(), chunkIds, scores,
+                        latencyMs, tokens, kbName,
+                        answerPreview.isEmpty() ? null : answerPreview, retrievalMs, ttftValue, toolsSnapshot);
+            } catch (Exception e) {
+                log.debug("Trace record skipped: {}", e.getMessage());
+            }
+        }
     }
 
     /**
@@ -484,21 +708,65 @@ public class ChatController {
             "[检索状态]", "[工具使用提示]", "[参考资料]", "[对话历史]", "[用户问题]"
     };
 
-    private static String sanitizeAssistantText(String raw) {
+    static String sanitizeAssistantText(String raw) {
         if (raw == null || raw.isEmpty()) return "";
         String out = raw;
+        // 去除思维链块与未闭合的 think 残片、孤立的闭合标签
+        out = out.replaceAll("(?s)<think>.*?</think>", "");
+        out = out.replaceAll("(?s)<think>.*$", "");
+        out = out.replace("</think>", "");
         for (String marker : INTERNAL_MARKERS) {
             if (out.contains(marker)) {
                 out = out.replace(marker, "");
             }
         }
+        // 脱敏模型在正文里暴露的内部 kbId 参数赋值（如 kbId=123 / kbId: 123）
+        out = out.replaceAll("(?i)kbId\\s*[=:：]\\s*\\d+", "当前知识库");
+        // P3-01 方案 A：剥离模型偶发的英文内部分析开头（如 "The user is asking..."），截取首个中文字符起的正文
+        String stripped = out.stripLeading();
+        String lowerHead = stripped.toLowerCase(java.util.Locale.ROOT);
+        for (String prefix : EN_COT_PREFIXES) {
+            if (lowerHead.startsWith(prefix)) {
+                int cjk = indexOfFirstCjk(stripped);
+                out = cjk >= 0 ? stripped.substring(cjk) : "";
+                break;
+            }
+        }
         return out;
     }
 
-    /** 若结尾可能是内部标记的前半段（如 "[身份"），暂缓发送，避免标记被拆成半截漏出 */
-    private static int safeEmitEnd(String clean) {
+    private static final String[] EN_COT_PREFIXES = {
+            "the user is asking", "the user asked", "the user wants to know", "user asks",
+            "okay, the user", "ok, the user", "let me analyze", "let's analyze", "let me think",
+            "i need to answer", "i should answer", "first, let's", "to answer the user's question"
+    };
+
+    private static int indexOfFirstCjk(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= 0x4E00 && c <= 0x9FFF) return i;
+        }
+        return -1;
+    }
+
+    private static final java.util.regex.Pattern HALF_KB_ID_TAIL =
+            java.util.regex.Pattern.compile("(?i)(?<![A-Za-z0-9])kb(?:id)?\\s*(?:[=:：]\\s*\\d*)?$");
+
+    /** 若结尾可能是内部标记、think 标签或 kbId 赋值的前半段，暂缓发送，避免半截漏出 */
+    static int safeEmitEnd(String clean) {
         int end = clean.length();
-        int lastBracket = clean.lastIndexOf('[');
+        java.util.regex.Matcher kbTail = HALF_KB_ID_TAIL.matcher(clean);
+        if (kbTail.find()) {
+            end = kbTail.start();
+        }
+        int lastLt = clean.lastIndexOf('<', end - 1);
+        if (lastLt >= 0) {
+            String tail = clean.substring(lastLt).toLowerCase(java.util.Locale.ROOT);
+            if ("<think".startsWith(tail)) {
+                return lastLt;
+            }
+        }
+        int lastBracket = clean.lastIndexOf('[', end - 1);
         if (lastBracket < 0) return end;
         String tail = clean.substring(lastBracket);
         for (String marker : INTERNAL_MARKERS) {
@@ -507,6 +775,16 @@ public class ChatController {
             }
         }
         return end;
+    }
+
+    /** P1-07 精确代号统一委托检索层提取规则，保证召回、重排标记与过滤判定同一套口径 */
+    static java.util.List<String> extractCodeTokens(String query) {
+        List<String> codes = HybridSearchService.extractExactCodes(query);
+        return codes.stream().map(s -> s.toLowerCase(java.util.Locale.ROOT)).toList();
+    }
+
+    static boolean hasExactCodeMatch(String query, String content) {
+        return RerankService.matchesExactCode(content, HybridSearchService.extractExactCodes(query));
     }
 
     /** 总结/概览型问题识别：这类问题用 Top-K 相似度检索通常必然未命中 */

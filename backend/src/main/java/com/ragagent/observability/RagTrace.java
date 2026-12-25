@@ -21,5 +21,10 @@ public class RagTrace {
     private String rerankScores;
     private Long latencyMs;
     private Integer tokenUsage;
+    private String kbName;
+    private String answerPreview;
+    private Long retrievalMs;
+    private Long ttftMs;
+    private String toolCallsJson;
     private LocalDateTime createdAt;
 }

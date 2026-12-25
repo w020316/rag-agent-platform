@@ -19,9 +19,15 @@ public class McpToolController {
 
     private final McpToolRegistry mcpToolRegistry;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.ragagent.observability.AuditService auditService;
+
     @Data
     public static class RegisterMcpToolReq {
         @NotBlank(message = "工具名称不能为空")
+        @jakarta.validation.constraints.Pattern(
+                regexp = "^[A-Za-z0-9_\\-\\u4e00-\\u9fa5]{1,64}$",
+                message = "工具名称仅支持中英文、数字、下划线与短横线（1-64 位），不能包含空格或特殊符号")
         private String name;
         private String description;
         @NotBlank(message = "工具端点 URL 不能为空")
@@ -62,6 +68,7 @@ public class McpToolController {
         if (created == null) {
             throw new BizException(500, "注册成功但读取工具信息失败，请刷新列表");
         }
+        audit("MCP_TOOL_CREATE", created.getName(), "注册 MCP 工具「" + created.getName() + "」");
         return ApiResponse.ok(created);
     }
 
@@ -79,6 +86,7 @@ public class McpToolController {
         }
         mcpToolRegistry.registerTool(tenantId, name.trim(), req.getDescription(), req.getEndpointUrl(),
                 req.getMethod(), req.getHeaders(), req.getTimeoutMs(), req.getInputSchema());
+        audit("MCP_TOOL_UPDATE", name.trim(), "更新 MCP 工具「" + name.trim() + "」");
         return ApiResponse.ok(mcpToolRegistry.getTool(tenantId, name));
     }
 
@@ -91,6 +99,8 @@ public class McpToolController {
         }
         Long tenantId = TenantContext.getTenantId();
         mcpToolRegistry.setEnabled(tenantId, name, req.getEnabled());
+        String label = req.getEnabled() ? "启用" : "停用";
+        audit("MCP_TOOL_TOGGLE", name.trim(), label + " MCP 工具「" + name.trim() + "」");
         return ApiResponse.ok(mcpToolRegistry.getTool(tenantId, name));
     }
 
@@ -100,6 +110,7 @@ public class McpToolController {
         Long tenantId = TenantContext.getTenantId();
         String result = mcpToolRegistry.testTool(tenantId, name,
                 req != null && req.getArguments() != null ? serialize(req.getArguments()) : "{}");
+        audit("MCP_TOOL_TEST", name.trim(), "试运行 MCP 工具「" + name.trim() + "」");
         return ApiResponse.ok(Map.of(
                 "name", name,
                 "ok", !result.startsWith("调用工具") && !result.contains("失败"),
@@ -120,6 +131,14 @@ public class McpToolController {
         if (!removed) {
             throw new BizException(404, "MCP 工具不存在或无权限");
         }
+        audit("MCP_TOOL_DELETE", name, "删除 MCP 工具「" + name + "」");
         return ApiResponse.ok(null);
+    }
+
+    /** 仅记录工具名，绝不记录 headers 中的 token/Authorization 值 */
+    private void audit(String action, String name, String detail) {
+        if (auditService != null) {
+            auditService.log(action, "MCP_TOOL", name, detail);
+        }
     }
 }

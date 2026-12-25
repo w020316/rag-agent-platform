@@ -28,6 +28,12 @@ public class JwtAuthFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request,
                                     HttpServletResponse response,
                                     FilterChain filterChain) throws ServletException, IOException {
+        // API Key 已在 ApiKeyAuthFilter 完成认证与白名单校验：跳过 Cookie/JWT 解析，避免双凭证覆盖 principal
+        if (Boolean.TRUE.equals(request.getAttribute("nexusrag.apiKey.authenticated"))
+                || ApiKeyAuthFilter.isApiKeyAuth(request)) {
+            filterChain.doFilter(request, response);
+            return;
+        }
         try {
             String token = resolveToken(request);
             if (StringUtils.hasText(token)) {
@@ -103,12 +109,15 @@ public class JwtAuthFilter extends OncePerRequestFilter {
         }
     }
 
-    /** 公开路径：不因无效/过期凭证中断请求，交由 SecurityConfig 的 permitAll 处理 */
+    /** 公开路径：不因无效/过期凭证中断请求，仅限精确公开端点（绝不泛放 /api/auth/**） */
     private boolean isPublicPath(String uri) {
-        return uri.startsWith("/api/share")
-                || uri.startsWith("/api/health")
+        if (uri == null) return false;
+        return uri.equals("/api/share") || uri.startsWith("/api/share/")
+                || uri.equals("/api/health") || uri.equals("/api/health/live")
                 || uri.startsWith("/actuator/health")
-                || uri.startsWith("/api/auth/");
+                || uri.equals("/api/auth/login") || uri.equals("/api/auth/register")
+                || uri.equals("/api/auth/forgot") || uri.equals("/api/auth/reset-password")
+                || uri.equals("/api/auth/logout") || uri.equals("/api/auth/reset-password/validate");
     }
 
     private void unauthorized(HttpServletResponse response, String message) throws IOException {

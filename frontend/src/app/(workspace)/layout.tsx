@@ -10,20 +10,28 @@ import {
   useWorkspaceStore,
 } from "../../stores/useWorkspaceStore";
 import { api } from "../../lib/api";
+import { translateText } from "../../lib/i18n-text";
 import { AutoTranslate } from "../../components/AutoTranslate";
+import { RateLimitBanner } from "../../components/RateLimitBanner";
 
-const CHANGELOG_VERSION = "v2.8.0";
+const CHANGELOG_VERSION = "v2.9.0";
+const CHANGELOG_USER_ITEMS = [
+  "账号与密钥更安全：API Key 仅开放知识库读取、检索与问答权限，注销账号需验证密码与用户名。",
+  "只读成员（VIEWER）：可正常提问、对自己消息点赞点踩并管理本人会话（重命名/置顶/文件夹/标签/删除），但不能修改知识库/文档、分享链接、团队成员、共享评估、工具配置或 API Key。",
+  "数据与评测更可信：删除知识库自动解除关联，评测统一 Precision@K / MRR 口径，检索结果可一键选块生成回归用例。",
+  "界面与隐私更清爽：修复手机聊天顶栏裁切与底部导航遮挡，分享过期一眼可见，链路记录支持单条删除。",
+];
 const CHANGELOG_ITEMS = [
   {
     version: "v2.8.0",
     date: "2026-12-18",
     notes: [
-      "AI 通道与容错：支持配置多个 OpenAI 兼容备用通道（AI_FALLBACKS，可接 freeai 本地免费网关或 Groq 等免费额度），上游 429/5xx/超时自动冷却并切换下一个通道，流式在首个 token 前无感切换；文档入库重试优先遵循 Retry-After，失败原因写入文档记录并展示",
+      "AI 通道与容错：支持配置多个 OpenAI 兼容备用模型通道（可在服务端配置多个兼容 OpenAI 协议的备用模型服务），上游 429/5xx/超时自动冷却并切换下一个通道，流式在首个 token 前无感切换；文档入库重试优先遵循 Retry-After，失败原因写入文档记录并展示",
       "引用准确性：默认相关性阈值提升至 0.50，未命中时不再附带低相关引用；限流/5xx 提示改为「自动退避重试并切换备用通道」，不再承诺固定恢复时长",
       "问答与知识库状态一致：知识库列表加载失败给出错误提示与重试并禁止发送，不再显示为「还没有知识库」；欢迎文案与快捷问题随是否已选知识库动态切换",
-      "只读成员与权限：只读成员可正常提问、检索与查看，写操作仍被拦截并说明原因；跨租户或不存在资源统一返回 404",
+      "只读成员（VIEWER）：可正常提问、对自己消息点赞点踩并管理本人会话（重命名/置顶/文件夹/标签/删除），但不能修改知识库/文档、分享链接、团队成员、共享评估、工具配置或 API Key。；跨租户或不存在资源统一返回 404",
       "停止与保存：首个 token 前停止不写入空内容或残余字符；上游报错不保存半截回答、不覆盖原回答；用户主动停止仍保留已生成内容",
-      "安全：用户名白名单校验（前后端一致）；知识库/审计/用户/用量/评估的 CSV 导出统一防公式注入；分享设置弹窗回填当前到期时间与密码状态且仅提交改动字段；初始管理员不再使用弱默认口令（由 ADMIN_INIT_PASSWORD 指定或随机生成）",
+      "安全：用户名白名单校验（前后端一致）；知识库/审计/用户/用量/评估的 CSV 导出统一防公式注入；分享设置弹窗回填当前到期时间与密码状态且仅提交改动字段；初始管理员不再使用弱默认口令（由部署管理员指定或随机生成）",
       "体验与可访问性：我的操作日志动作与详情分列展示；注册页邀请码改为中性提示（提交后校验）；帮助页代码高亮对比度、调试页批次对比下拉可访问名称、知识库卡片交互结构、新建知识库弹窗焦点管理；调试页新增「模型通道状态」面板",
     ],
   },
@@ -43,14 +51,14 @@ const CHANGELOG_ITEMS = [
     version: "v2.6.0",
     date: "2026-12-16",
     notes: [
-      "权限与安全：新增只读成员（Viewer）模式——全站只读横幅，问答/知识库/工具/团队等写操作统一禁用并在接口与界面双层拦截；MCP 工具调用超时仅允许 1000–60000 毫秒并返回明确校验错误",
+      "权限与安全：新增只读成员（Viewer）模式——只读成员可正常提问、检索与管理本人会话，知识库/工具/团队共享设置等写操作受保护；MCP 工具调用超时仅允许 1000–60000 毫秒并返回明确校验错误",
       "限流与健康检查：API 限流实际生效并返回 X-RateLimit-* 响应头与 429 Retry-After 提示；/actuator/health 允许匿名探活，邮件/Redis 健康检查不再误报 503",
       "登录与账号：新增独立 /register 注册页与团队邀请码自动识别；登录过期/跳转登录页给出明确提示与返回路径；登录页大写锁定提示；忘记密码首次冷启动自动重试，邮件服务不可用时返回降级说明且不长时间等待；登录会话列表与退出范围统一为最近 30 天",
       "个人中心：退出登录不再卡死（6 秒超时保护）；登录设备说明与时间字段本地化；租户/全局/团队角色分开展示",
       "团队与邀请：修复损坏头像；邀请前实时探测邮件服务可用性并提示走链接邀请；成员重置密码与自定义密码规则统一为 6 位字母+数字；支持刷新邀请码列表",
       "管理控制台：用户批量操作改为逐条记录审计并生成可读汇总；重置用户密码支持自定义或自动生成临时密码，结果弹窗可复制；支持按筛选导出用户 CSV；审计动作/目标类型/详情中文化，CSV 导出表头本地化；健康状态自动刷新；表格加载骨架与移动端横向滚动提示；用户/趋势/审计异步竞态修复；支持单行删除用户",
       "知识库与调试：批量移动缺少目标时给出明确提示；排队状态显示「等待解析」；卡片操作按钮常显；评估编辑/Trace/批次详情统一支持 Esc 关闭；批量回归后保留原知识库选择；导出 JSON/CSV 使用本地时区并标注",
-      "问答与分享：只读成员模式禁用发送/重新生成/反馈/分享并给出说明；PDF 打印弹窗被拦截时自动降级下载 HTML；工具数量统计包含内置能力；停止重新生成保留原回答；分享页隐私提示与元信息分句展示",
+      "问答与分享：只读成员可正常提问与管理本人会话，反馈/分享/共享资源修改给出权限说明；PDF 打印弹窗被拦截时自动降级下载 HTML；工具数量统计包含内置能力；停止重新生成保留原回答；分享页隐私提示与元信息分句展示",
       "主题与国际化：帮助中心与法律页全面中英双语，FAQ 支持搜索与有用/无用反馈；全站补齐英文词条与动态文案模式；帮助/法律/分享页同步 html.dark；修复侧栏在移动端打开后错位及桌面端首次渲染闪烁；主题切换按钮标签随语言变化",
     ],
   },
@@ -357,23 +365,22 @@ export default function WorkspaceLayout({
     return () => window.clearTimeout(timer);
   }, [toast, clearToast]);
 
-  // C-6：版本公告已读标记按用户隔离；打开即标记已读，避免切换页面重复弹出
+  const [changelogBanner, setChangelogBanner] = useState(false);
+  // C-6 / P3-02：未读只显示不遮挡的轻量提示条；仅在用户点击「我知道了」后才写已读标记
   useEffect(() => {
     if (!username) return;
     const seen = localStorage.getItem(`nexusrag_changelog_seen_${username}`);
-    if (seen !== CHANGELOG_VERSION) {
-      localStorage.setItem(`nexusrag_changelog_seen_${username}`, CHANGELOG_VERSION);
-      setChangelogOpen(true);
-    }
+    if (seen !== CHANGELOG_VERSION) setChangelogBanner(true);
     const onOpenChangelog = () => setChangelogOpen(true);
     window.addEventListener("nexusrag:open-changelog", onOpenChangelog);
     return () => window.removeEventListener("nexusrag:open-changelog", onOpenChangelog);
   }, [username]);
 
-  function handleCloseChangelog() {
+  function handleAckChangelog() {
     if (username) {
       localStorage.setItem(`nexusrag_changelog_seen_${username}`, CHANGELOG_VERSION);
     }
+    setChangelogBanner(false);
     setChangelogOpen(false);
   }
 
@@ -396,19 +403,50 @@ export default function WorkspaceLayout({
     );
   }
 
+  const tr = (text: string) => translateText(language, text);
+
   return (
-    <div className={`min-h-screen flex transition-colors duration-200 ${themeBg}`}>
+    <div className={`h-[100dvh] flex overflow-hidden transition-colors duration-200 ${themeBg}`}>
       {username ? (
         <>
           <Sidebar />
-          <main className="flex-1 flex flex-col min-w-0">
+          <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-y-auto">
             {tenantRole === "VIEWER" && (
               <div
                 role="status"
-                className="px-4 py-2 text-[11px] font-medium flex items-center gap-2 bg-[#D97706]/12 text-[#B45309] dark:text-[#FBBF24] border-b border-[#D97706]/30"
+                className="shrink-0 px-4 py-2 text-[11px] font-medium flex items-center gap-2 bg-[#D97706]/12 text-[#B45309] dark:text-[#FBBF24] border-b border-[#D97706]/30"
               >
                 <span className="inline-block w-1.5 h-1.5 rounded-full bg-current shrink-0" aria-hidden="true" />
-                <span>只读成员（VIEWER）模式：可正常提问、检索与查看知识库/历史会话/引用；无法修改知识库、成员或分享设置。</span>
+                <span>{tr("只读成员（VIEWER）：可正常提问、对自己消息点赞点踩并管理本人会话（重命名/置顶/文件夹/标签/删除），但不能修改知识库/文档、分享链接、团队成员、共享评估、工具配置或 API Key。")}</span>
+              </div>
+            )}
+            {changelogBanner && !changelogOpen && (
+              <div
+                role="status"
+                data-changelog-banner="true"
+                className={`shrink-0 mx-3 mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-3 py-2 rounded-xl border shadow-sm sm:fixed sm:bottom-5 sm:left-1/2 sm:right-auto sm:mx-0 sm:mt-0 sm:w-auto sm:max-w-lg sm:-translate-x-1/2 sm:z-40 sm:flex-nowrap sm:px-4 sm:py-2.5 sm:shadow-lg ${
+                  darkMode ? "bg-[#111827] border-slate-700 text-slate-100" : "bg-white border-slate-200 text-slate-900"
+                }`}
+              >
+                <span className="text-xs leading-snug min-w-0 basis-full sm:basis-auto">
+                  {tr("已更新至 v2.9.0：API Key 最小权限保护、限流与会话体验优化")}
+                </span>
+                <div className="flex items-center gap-2 ml-auto sm:ml-0 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setChangelogOpen(true)}
+                    className="text-xs text-[#2563EB] font-medium shrink-0 hover:underline px-1 py-0.5"
+                  >
+                    {tr("查看详情")}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleAckChangelog}
+                    className="px-2.5 py-1 rounded-lg bg-[#2563EB] text-white text-xs shrink-0"
+                  >
+                    {tr("我知道了")}
+                  </button>
+                </div>
               </div>
             )}
             {children}
@@ -422,13 +460,14 @@ export default function WorkspaceLayout({
           </div>
         </div>
       )}
+      <RateLimitBanner />
       {slowNetwork && (
         <div
           role="status"
-          className="fixed top-3 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 px-4 py-2 rounded-xl bg-amber-500/95 text-amber-950 text-xs font-medium shadow-lg"
+          className="fixed top-3 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2 px-4 py-2 rounded-xl bg-amber-500/95 text-amber-950 text-xs font-medium shadow-lg max-w-[92vw]"
         >
-          <span className="inline-block w-3 h-3 rounded-full border-2 border-amber-950/40 border-t-amber-950 animate-spin" aria-hidden="true" />
-          <span>请求响应较慢，仍在等待服务器返回，请稍候…</span>
+          <span className="inline-block w-3 h-3 rounded-full border-2 border-amber-950/40 border-t-amber-950 animate-spin shrink-0" aria-hidden="true" />
+          <span>{tr("云端服务器正在唤醒，请稍候")}（{tr("免费云实例休眠后首次唤醒约需 2–4 分钟")}）</span>
         </div>
       )}
       {toast && (
@@ -449,52 +488,73 @@ export default function WorkspaceLayout({
           </button>
         </div>
       )}
-      {/* 全站业务文案英文渲染（缺失功能 #3）：EN 模式下对 DOM 做字典替换 */}
       <AutoTranslate />
       {changelogOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40" onClick={() => setChangelogOpen(false)}>
         <aside
           role="dialog"
-          aria-label="版本更新公告"
-          className={`fixed top-16 right-4 z-40 w-[min(92vw,380px)] rounded-2xl border p-4 space-y-3 shadow-2xl ${
+          aria-modal="true"
+          aria-label={tr("版本更新公告")}
+          onClick={(e) => e.stopPropagation()}
+          className={`w-full max-w-lg rounded-2xl border p-5 space-y-3 shadow-2xl max-h-[85dvh] flex flex-col ${
             darkMode ? "bg-[#111827] border-slate-800 text-slate-100" : "bg-white border-slate-200 text-slate-900"
           }`}
         >
-          <div className="flex items-center justify-between border-b border-inherit pb-2.5">
-            <h2 className="text-sm font-semibold">版本更新公告</h2>
+          <div className="flex items-center justify-between border-b border-inherit pb-2.5 shrink-0">
+            <h2 className="text-sm font-semibold">{tr("版本更新公告")} {CHANGELOG_VERSION}</h2>
             <button
               type="button"
-              onClick={handleCloseChangelog}
+              onClick={() => setChangelogOpen(false)}
               className="text-xs opacity-70 hover:opacity-100"
               aria-label="关闭公告"
             >
               ✕
             </button>
           </div>
-          <div className="space-y-3 max-h-[55vh] overflow-y-auto pr-1">
-            {CHANGELOG_ITEMS.map((item) => (
-              <div key={item.version} className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs font-semibold text-[#2563EB]">
-                  <span>{item.version}</span>
-                  <span className="opacity-70 font-normal">{item.date}</span>
-                </div>
-                <ul className="list-disc list-inside space-y-1 text-xs opacity-85 leading-relaxed">
-                  {item.notes.map((n, i) => (
-                    <li key={i}>{n}</li>
-                  ))}
-                </ul>
-              </div>
+          <ul className="space-y-2 text-xs leading-relaxed">
+            {CHANGELOG_USER_ITEMS.map((n) => (
+              <li key={n} className="flex gap-2">
+                <span className="text-[#2563EB]">•</span>
+                <span>{tr(n)}</span>
+              </li>
             ))}
-          </div>
-          <div className="flex justify-end pt-0.5">
+          </ul>
+          <details className="text-xs border-t border-inherit pt-2">
+            <summary className="cursor-pointer text-slate-500 dark:text-slate-400 select-none">{tr("查看技术发布说明")}</summary>
+            <div className="mt-2 space-y-3 max-h-[40vh] overflow-y-auto pr-1">
+              {CHANGELOG_ITEMS.map((item) => (
+                <div key={item.version} className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs font-semibold text-[#2563EB]">
+                    <span>{item.version}</span>
+                    <span className="opacity-70 font-normal">{item.date}</span>
+                  </div>
+                  <ul className="list-disc list-inside space-y-1 text-xs opacity-85 leading-relaxed">
+                    {item.notes.map((n, i) => (
+                      <li key={i}>{n}</li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </div>
+          </details>
+          <div className="flex justify-end gap-2 pt-1 shrink-0">
             <button
               type="button"
-              onClick={handleCloseChangelog}
+              onClick={() => setChangelogOpen(false)}
+              className="px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs"
+            >
+              {tr("稍后提醒")}
+            </button>
+            <button
+              type="button"
+              onClick={handleAckChangelog}
               className="px-4 py-1.5 rounded-xl bg-[#2563EB] hover:bg-blue-500 text-white text-xs font-medium transition-colors"
             >
-              本次不再提示
+              {tr("我知道了")}
             </button>
           </div>
         </aside>
+        </div>
       )}
     </div>
   );

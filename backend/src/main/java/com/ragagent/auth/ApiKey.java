@@ -23,6 +23,10 @@ public class ApiKey {
     private String keyPrefix;
     private String keyHash;
     private Boolean revoked;
+    /** 授权范围（逗号分隔），默认 kb:read,kb:search,chat:stream */
+    private String scopes;
+    /** 过期时间，NULL 表示永不过期 */
+    private LocalDateTime expiresAt;
     private LocalDateTime lastUsedAt;
     private LocalDateTime createdAt;
 }

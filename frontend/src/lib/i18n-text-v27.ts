@@ -128,8 +128,8 @@ export const v27Dict: Record<string, string> = {
     "Documents and conversations you upload can be deleted anytime by you or a team admin; when an account is deleted, your personal data is removed (team-shared data follows team rules).",
   "分享链接由你主动开启，任何获得链接的人均可免登录只读查看对应会话；请勿公开包含敏感信息的链接，取消分享后链接立即失效。":
     "Share links are enabled only by you; anyone with the link can view that conversation read-only without signing in. Do not publish links containing sensitive information — revoking a share invalidates the link immediately.",
-  "如需查询、更正或删除个人信息，或对数据处理有疑问，请邮件联系 support@nexusrag.app。":
-    "To access, correct or delete personal data, or if you have questions about data processing, email support@nexusrag.app.",
+  "如需查询、更正或删除个人信息，或对数据处理有疑问，请通过产品内自助功能或官方反馈渠道联系我们。":
+    "To access, correct or delete personal data, or for data-processing questions, use the self-service options or official feedback channels.",
   "本平台提供知识库入库、混合检索、问答与相关运维能力，按现状提供；免费实例可能存在冷启动与模型服务限流，请合理安排使用。":
     "The platform provides knowledge-base ingestion, hybrid retrieval, Q&A and related operations on an as-is basis; free instances may experience cold starts and model rate limits — please plan usage accordingly.",
   "你应保证上传内容合法合规，不包含违反法律法规或侵犯第三方权益的信息；因上传内容产生的责任由上传者承担。":
@@ -138,8 +138,8 @@ export const v27Dict: Record<string, string> = {
     "Accounts and API keys are for your own or your team's use only — keep them safe; if leaked, change your password or revoke the key immediately.",
   "平台可能为改进体验调整功能与界面，并在版本公告中说明用户可见变化；涉及数据处理的重大变更将另行提示。":
     "The platform may adjust features and UI to improve the experience and notes user-visible changes in release notes; major changes to data processing will be announced separately.",
-  "运营主体与备案信息如需核验，请通过 support@nexusrag.app 联系。":
-    "To verify the operator or filing information, contact support@nexusrag.app.",
+  "运营主体与备案信息请以页面公示信息为准。":
+    "Please refer to the operator and filing details published on the page.",
 
   /* ===== 落地页 ===== */
   "多租户知识库": "Multi-tenant knowledge bases",

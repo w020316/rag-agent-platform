@@ -54,6 +54,8 @@ public class RerankService {
         private double score;
         /** 仅检索调试使用：该分块是否低于当前生效相关性阈值（P1-3） */
         private Boolean belowThreshold;
+        /** 是否精确命中问题中的型号/代号（P1-07 代号豁免：绕过固定 minScore 假阴性） */
+        private boolean exactCodeHit;
 
         /**
          * 相关性判定（v2.8.0）：
@@ -68,11 +70,23 @@ public class RerankService {
             if (result.getRerankScore() < minScore) {
                 return false;
             }
+            // 显式阈值 0 表示用户明确关闭阈值过滤，绝对相关守卫同样不拦截
+            if (minScore <= 0.0) {
+                return true;
+            }
             if (result.isLexicalFallback() && result.getLexicalScore() <= 0.0) {
                 double vector = result.getVectorScore() != null ? result.getVectorScore() : 0.0;
                 return vector >= ABSOLUTE_VECTOR_GUARD;
             }
             return true;
+        }
+
+        /** 精确代号命中且向量分不太低（<0.25 仍拦截纯噪声）时豁免阈值；普通阈值规则不变 */
+        public static boolean isRelevantOrExactCode(RerankResult result, double minScore) {
+            if (result == null) return false;
+            if (isRelevant(result, minScore)) return true;
+            return result.isExactCodeHit()
+                    && (result.getVectorScore() == null || result.getVectorScore() >= 0.25);
         }
 
         public RerankResult(Long chunkId, Long docId, String content, double baseScore, double rerankScore) {
@@ -109,9 +123,16 @@ public class RerankService {
         }
         int limit = Math.min(Math.max(topK, 1), chunks.size());
 
+        List<String> exactCodes = HybridSearchService.extractExactCodes(query);
         if (StringUtils.hasText(rerankUrl)) {
             try {
-                return callExternalRerank(query, chunks, limit);
+                // 外部重排多取少量候选，避免精确代号候选在返回前被截掉
+                int externalTopN = Math.min(chunks.size(), Math.max(limit, 10));
+                List<RerankResult> external = callExternalRerank(query, chunks, externalTopN);
+                for (RerankResult r : external) {
+                    r.setExactCodeHit(matchesExactCode(r.getContent(), exactCodes));
+                }
+                return prioritizeExactCodeHits(external, limit);
             } catch (Exception e) {
                 log.warn("External rerank failed, falling back to lexical rerank: {}", e.getMessage());
             }
@@ -121,9 +142,38 @@ public class RerankService {
         return lexicalFallbackRerank(query, chunks, limit, weight);
     }
 
+    public static boolean matchesExactCode(String content, List<String> codes) {
+        if (content == null || codes == null || codes.isEmpty()) return false;
+        String lower = content.toLowerCase(Locale.ROOT);
+        for (String code : codes) {
+            if (code != null && lower.contains(code.toLowerCase(Locale.ROOT))) return true;
+        }
+        return false;
+    }
+
+    /** 在截断 topK 前为精确代号命中保留最多 2 个前部位置（按原分数排序），返回总数不超过 limit */
+    static List<RerankResult> prioritizeExactCodeHits(List<RerankResult> sortedCandidates, int limit) {
+        if (sortedCandidates == null || sortedCandidates.isEmpty()) return List.of();
+        int safeLimit = Math.max(1, limit);
+        List<RerankResult> priority = new ArrayList<>();
+        for (RerankResult r : sortedCandidates) {
+            if (r.isExactCodeHit() && priority.size() < Math.min(2, safeLimit)) priority.add(r);
+        }
+        List<RerankResult> out = new ArrayList<>(priority);
+        for (RerankResult r : sortedCandidates) {
+            if (out.size() >= safeLimit) break;
+            if (!priority.contains(r)) out.add(r);
+        }
+        return out;
+    }
+
     /** 当前是否启用了外部重排服务 */
     public boolean isExternalRerankEnabled() {
         return StringUtils.hasText(rerankUrl);
+    }
+
+    public String getRerankModelName() {
+        return rerankModel;
     }
 
     private List<RerankResult> callExternalRerank(String query, List<HybridSearchService.RetrievedChunk> chunks, int limit) throws Exception {
@@ -192,8 +242,12 @@ public class RerankService {
             results.add(rr);
         }
 
+        List<String> exactCodes = HybridSearchService.extractExactCodes(query);
+        for (RerankResult rr : results) {
+            rr.setExactCodeHit(matchesExactCode(rr.getContent(), exactCodes));
+        }
         results.sort(Comparator.comparingDouble(RerankResult::getRerankScore).reversed());
-        return results.subList(0, Math.min(limit, results.size()));
+        return prioritizeExactCodeHits(results, limit);
     }
 
     private Set<String> tokenize(String text) {

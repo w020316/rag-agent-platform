@@ -4,7 +4,6 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ragagent.common.BizException;
-import jakarta.annotation.PostConstruct;
 import lombok.AllArgsConstructor;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
@@ -44,6 +43,11 @@ public class McpToolRegistry {
 
     /** tenantId:name -> definition */
     private final Map<String, McpToolDefinition> registry = new ConcurrentHashMap<>();
+    private final Map<Long, Boolean> loadedTenants = new ConcurrentHashMap<>();
+    private final Map<Long, Object> tenantLoadLocks = new ConcurrentHashMap<>();
+
+    private static final List<String> BUILTIN_TOOL_NAMES = List.of(
+            "getCurrentTime", "getKnowledgeBaseStats", "listMcpTools", "callMcpTool");
 
     @Data
     @AllArgsConstructor
@@ -64,29 +68,41 @@ public class McpToolRegistry {
         return tenantId + ":" + (name == null ? "" : name.trim().toLowerCase());
     }
 
-    @PostConstruct
-    public void loadPersistedTools() {
-        try {
-            List<Map<String, Object>> rows = jdbcTemplate.queryForList(
-                    "SELECT tenant_id, name, description, endpoint_url, method, headers, timeout_ms, enabled, input_schema FROM mcp_tool");
-            if (rows != null) {
-                for (Map<String, Object> row : rows) {
-                    Long tenantId = ((Number) row.get("tenant_id")).longValue();
-                    McpToolDefinition def = new McpToolDefinition(
-                            (String) row.get("name"),
-                            row.get("description") != null ? (String) row.get("description") : "",
-                            (String) row.get("endpoint_url"),
-                            (String) row.get("method"),
-                            parseHeadersJson((String) row.get("headers")),
-                            row.get("timeout_ms") != null ? ((Number) row.get("timeout_ms")).intValue() : 10000,
-                            row.get("enabled") == null || Boolean.TRUE.equals(row.get("enabled")),
-                            (String) row.get("input_schema"));
-                    registry.put(key(tenantId, def.getName()), def);
-                }
-                log.info("Loaded {} persisted MCP tools", registry.size());
+    /**
+     * 按租户懒加载持久化工具：避免启动期同步查库拖慢冷启动、或在 schema 初始化前查询失败后内存永久为空。
+     * 查询成功才标记 loaded；表中不存在的内存新工具保留，内存已有同名工具不被覆盖。
+     */
+    public void ensureTenantLoaded(Long tenantId) {
+        if (tenantId == null || Boolean.TRUE.equals(loadedTenants.get(tenantId))) {
+            return;
+        }
+        Object lock = tenantLoadLocks.computeIfAbsent(tenantId, k -> new Object());
+        synchronized (lock) {
+            if (Boolean.TRUE.equals(loadedTenants.get(tenantId))) {
+                return;
             }
-        } catch (Exception e) {
-            log.warn("Skip loading persisted MCP tools: {}", e.getMessage());
+            try {
+                List<Map<String, Object>> rows = jdbcTemplate.queryForList(
+                        "SELECT tenant_id, name, description, endpoint_url, method, headers, timeout_ms, enabled, input_schema "
+                                + "FROM mcp_tool WHERE tenant_id = ?", tenantId);
+                if (rows != null) {
+                    for (Map<String, Object> row : rows) {
+                        McpToolDefinition def = new McpToolDefinition(
+                                (String) row.get("name"),
+                                row.get("description") != null ? (String) row.get("description") : "",
+                                (String) row.get("endpoint_url"),
+                                (String) row.get("method"),
+                                parseHeadersJson((String) row.get("headers")),
+                                row.get("timeout_ms") != null ? ((Number) row.get("timeout_ms")).intValue() : 10000,
+                                row.get("enabled") == null || Boolean.TRUE.equals(row.get("enabled")),
+                                (String) row.get("input_schema"));
+                        registry.putIfAbsent(key(tenantId, def.getName()), def);
+                    }
+                }
+                loadedTenants.put(tenantId, true);
+            } catch (Exception e) {
+                log.warn("Load persisted MCP tools for tenant {} failed (will retry next time): {}", tenantId, e.getMessage());
+            }
         }
     }
 
@@ -96,6 +112,8 @@ public class McpToolRegistry {
             throw new IllegalArgumentException("MCP tool name and endpointUrl must not be blank");
         }
         String normalizedName = name.trim();
+        validateToolName(normalizedName);
+        ensureTenantLoaded(tenantId);
         String normalizedMethod = StringUtils.hasText(method) ? method.trim().toUpperCase() : "POST";
         String normalizedUrl = endpointUrl.trim();
         validateEndpointUrl(normalizedUrl);
@@ -144,7 +162,8 @@ public class McpToolRegistry {
         } catch (BizException e) {
             throw e;
         } catch (Exception e) {
-            throw new BizException(500, "保存 MCP 工具失败: " + e.getMessage());
+            log.warn("Failed to save MCP tool {} for tenant {}: {}", normalizedName, tenantId, e.getMessage());
+            throw new BizException(500, "保存 MCP 工具失败，请稍后重试");
         }
 
         // 编辑已有工具时保留原启停状态，避免修改参数意外把禁用工具重新启用
@@ -182,6 +201,7 @@ public class McpToolRegistry {
         if (!StringUtils.hasText(name)) {
             return false;
         }
+        ensureTenantLoaded(tenantId);
         String normalized = name.trim();
         boolean removed = registry.remove(key(tenantId, normalized)) != null;
         try {
@@ -233,6 +253,7 @@ public class McpToolRegistry {
     }
 
     public List<McpToolDefinition> listTools(Long tenantId) {
+        ensureTenantLoaded(tenantId);
         String prefix = tenantId + ":";
         List<McpToolDefinition> result = new ArrayList<>();
         registry.forEach((k, v) -> {
@@ -259,7 +280,25 @@ public class McpToolRegistry {
         if (!StringUtils.hasText(name)) {
             return null;
         }
+        ensureTenantLoaded(tenantId);
         return registry.get(key(tenantId, name));
+    }
+
+    private void validateToolName(String normalizedName) {
+        if (normalizedName.length() < 1 || normalizedName.length() > 64) {
+            throw new BizException(400, "工具名称长度需为 1~64 个字符");
+        }
+        if (normalizedName.contains("<") || normalizedName.contains(">")) {
+            throw new BizException(400, "名称不能包含 < 或 > 尖括号");
+        }
+        if (!normalizedName.matches("^[A-Za-z0-9_\\-\\u4e00-\\u9fa5]{1,64}$")) {
+            throw new BizException(400, "工具名称仅支持中英文、数字、下划线与短横线（1-64 位），不能包含空格或特殊符号");
+        }
+        for (String builtin : BUILTIN_TOOL_NAMES) {
+            if (builtin.equalsIgnoreCase(normalizedName)) {
+                throw new BizException(400, "工具名称与内置工具冲突，请更换名称");
+            }
+        }
     }
 
     /** 试运行/健康检查（M-11）：传入示例参数调用一次并返回结果摘要 */

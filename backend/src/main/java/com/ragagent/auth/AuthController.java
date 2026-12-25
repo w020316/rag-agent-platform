@@ -3,6 +3,9 @@ package com.ragagent.auth;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.ragagent.common.ApiResponse;
 import com.ragagent.common.BizException;
+import com.ragagent.common.DateParamUtils;
+import com.ragagent.observability.AuditService;
+import com.ragagent.security.ApiKeyAuthFilter;
 import com.ragagent.security.JwtTokenProvider;
 import com.ragagent.security.TenantContext;
 import jakarta.servlet.http.HttpServletRequest;
@@ -32,6 +35,16 @@ public class AuthController {
     private final org.springframework.beans.factory.ObjectProvider<org.springframework.mail.javamail.JavaMailSender> mailSenderProvider;
     private final PasswordResetMailer passwordResetMailer;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AuditService auditService;
+
+    private static final java.util.concurrent.ConcurrentHashMap<Long, Long> FORGOT_ACCOUNT_COOLDOWN =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final String DUMMY_BCRYPT_HASH =
+            new org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder().encode("dummy-timing-equalizer");
+    private static final String FORGOT_UNIFIED_MESSAGE =
+            "如果该账号已绑定有效邮箱，重置链接将在稍后发送。若长时间未收到，请联系管理员重置密码。";
+
     @org.springframework.beans.factory.annotation.Value("${app.public-url:https://nexusrag-app.onrender.com}")
     private String publicUrl;
 
@@ -44,7 +57,7 @@ public class AuthController {
         @Size(min = 2, max = 64, message = "用户名长度需在 2 到 64 个字符之间")
         private String username;
         @NotBlank(message = "密码不能为空")
-        @Size(min = 4, max = 128, message = "密码长度需在 4 到 128 个字符之间")
+        @Size(max = 128, message = "密码长度不能超过 128 个字符")
         private String password;
         private String email;
         /** 团队邀请码：注册时携带则加入邀请方租户 */
@@ -61,7 +74,7 @@ public class AuthController {
                 message = "用户名仅支持中英文、数字、下划线、点与短横线（2-32 个字符），不能包含空格或特殊字符")
         private String username;
         @NotBlank(message = "密码不能为空")
-        @Size(min = 4, max = 128, message = "密码长度需在 4 到 128 个字符之间")
+        @Size(min = 6, max = 128, message = "密码长度需在 6 到 128 个字符之间")
         private String password;
         private String email;
         /** 团队邀请码：注册时携带则加入邀请方租户 */
@@ -76,6 +89,7 @@ public class AuthController {
         @NotBlank(message = "原密码不能为空")
         private String oldPassword;
         @NotBlank(message = "新密码不能为空")
+        @Size(min = 6, max = 128, message = "密码长度需在 6 到 128 个字符之间")
         private String newPassword;
     }
 
@@ -96,7 +110,16 @@ public class AuthController {
         @NotBlank(message = "重置令牌不能为空")
         private String token;
         @NotBlank(message = "新密码不能为空")
+        @Size(min = 6, max = 128, message = "密码长度需在 6 到 128 个字符之间")
         private String newPassword;
+    }
+
+    @Data
+    public static class DeleteAccountReq {
+        @NotBlank(message = "请输入当前登录密码")
+        private String password;
+        @NotBlank(message = "请输入确认用户名")
+        private String confirmUsername;
     }
 
     @PostMapping("/register")
@@ -111,9 +134,9 @@ public class AuthController {
             validateEmail(registerEmail);
         }
         Long count = userMapper.selectCount(new LambdaQueryWrapper<SysUser>()
-                .eq(SysUser::getUsername, username));
+                .apply("LOWER(username) = LOWER({0})", username));
         if (count > 0) {
-            throw new BizException(409, "用户名已存在");
+            throw new BizException(409, "用户名已存在（用户名不区分大小写）");
         }
 
         // 团队邀请注册：校验邀请码并预占，避免同一邀请码被并发使用
@@ -146,7 +169,11 @@ public class AuthController {
         user.setRole("user");
         user.setTenantRole(invitedTenantId != null ? invitedRole : "OWNER");
         user.setDisabled(false);
-        userMapper.insert(user);
+        try {
+            userMapper.insert(user);
+        } catch (org.springframework.dao.DuplicateKeyException e) {
+            throw new BizException(409, "用户名已存在（用户名不区分大小写）");
+        }
         if (invitedTenantId != null) {
             int claimed = jdbcTemplate.update(
                     "UPDATE tenant_invite SET used_by = ?, used_at = NOW() WHERE id = ? AND used_by IS NULL",
@@ -159,6 +186,7 @@ public class AuthController {
             user.setTenantId(user.getId());
         }
         userMapper.updateById(user);
+        writeAudit(user.getTenantId(), user.getId(), user.getUsername(), "REGISTER", user.getId(), "注册账号");
 
         String token = issueTokenAndSession(user, request, response);
         return ApiResponse.ok(Map.of("token", token, "username", user.getUsername(), "tenantId", user.getTenantId()));
@@ -171,23 +199,31 @@ public class AuthController {
         String username = req.getUsername().trim();
         long now = System.currentTimeMillis();
         long lockMinutes = loginAttemptService.getRemainingLockMinutes(username, now);
+        SysUser user = findByUsernameIgnoreCase(username);
         if (lockMinutes > 0) {
+            writeAudit(user != null ? user.getTenantId() : 0L, user != null ? user.getId() : null, username,
+                    "LOGIN_LOCKED", user != null ? user.getId() : null, "账号因连续登录失败被锁定");
             throw new BizException(429, "登录失败次数过多，请 " + lockMinutes + " 分钟后再试");
         }
 
-        SysUser user = userMapper.selectOne(new LambdaQueryWrapper<SysUser>()
-                .eq(SysUser::getUsername, username));
         if (user == null || !passwordEncoder.matches(req.getPassword(), user.getPasswordHash())) {
             int remaining = loginAttemptService.recordFailure(username, now);
             if (remaining <= 0) {
+                writeAudit(user != null ? user.getTenantId() : 0L, user != null ? user.getId() : null, username,
+                        "LOGIN_LOCKED", user != null ? user.getId() : null, "账号因连续登录失败被锁定");
                 throw new BizException(429, "连续登录失败次数过多，账号已临时锁定 15 分钟");
             }
+            writeAudit(user != null ? user.getTenantId() : 0L, user != null ? user.getId() : null, username,
+                    "LOGIN_FAILED", user != null ? user.getId() : null,
+                    "登录失败（用户名：「" + username + "」，剩余尝试 " + Math.max(0, remaining) + " 次）");
             throw new BizException(401, "用户名或密码错误（还可尝试 " + remaining + " 次）");
         }
         if (Boolean.TRUE.equals(user.getDisabled())) {
+            writeAudit(user.getTenantId(), user.getId(), username, "LOGIN_DISABLED", user.getId(), "禁用账号尝试登录被拒绝");
             throw new BizException(403, "账号已被禁用，请联系管理员");
         }
         loginAttemptService.recordSuccess(username);
+        writeAudit(user.getTenantId(), user.getId(), user.getUsername(), "LOGIN_SUCCESS", user.getId(), "登录成功");
         // 记录最后登录时间（管理员用户管理展示，P1-N2）：显式 SQL 避免 MyBatis-Plus 更新策略忽略字段
         jdbcTemplate.update("UPDATE sys_user SET last_login_at = NOW() WHERE id = ?", user.getId());
         String token = issueTokenAndSession(user, request, response);
@@ -259,6 +295,11 @@ public class AuthController {
             }
         }
         clearAuthCookie(request, response);
+        TenantContext.UserPrincipal principal = TenantContext.get();
+        if (principal != null) {
+            writeAudit(principal.getTenantId(), principal.getUserId(), principal.getUsername(),
+                    "LOGOUT", principal.getUserId(), "退出登录");
+        }
         return ApiResponse.ok(null);
     }
 
@@ -334,18 +375,50 @@ public class AuthController {
         return ApiResponse.ok(Map.of("revoked", updated));
     }
 
-    /** 个人操作日志：仅返回当前账号作为操作人的审计记录 */
+    /** 个人操作日志：强制只查 actor_id = 当前用户，支持 action / from / to / 分页筛选 */
     @GetMapping("/audit-logs")
     public ApiResponse<java.util.Map<String, Object>> myAuditLogs(@RequestParam(required = false) Integer page,
-                                                                  @RequestParam(required = false) Integer size) {
+                                                                  @RequestParam(required = false) Integer size,
+                                                                  @RequestParam(required = false) String action,
+                                                                  @RequestParam(required = false) String from,
+                                                                  @RequestParam(required = false) String to) {
         Long userId = TenantContext.getUserId();
         int currentPage = page == null || page < 1 ? 1 : page;
-        int pageSize = size == null ? 20 : Math.min(Math.max(size, 1), 100);
+        int pageSize = size == null ? 20 : Math.min(Math.max(size, 1), 500);
+        StringBuilder where = new StringBuilder(" WHERE actor_id = ?");
+        java.util.List<Object> args = new java.util.ArrayList<>();
+        args.add(userId);
+        if (action != null && !action.isBlank()) {
+            String a = action.trim();
+            if (!a.matches("^[A-Z0-9_]{1,63}\\*?$")) {
+                throw new BizException(400, "action 参数格式不正确（仅支持大写字母、数字、下划线及可选尾部 *）");
+            }
+            if (a.endsWith("*")) {
+                where.append(" AND action LIKE ? ESCAPE '\\'");
+                args.add(a.substring(0, a.length() - 1).replace("_", "\\_") + "%");
+            } else {
+                where.append(" AND action = ?");
+                args.add(a);
+            }
+        }
+        String fromDate = DateParamUtils.validate(from);
+        String toDate = DateParamUtils.validate(to);
+        if (fromDate != null) {
+            where.append(" AND created_at >= ?::timestamp");
+            args.add(fromDate);
+        }
+        if (toDate != null) {
+            where.append(" AND created_at < (?::timestamp + INTERVAL '1 day')");
+            args.add(toDate);
+        }
         Long total = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM audit_log WHERE actor_id = ?", Long.class, userId);
+                "SELECT COUNT(*) FROM audit_log" + where, Long.class, args.toArray());
+        java.util.List<Object> queryArgs = new java.util.ArrayList<>(args);
+        queryArgs.add(pageSize);
+        queryArgs.add((currentPage - 1) * pageSize);
         java.util.List<java.util.Map<String, Object>> items = jdbcTemplate.query(
-                "SELECT id, action, target_type, target_id, detail, created_at FROM audit_log "
-                        + "WHERE actor_id = ? ORDER BY id DESC LIMIT ? OFFSET ?",
+                "SELECT id, action, target_type, target_id, detail, created_at FROM audit_log"
+                        + where + " ORDER BY id DESC LIMIT ? OFFSET ?",
                 (rs, rowNum) -> {
                     java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
                     m.put("id", rs.getLong("id"));
@@ -356,13 +429,17 @@ public class AuthController {
                     m.put("createdAt", rs.getTimestamp("created_at") != null
                             ? rs.getTimestamp("created_at").toLocalDateTime().toString() : null);
                     return m;
-                }, userId, pageSize, (currentPage - 1) * pageSize);
+                }, queryArgs.toArray());
         java.util.Map<String, Object> data = new java.util.LinkedHashMap<>();
         data.put("items", items);
         data.put("total", total != null ? total : 0L);
         data.put("page", currentPage);
         data.put("size", pageSize);
         return ApiResponse.ok(data);
+    }
+
+    public ApiResponse<java.util.Map<String, Object>> myAuditLogs(Integer page, Integer size) {
+        return myAuditLogs(page, size, null, null, null);
     }
 
     private String currentJti(HttpServletRequest request) {        String token = resolveToken(request);
@@ -407,6 +484,10 @@ public class AuthController {
         update.setId(userId);
         update.setPasswordHash(passwordEncoder.encode(req.getNewPassword()));
         userMapper.updateById(update);
+        SysUser current = userMapper.selectById(userId);
+        Long tId = current != null ? current.getTenantId() : TenantContext.getTenantId();
+        writeAudit(tId, userId, current != null ? current.getUsername() : null,
+                "PASSWORD_CHANGE", userId, "修改密码成功");
         return ApiResponse.ok(null);
     }
 
@@ -442,6 +523,9 @@ public class AuthController {
             if (nickname.length() > 30) {
                 throw new BizException(400, "昵称不能超过 30 个字符");
             }
+            if (nickname.contains("<") || nickname.contains(">")) {
+                throw new BizException(400, "名称不能包含 < 或 > 尖括号");
+            }
             update.setNickname(nickname);
             user.setNickname(nickname);
             changed = true;
@@ -468,7 +552,10 @@ public class AuthController {
         return ApiResponse.ok(data);
     }
 
-    /** 忘记密码：若邮件服务已配置且账号绑定邮箱，发送 30 分钟有效的重置链接 */
+    /**
+     * 忘记密码：同步只生成本地 token 并提交异步投递，立即返回恒定文案与 HTTP 200。
+     * 无论账号是否存在、是否绑定邮箱、SMTP 是否可用，响应体完全一致（防枚举与时序侧信道缓解）。
+     */
     @PostMapping("/forgot")
     public ApiResponse<Map<String, Object>> forgotPassword(@RequestBody ForgotPasswordReq req) {
         String account = req != null && req.getAccount() != null ? req.getAccount().trim() : "";
@@ -476,43 +563,49 @@ public class AuthController {
             throw new BizException(400, "请输入用户名或邮箱");
         }
         SysUser user = userMapper.selectOne(new LambdaQueryWrapper<SysUser>()
-                .and(w -> w.eq(SysUser::getUsername, account).or().eq(SysUser::getEmail, account))
+                .and(w -> w.apply("LOWER(username) = LOWER({0})", account)
+                        .or().apply("LOWER(email) = LOWER({0})", account))
                 .last("LIMIT 1"));
-        var mailSender = mailSenderProvider.getIfAvailable();
-        boolean mailConfigured = mailSender != null && mailHost != null && !mailHost.isBlank();
-        boolean mailAvailable = MailAvailability.isUsable(mailConfigured);
-        boolean emailSent = false;
         boolean hadEmail = user != null && user.getEmail() != null && !user.getEmail().isBlank();
-        if (user != null && hadEmail && mailAvailable) {
-            String token = java.util.UUID.randomUUID().toString().replace("-", "");
-            try {
-                jdbcTemplate.update(
-                        "INSERT INTO password_reset_token (user_id, token, expires_at) VALUES (?, ?, NOW() + INTERVAL '30 minutes')",
-                        user.getId(), token);
-                // P3-14：同步发送并按 SMTP 真实结果设置 emailSent（仅发送成功才算已送达）
-                emailSent = passwordResetMailer.sendResetLink(
-                        user.getEmail(), publicUrl + "/reset-password?token=" + token);
-            } catch (Exception e) {
-                MailAvailability.markFailure();
-                // 令牌落库失败时回退到管理员重置通道
+        // 所有分支统一执行一次真实强度 BCrypt 比对（放在同一位置，抹平时序差异）
+        passwordEncoder.matches("timing-equalizer-" + java.util.UUID.randomUUID(), DUMMY_BCRYPT_HASH);
+        if (user != null && hadEmail) {
+            long now = System.currentTimeMillis();
+            // 容量保护：防止海量不同 userId 撑大内存（超过 1 万时顺手清理已过冷却期的条目）
+            if (FORGOT_ACCOUNT_COOLDOWN.size() > 10_000) {
+                FORGOT_ACCOUNT_COOLDOWN.entrySet().removeIf(e -> now - e.getValue() >= 60_000L);
+            }
+            // 单账号找回冷却 60 秒，防止轮换 XFF 对同一邮箱刷信/堆积 token
+            Long lastSent = FORGOT_ACCOUNT_COOLDOWN.putIfAbsent(user.getId(), now);
+            boolean inCooldown = false;
+            if (lastSent != null) {
+                if (now - lastSent < 60_000L) {
+                    inCooldown = true;
+                } else if (FORGOT_ACCOUNT_COOLDOWN.replace(user.getId(), lastSent, now)) {
+                    inCooldown = false;
+                } else {
+                    inCooldown = true;
+                }
+            }
+            if (!inCooldown) {
+                String token = java.util.UUID.randomUUID().toString().replace("-", "");
+                try {
+                    // 作废旧未用 token，确保同一账号最多一个有效重置链接
+                    jdbcTemplate.update("UPDATE password_reset_token SET used = TRUE WHERE user_id = ? AND used = FALSE",
+                            user.getId());
+                    jdbcTemplate.update(
+                            "INSERT INTO password_reset_token (user_id, token, expires_at) VALUES (?, ?, NOW() + INTERVAL '30 minutes')",
+                            user.getId(), token);
+                    passwordResetMailer.sendResetLinkAsync(
+                            user.getEmail(), publicUrl + "/reset-password?token=" + token);
+                    writeAudit(user.getTenantId(), user.getId(), user.getUsername(),
+                            "FORGOT_PASSWORD", user.getId(), "提交找回密码申请");
+                } catch (Exception e) {
+                    // 本地 token 落库失败仅记服务端日志，不向匿名调用方泄露任何差异
+                }
             }
         }
-        Map<String, Object> data = new java.util.LinkedHashMap<>();
-        data.put("mailConfigured", mailConfigured);
-        data.put("mailAvailable", mailConfigured && MailAvailability.isUsable(mailConfigured));
-        data.put("emailSent", emailSent);
-        // 防账号枚举：无论账号是否存在/是否绑定邮箱/发送是否成功，统一返回相同文案，
-        // 不暴露账号存在性或邮箱绑定状态。
-        String message;
-        if (!mailConfigured) {
-            message = "当前平台未配置邮件服务，请联系团队所有者/管理员重置密码";
-        } else if (!mailAvailable) {
-            message = "邮件服务当前暂不可用，暂时无法发送重置链接；请联系团队所有者/管理员重置密码";
-        } else {
-            message = "如果该账号已绑定邮箱，重置链接将在 30 分钟内发送至该邮箱，请留意查收；如未收到，请联系团队所有者/管理员重置密码";
-        }
-        data.put("message", message);
-        return ApiResponse.ok(data);
+        return ApiResponse.ok(Map.of("message", FORGOT_UNIFIED_MESSAGE));
     }
 
     /** 重置链接预校验（B27）：页面加载时即告知链接是否有效，而不是等填写完新密码提交后才报错 */
@@ -553,7 +646,7 @@ public class AuthController {
 
     /** 通过邮件令牌重置密码：一次性、30 分钟有效，成功后吊销全部登录会话 */
     @PostMapping("/reset-password")
-    public ApiResponse<Void> resetPassword(@RequestBody ResetPasswordReq req) {
+    public ApiResponse<Void> resetPassword(@Valid @RequestBody ResetPasswordReq req) {
         String token = req.getToken().trim();
         validatePasswordStrength(req.getNewPassword());
         java.util.List<Map<String, Object>> rows = jdbcTemplate.query(
@@ -572,55 +665,91 @@ public class AuthController {
         userMapper.updateById(update);
         jdbcTemplate.update("UPDATE password_reset_token SET used = TRUE WHERE id = ?", tokenId);
         jdbcTemplate.update("UPDATE sys_session SET revoked = TRUE WHERE user_id = ?", userId);
+        FORGOT_ACCOUNT_COOLDOWN.remove(userId);
+        SysUser resetUser = userMapper.selectById(userId);
+        writeAudit(resetUser != null ? resetUser.getTenantId() : null,
+                userId, resetUser != null ? resetUser.getUsername() : "user-" + userId,
+                "PASSWORD_RESET", userId, "通过找回流程重置密码成功");
         return ApiResponse.ok(null);
     }
 
-    /** 个人中心：注销账号（删除本人全部数据后删除账号） */
+    /** 个人中心：注销账号（需密码与用户名二次验证，事务内清理个人数据） */
     @DeleteMapping("/account")
-    public ApiResponse<Void> deleteAccount(HttpServletRequest request, HttpServletResponse response) {
+    @org.springframework.transaction.annotation.Transactional
+    public ApiResponse<Void> deleteAccount(@Valid @RequestBody DeleteAccountReq body,
+                                           HttpServletRequest request, HttpServletResponse response) {
+        if (ApiKeyAuthFilter.isApiKeyAuth(request)) {
+            throw new BizException(403, "API Key 凭证不能用于注销账号");
+        }
         Long userId = TenantContext.getUserId();
         Long tenantId = TenantContext.getTenantId();
-        if ("admin".equalsIgnoreCase(TenantContext.get().getRole())) {
+        TenantContext.UserPrincipal principal = TenantContext.get();
+        if (principal == null || userId == null) {
+            throw new BizException(401, "请先登录");
+        }
+        if ("admin".equalsIgnoreCase(principal.getRole())) {
             throw new BizException(400, "管理员账号不允许自助注销");
+        }
+        SysUser current = userMapper.selectById(userId);
+        if (current == null) {
+            throw new BizException(404, "账号不存在");
+        }
+        if (!passwordEncoder.matches(body.getPassword(), current.getPasswordHash())) {
+            throw new BizException(400, "密码不正确，无法注销账号");
+        }
+        if (!current.getUsername().equals(body.getConfirmUsername().trim())) {
+            throw new BizException(400, "确认用户名与当前账号不一致");
         }
         Long memberCount = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM sys_user WHERE tenant_id = ?", Long.class, tenantId);
         boolean lastMember = memberCount == null || memberCount <= 1;
-        if (!lastMember) {
-            // 团队成员注销：只清理个人数据，共享知识库与工具保留给团队
-            SysUser current = userMapper.selectById(userId);
-            if (current != null && "OWNER".equalsIgnoreCase(current.getTenantRole())) {
-                throw new BizException(400, "你是团队所有者，请先在团队页转移所有权后再注销账号");
-            }
-            jdbcTemplate.update(
-                    "DELETE FROM message WHERE conversation_id IN (SELECT id FROM conversation WHERE user_id = ?)", userId);
-            jdbcTemplate.update("DELETE FROM conversation WHERE user_id = ?", userId);
-            jdbcTemplate.update("DELETE FROM api_key WHERE user_id = ?", userId);
-            jdbcTemplate.update("DELETE FROM rag_trace WHERE user_id = ?", userId);
-            jdbcTemplate.update("DELETE FROM rag_eval WHERE user_id = ?", userId);
-            jdbcTemplate.update("DELETE FROM rag_eval_batch_item WHERE batch_id IN "
-                    + "(SELECT id FROM rag_eval_batch WHERE user_id = ?)", userId);
-            jdbcTemplate.update("DELETE FROM rag_eval_batch WHERE user_id = ?", userId);
-            jdbcTemplate.update("DELETE FROM sys_session WHERE user_id = ?", userId);
-            jdbcTemplate.update("DELETE FROM password_reset_token WHERE user_id = ?", userId);
-            jdbcTemplate.update("DELETE FROM sys_user WHERE id = ?", userId);
-            clearAuthCookie(request, response);
-            return ApiResponse.ok(null);
+        if (!lastMember && "OWNER".equalsIgnoreCase(current.getTenantRole())) {
+            throw new BizException(400, "你是团队所有者，请先在团队页转移所有权后再注销账号");
         }
-        // 租户最后一名成员：清理该租户全部数据
-        jdbcTemplate.update("DELETE FROM message WHERE conversation_id IN (SELECT id FROM conversation WHERE tenant_id = ? AND user_id = ?)", tenantId, userId);
-        jdbcTemplate.update("DELETE FROM conversation WHERE tenant_id = ? AND user_id = ?", tenantId, userId);
-        jdbcTemplate.update("DELETE FROM kb_chunk WHERE tenant_id = ?", tenantId);
-        jdbcTemplate.update("DELETE FROM kb_document WHERE tenant_id = ?", tenantId);
-        jdbcTemplate.update("DELETE FROM knowledge_base WHERE tenant_id = ? AND owner_id = ?", tenantId, userId);
-        jdbcTemplate.update("DELETE FROM rag_trace WHERE tenant_id = ? AND user_id = ?", tenantId, userId);
-        jdbcTemplate.update("DELETE FROM rag_eval WHERE tenant_id = ? AND user_id = ?", tenantId, userId);
-        jdbcTemplate.update("DELETE FROM api_key WHERE tenant_id = ? AND user_id = ?", tenantId, userId);
-        jdbcTemplate.update("DELETE FROM mcp_tool WHERE tenant_id = ?", tenantId);
-        jdbcTemplate.update("DELETE FROM tenant_invite WHERE tenant_id = ?", tenantId);
-        jdbcTemplate.update("DELETE FROM sys_user WHERE id = ? AND tenant_id = ?", userId, tenantId);
+        writeAudit(tenantId, userId, current.getUsername(), "ACCOUNT_DELETE", userId,
+                "注销个人账号（用户名：「" + current.getUsername() + "」）");
+
+        jdbcTemplate.update(
+                "DELETE FROM message WHERE conversation_id IN (SELECT id FROM conversation WHERE user_id = ?)", userId);
+        jdbcTemplate.update("DELETE FROM conversation WHERE user_id = ?", userId);
+        jdbcTemplate.update("DELETE FROM chat_message WHERE session_id IN "
+                + "(SELECT id FROM chat_session WHERE user_id = ?)", userId);
+        jdbcTemplate.update("DELETE FROM chat_session WHERE user_id = ?", userId);
+        jdbcTemplate.update("DELETE FROM kb_upload_session WHERE user_id = ?", userId);
+        jdbcTemplate.update("DELETE FROM api_key WHERE user_id = ?", userId);
+        jdbcTemplate.update("DELETE FROM rag_trace WHERE user_id = ?", userId);
+        jdbcTemplate.update("DELETE FROM rag_eval WHERE user_id = ?", userId);
+        jdbcTemplate.update("DELETE FROM rag_eval_batch_item WHERE batch_id IN "
+                + "(SELECT id FROM rag_eval_batch WHERE user_id = ?)", userId);
+        jdbcTemplate.update("DELETE FROM rag_eval_batch WHERE user_id = ?", userId);
+        jdbcTemplate.update("DELETE FROM sys_session WHERE user_id = ?", userId);
+        jdbcTemplate.update("DELETE FROM password_reset_token WHERE user_id = ?", userId);
+        jdbcTemplate.update("DELETE FROM conversation_folder WHERE user_id = ?", userId);
+        if (lastMember) {
+            jdbcTemplate.update("DELETE FROM kb_chunk WHERE tenant_id = ?", tenantId);
+            jdbcTemplate.update("DELETE FROM kb_document WHERE tenant_id = ?", tenantId);
+            jdbcTemplate.update("DELETE FROM kb_upload_session WHERE tenant_id = ?", tenantId);
+            jdbcTemplate.update("DELETE FROM knowledge_base WHERE tenant_id = ? AND owner_id = ?", tenantId, userId);
+            jdbcTemplate.update("DELETE FROM mcp_tool WHERE tenant_id = ?", tenantId);
+            jdbcTemplate.update("DELETE FROM tenant_invite WHERE tenant_id = ?", tenantId);
+            jdbcTemplate.update("DELETE FROM conversation_folder WHERE tenant_id = ? AND user_id = ?", tenantId, userId);
+        }
+        jdbcTemplate.update("DELETE FROM sys_user WHERE id = ?", userId);
         clearAuthCookie(request, response);
         return ApiResponse.ok(null);
+    }
+
+    private SysUser findByUsernameIgnoreCase(String username) {
+        return userMapper.selectOne(new LambdaQueryWrapper<SysUser>()
+                .apply("LOWER(username) = LOWER({0})", username).last("LIMIT 1"));
+    }
+
+    private void writeAudit(Long tenantId, Long actorId, String actorName,
+                            String action, Object targetId, String detail) {
+        if (auditService != null) {
+            auditService.logAs(tenantId, actorId, actorName != null ? actorName : "anonymous",
+                    action, "USER", targetId, detail);
+        }
     }
 
     /** 用户名统一白名单校验（注册/改名等写入入口共用） */
@@ -631,15 +760,16 @@ public class AuthController {
         }
     }
 
-    /** 注册/改密码强度校验（C-3）：至少 6 位且同时包含字母与数字 */
+    /** 注册/改密码强度校验：6~128 位且同时包含字母与数字 */
     public static void validatePasswordStrength(String password) {
-        if (password == null || password.length() < 6) {
-            throw new BizException(400, "密码强度不足：至少需要 6 个字符");
+        if (password == null || password.length() < AuthRules.MIN_PASSWORD_LENGTH
+                || password.length() > AuthRules.MAX_PASSWORD_LENGTH) {
+            throw new BizException(400, "密码需为 6~128 个字符，且同时包含字母和数字");
         }
         boolean hasLetter = password.chars().anyMatch(Character::isLetter);
         boolean hasDigit = password.chars().anyMatch(Character::isDigit);
         if (!hasLetter || !hasDigit) {
-            throw new BizException(400, "密码强度不足：需同时包含字母和数字");
+            throw new BizException(400, "密码需为 6~128 个字符，且同时包含字母和数字");
         }
     }
 

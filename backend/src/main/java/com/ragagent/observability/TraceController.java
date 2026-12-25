@@ -3,15 +3,11 @@ package com.ragagent.observability;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ragagent.common.ApiResponse;
+import com.ragagent.common.BizException;
 import com.ragagent.security.TenantContext;
-import lombok.AllArgsConstructor;
 import lombok.Data;
-import lombok.RequiredArgsConstructor;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestParam;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -19,58 +15,139 @@ import java.util.Map;
 
 @RestController
 @RequestMapping("/api/traces")
-@RequiredArgsConstructor
 public class TraceController {
 
     private final TraceService traceService;
     private final ObjectMapper objectMapper;
     private final org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
 
+    @Autowired(required = false)
+    private AuditService auditService;
+
+    public TraceController(TraceService traceService, ObjectMapper objectMapper,
+                           org.springframework.jdbc.core.JdbcTemplate jdbcTemplate) {
+        this.traceService = traceService;
+        this.objectMapper = objectMapper;
+        this.jdbcTemplate = jdbcTemplate;
+    }
+
     @Data
-    @AllArgsConstructor
     public static class TraceItem {
         private Long id;
+        private Long userId;
         private Long conversationId;
         private Long kbId;
         private String conversationTitle;
         private String kbName;
         private String query;
         private List<Long> chunkIds;
+        private List<Long> retrievedChunkIds;
         private Long latencyMs;
         private Integer tokenUsage;
         private LocalDateTime createdAt;
         private List<Map<String, Object>> chunkDetails;
         private List<Map<String, Object>> rerankScores;
+        private String answerPreview;
+        private Long retrievalMs;
+        private Long ttftMs;
+        private List<Map<String, Object>> toolCalls;
+
+        public TraceItem(Long id, Long userId, Long conversationId, Long kbId, String conversationTitle,
+                         String kbName, String query, List<Long> chunkIds, Long latencyMs, Integer tokenUsage,
+                         LocalDateTime createdAt, List<Map<String, Object>> chunkDetails,
+                         List<Map<String, Object>> rerankScores) {
+            this.id = id;
+            this.userId = userId;
+            this.conversationId = conversationId;
+            this.kbId = kbId;
+            this.conversationTitle = conversationTitle;
+            this.kbName = kbName;
+            this.query = query;
+            this.chunkIds = chunkIds;
+            this.retrievedChunkIds = chunkIds;
+            this.latencyMs = latencyMs;
+            this.tokenUsage = tokenUsage;
+            this.createdAt = createdAt;
+            this.chunkDetails = chunkDetails;
+            this.rerankScores = rerankScores;
+        }
     }
 
     @GetMapping
-    public ApiResponse<List<TraceItem>> list(@RequestParam(defaultValue = "20") int limit) {
-        Long tenantId = TenantContext.getTenantId();
-        List<RagTrace> traces = traceService.listTraces(tenantId, limit);
+    public ApiResponse<List<TraceItem>> list(@RequestParam(defaultValue = "20") int limit,
+                                            @RequestParam(required = false) Long userId) {
+        TenantContext.UserPrincipal principal = requirePrincipal();
+        Long tenantId = principal.getTenantId();
+        boolean manager = isTenantManager(principal);
+        List<RagTrace> traces = traceService.listTraces(
+                tenantId, manager ? null : principal.getUserId(), manager ? userId : null, limit);
         List<TraceItem> items = traces.stream().map(t -> toItem(t, tenantId)).toList();
         return ApiResponse.ok(items);
     }
 
     @GetMapping("/{id}")
     public ApiResponse<TraceItem> detail(@PathVariable Long id) {
-        Long tenantId = TenantContext.getTenantId();
-        RagTrace trace = traceService.getTrace(id, tenantId);
+        TenantContext.UserPrincipal principal = requirePrincipal();
+        Long tenantId = principal.getTenantId();
+        boolean manager = isTenantManager(principal);
+        RagTrace trace = traceService.getTrace(id, tenantId, manager ? null : principal.getUserId());
         if (trace == null) {
-            throw new com.ragagent.common.BizException(404, "Trace 不存在或无权限");
+            throw new BizException(404, "Trace 不存在或无权限");
         }
         return ApiResponse.ok(toItem(trace, tenantId));
+    }
+
+    @DeleteMapping("/{id}")
+    public ApiResponse<Map<String, Object>> delete(@PathVariable Long id) {
+        TenantContext.UserPrincipal principal = requirePrincipal();
+        int deleted = traceService.deleteTrace(id, principal.getTenantId(),
+                principal.getUserId(), isTenantManager(principal));
+        if (deleted == 0) {
+            throw new BizException(404, "Trace 不存在或无权限");
+        }
+        writeTraceAudit(principal, deleted);
+        return ApiResponse.ok(Map.of("deleted", deleted));
+    }
+
+    @DeleteMapping
+    public ApiResponse<Map<String, Object>> clearAll(
+            @RequestParam(required = false, defaultValue = "false") boolean allTenant) {
+        TenantContext.UserPrincipal principal = requirePrincipal();
+        boolean effectiveAll = isTenantManager(principal) && allTenant;
+        int deleted = traceService.clearTraces(principal.getTenantId(), principal.getUserId(), effectiveAll);
+        writeTraceAudit(principal, deleted);
+        return ApiResponse.ok(Map.of("deleted", deleted, "allTenant", effectiveAll));
+    }
+
+    private void writeTraceAudit(TenantContext.UserPrincipal principal, int deleted) {
+        if (auditService != null) {
+            auditService.logAs(principal.getTenantId(), principal.getUserId(), principal.getUsername(),
+                    "TRACE_DELETE", "TRACE", deleted, "删除链路记录");
+        }
+    }
+
+    private TenantContext.UserPrincipal requirePrincipal() {
+        TenantContext.UserPrincipal principal = TenantContext.get();
+        if (principal == null) throw new BizException(401, "未登录");
+        return principal;
+    }
+
+    private boolean isTenantManager(TenantContext.UserPrincipal p) {
+        return p.isTenantManager() || "admin".equalsIgnoreCase(p.getRole())
+                || "OWNER".equals(p.getTenantRole()) || "ADMIN".equals(p.getTenantRole());
     }
 
     private TraceItem toItem(RagTrace t, Long tenantId) {
         List<Long> chunkIds = parseChunkIds(t.getRetrievedChunkIds());
         List<Map<String, Object>> chunkDetails = loadChunkDetails(tenantId, chunkIds);
         List<Map<String, Object>> scores = parseMapList(t.getRerankScores());
-        return new TraceItem(
+        TraceItem item = new TraceItem(
                 t.getId(),
+                t.getUserId(),
                 t.getConversationId(),
                 t.getKbId(),
                 resolveConversationTitle(tenantId, t.getConversationId()),
-                resolveKbName(tenantId, t.getKbId()),
+                t.getKbName() != null ? t.getKbName() : resolveKbName(tenantId, t.getKbId()),
                 t.getQuery(),
                 chunkIds,
                 t.getLatencyMs(),
@@ -79,6 +156,11 @@ public class TraceController {
                 chunkDetails,
                 scores
         );
+        item.setAnswerPreview(t.getAnswerPreview());
+        item.setRetrievalMs(t.getRetrievalMs());
+        item.setTtftMs(t.getTtftMs());
+        item.setToolCalls(parseMapList(t.getToolCallsJson()));
+        return item;
     }
 
     private String resolveConversationTitle(Long tenantId, Long conversationId) {

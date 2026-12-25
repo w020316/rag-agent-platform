@@ -14,6 +14,8 @@ import org.springframework.stereotype.Component;
 
 import javax.sql.DataSource;
 import java.security.SecureRandom;
+import java.util.List;
+import java.util.Map;
 
 /**
  * 数据库 schema 幂等初始化 + 初始管理员账号创建（v2.8.0 / P2-12）。
@@ -33,9 +35,20 @@ public class DatabaseSchemaInitializer implements ApplicationRunner {
     private static final String DEFAULT_ADMIN_USERNAME = "xwtx";
     private static final int RANDOM_PASSWORD_LENGTH = 16;
 
+    /** schema 与初始管理员种子就绪标志：供 /api/health 就绪探针门控（liveness 不受此影响） */
+    public static final java.util.concurrent.atomic.AtomicBoolean SCHEMA_READY =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+
+    public static boolean isSchemaReady() {
+        return SCHEMA_READY.get();
+    }
+
     private final DataSource dataSource;
     private final JdbcTemplate jdbcTemplate;
     private final PasswordEncoder passwordEncoder;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.ragagent.service.DataIntegrityService dataIntegrityService;
 
     @Value("${ADMIN_INIT_PASSWORD:}")
     private String adminInitPassword;
@@ -45,35 +58,64 @@ public class DatabaseSchemaInitializer implements ApplicationRunner {
 
     @Override
     public void run(ApplicationArguments args) {
+        SCHEMA_READY.set(false);
+        // 大小写用户名唯一索引迁移预检：存量存在 Foo/foo 重名时索引创建会被 continueOnError 吞掉，提前打明确 WARN
+        try {
+            List<String> dupNames = jdbcTemplate.queryForList(
+                    "SELECT LOWER(username) FROM sys_user GROUP BY LOWER(username) HAVING COUNT(*) > 1 LIMIT 10",
+                    String.class);
+            if (!dupNames.isEmpty()) {
+                log.warn("数据库存在忽略大小写重名的用户名（如 {}），ux_sys_user_username_lower 唯一索引将无法建立；"
+                        + "请先人工合并/改名重复账号后再重启，应用其余 schema 迁移不受影响", dupNames);
+            }
+        } catch (Exception ignored) {
+            // 全新数据库尚无 sys_user 表时忽略，由 schema.sql 建表建索引
+        }
+        boolean schemaOk = false;
         try {
             ResourceDatabasePopulator populator = new ResourceDatabasePopulator();
             populator.addScript(new ClassPathResource("sql/schema.sql"));
             populator.setContinueOnError(true);
             populator.execute(dataSource);
+            schemaOk = true;
             log.info("Database schema initialization check completed.");
         } catch (Exception e) {
             log.warn("Database schema initialization skipped or partial: {}", e.getMessage());
         }
-        ensureInitialAdminAccount();
+        if (dataIntegrityService != null) {
+            try {
+                Map<String, Integer> cleaned = dataIntegrityService.cleanupOrphans();
+                log.info("Data integrity orphan cleanup completed: {}", cleaned);
+            } catch (Exception e) {
+                log.warn("Data integrity orphan cleanup skipped: {}", e.getMessage());
+            }
+        }
+        boolean adminOk = ensureInitialAdminAccount();
+        if (schemaOk && adminOk) {
+            SCHEMA_READY.set(true);
+            log.info("Database schema and initial admin seed ready: /api/health readiness gate OPEN");
+        } else {
+            log.warn("/api/health readiness gate stays CLOSED (schemaOk={}, adminOk={})", schemaOk, adminOk);
+        }
     }
 
-    private void ensureInitialAdminAccount() {
+    private boolean ensureInitialAdminAccount() {
         try {
             Long adminCount = jdbcTemplate.queryForObject(
                     "SELECT COUNT(*) FROM sys_user WHERE LOWER(role) = 'admin'", Long.class);
             if (adminCount != null && adminCount > 0) {
                 // 已有管理员：不改动线上已有账号与密码
-                return;
+                return true;
             }
             String username = adminInitUsername != null && !adminInitUsername.isBlank()
                     ? adminInitUsername.trim() : DEFAULT_ADMIN_USERNAME;
             Long existing = jdbcTemplate.queryForObject(
-                    "SELECT COUNT(*) FROM sys_user WHERE username = ?", Long.class, username);
+                    "SELECT COUNT(*) FROM sys_user WHERE LOWER(username) = LOWER(?)", Long.class, username);
             if (existing != null && existing > 0) {
-                // 已存在同名普通用户：仅提升为管理员，绝不重置其密码
-                jdbcTemplate.update("UPDATE sys_user SET role = 'admin' WHERE username = ?", username);
+                // 已存在同名（不区分大小写）普通用户：仅提升为管理员，绝不重置其密码
+                jdbcTemplate.update("UPDATE sys_user SET role = 'admin' WHERE LOWER(username) = LOWER(?)", username);
                 log.warn("检测到已存在用户 {} 但无管理员账号，已将其角色提升为 admin（密码保持不变，请登录后及时修改）", username);
-                return;
+                return true;
             }
             boolean generated = adminInitPassword == null || adminInitPassword.isBlank();
             String password = generated ? randomPassword() : adminInitPassword;
@@ -92,8 +134,10 @@ public class DatabaseSchemaInitializer implements ApplicationRunner {
             } else {
                 log.info("已创建初始管理员账号「{}」，密码取自 ADMIN_INIT_PASSWORD 环境变量", username);
             }
+            return true;
         } catch (Exception e) {
             log.warn("Initial admin account check skipped: {}", e.getMessage());
+            return false;
         }
     }
 

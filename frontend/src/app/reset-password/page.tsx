@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { api } from "../../lib/api";
+import { passwordStrengthError, PASSWORD_RULE_MESSAGE } from "../../lib/validation";
 import { AutoTranslate } from "../../components/AutoTranslate";
 
 function tokenErrorMessage(reason: string): string {
@@ -66,10 +67,8 @@ export default function ResetPasswordPage() {
     e.preventDefault();
     if (!mounted) return;
     const nextErrors: { next?: string; confirm?: string } = {};
-    if (newPassword.length < 6) nextErrors.next = "密码至少需要 6 个字符";
-    else if (!/[a-zA-Z]/.test(newPassword) || !/\d/.test(newPassword)) {
-      nextErrors.next = "密码需同时包含字母和数字";
-    }
+    const pwdErr = passwordStrengthError(newPassword);
+    if (pwdErr) nextErrors.next = pwdErr;
     if (confirmPassword !== newPassword) nextErrors.confirm = "两次输入的密码不一致";
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
@@ -125,7 +124,7 @@ export default function ResetPasswordPage() {
                   setNewPassword(e.target.value);
                   if (errors.next) setErrors((prev) => ({ ...prev, next: undefined }));
                 }}
-                placeholder="新密码（至少 6 位，含字母和数字）"
+                placeholder={PASSWORD_RULE_MESSAGE} maxLength={128}
                 autoComplete="new-password"
                 className={`w-full h-12 px-4 text-sm rounded-xl bg-[#090D16]/80 border focus:outline-none ${
                   errors.next ? "border-red-500" : "border-slate-700/80 focus:border-[#2563EB]"

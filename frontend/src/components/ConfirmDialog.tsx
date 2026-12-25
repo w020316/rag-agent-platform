@@ -17,6 +17,9 @@ export function ConfirmDialog({
   danger = false,
   requireText,
   busy = false,
+  busyLabel = "处理中...",
+  confirmDisabled = false,
+  children,
   onConfirm,
   onCancel,
 }: {
@@ -30,6 +33,9 @@ export function ConfirmDialog({
   requireText?: string;
   /** 异步确认处理中：禁用按钮并显示处理文案 */
   busy?: boolean;
+  busyLabel?: string;
+  confirmDisabled?: boolean;
+  children?: React.ReactNode;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -87,7 +93,7 @@ export function ConfirmDialog({
               value={inputValue}
               onChange={(e) => setInputValue(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && textMatched && !busy) onConfirm();
+                if (e.key === "Enter" && textMatched && !busy && !confirmDisabled) onConfirm();
               }}
               disabled={busy}
               placeholder={`输入「${requireText}」以确认`}
@@ -105,6 +111,8 @@ export function ConfirmDialog({
           </div>
         )}
 
+        {children}
+
         <div className="flex justify-end gap-2 pt-1">
           <button
             type="button"
@@ -121,12 +129,12 @@ export function ConfirmDialog({
           <button
             type="button"
             onClick={onConfirm}
-            disabled={!textMatched || busy}
+            disabled={!textMatched || busy || confirmDisabled}
             className={`px-3.5 py-1.5 text-xs font-medium rounded-lg text-white transition-colors disabled:opacity-40 ${
               danger ? "bg-[#DC2626] hover:bg-red-500" : "bg-[#2563EB] hover:bg-blue-500"
             }`}
           >
-            {busy ? "处理中..." : confirmLabel}
+            {busy ? busyLabel : confirmLabel}
           </button>
         </div>
       </div>

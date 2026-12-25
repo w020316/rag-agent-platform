@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AlertCircle, Sparkles, UserPlus } from "lucide-react";
 import { api } from "../../lib/api";
-import { usernameError } from "../../lib/validation";
+import { usernameError, passwordStrengthError, PASSWORD_RULE_MESSAGE } from "../../lib/validation";
 import { AutoTranslate } from "../../components/AutoTranslate";
 import { loadStoredLanguage, useWorkspaceStore } from "../../stores/useWorkspaceStore";
 
@@ -44,11 +44,7 @@ export default function RegisterPage() {
     return () => window.clearInterval(timer);
   }, [submitting]);
 
-  function passwordStrengthError(pwd: string): string | null {
-    if (pwd.length < 6) return "密码至少需要 6 个字符";
-    if (!/[a-zA-Z]/.test(pwd) || !/\d/.test(pwd)) return "密码需同时包含字母和数字";
-    return null;
-  }
+
 
   function strengthLabel(pwd: string): string {
     let score = 0;
@@ -198,7 +194,7 @@ export default function RegisterPage() {
               }`}
             />
             {(passwordEmpty || passwordError) && (
-              <p className="text-[11px] text-red-400">{passwordError ?? "密码至少需要 6 位，且同时包含字母和数字"}</p>
+              <p className="text-[11px] text-red-400">{passwordError ?? PASSWORD_RULE_MESSAGE}</p>
             )}
             {form.password.length > 0 && (
               <div className="flex items-center gap-2">
@@ -259,7 +255,7 @@ export default function RegisterPage() {
 
           {coldStartHint && submitting && (
             <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-300 space-y-1.5">
-              <p>正在唤醒后端服务（首次冷启动约需 30–60 秒），已等待 {elapsed} 秒，请勿关闭页面...</p>
+              <p>正在唤醒后端服务（免费云实例休眠后首次唤醒约需 2–4 分钟），已等待 {elapsed} 秒，请勿关闭页面...</p>
               <div className="w-full h-1 rounded-full bg-amber-500/20 overflow-hidden">
                 <div className="h-full w-1/3 rounded-full bg-amber-400 animate-indeterminate" />
               </div>
@@ -291,7 +287,7 @@ export default function RegisterPage() {
 
         <p className="text-[10px] text-slate-500 flex items-start gap-1.5 leading-relaxed">
           <Sparkles className="w-3 h-3 mt-0.5 shrink-0" />
-          密码要求：至少 6 位，且同时包含字母和数字。
+          密码要求：{PASSWORD_RULE_MESSAGE}
         </p>
       </div>
       <AutoTranslate />

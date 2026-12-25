@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { api, Conversation, KnowledgeBase } from "../lib/api";
+import { api, invalidateApiCache, Conversation, KnowledgeBase } from "../lib/api";
 import type { Language } from "../lib/i18n";
 
 /** 主题三态（B-6 / M-13）：light / dark / system（跟随系统） */
@@ -30,6 +30,8 @@ interface WorkspaceState {
   conversations: Conversation[];
   conversationsLoading: boolean;
   conversationsLoaded: boolean;
+  conversationsError: string | null;
+  conversationsLastLoadedAt: number;
   activeConversationId: number | null;
 
   knowledgeBases: KnowledgeBase[];
@@ -37,6 +39,7 @@ interface WorkspaceState {
   knowledgeBasesLoaded: boolean;
   /** 知识库列表加载失败原因（null 表示成功）：非空时前端必须展示错误态与重试，不得当作空列表 */
   knowledgeBasesError: string | null;
+  knowledgeBasesLastLoadedAt: number;
   selectedKbId: number | null;
 
   streaming: boolean;
@@ -57,11 +60,11 @@ interface WorkspaceState {
   setConversations: (conversations: Conversation[]) => void;
   patchConversationKb: (id: number, kbId: number | null) => void;
   setActiveConversationId: (id: number | null) => void;
-  loadConversations: () => Promise<void>;
+  loadConversations: (force?: boolean) => Promise<void>;
 
   setKnowledgeBases: (kbs: KnowledgeBase[]) => void;
   setSelectedKbId: (id: number | null) => void;
-  loadKnowledgeBases: () => Promise<void>;
+  loadKnowledgeBases: (force?: boolean) => Promise<void>;
 
   setStreaming: (streaming: boolean) => void;
   /** 登出：先同步清理本地凭证，再等待后端清除 Cookie，避免跳转与登录态探测竞态 */
@@ -105,6 +108,10 @@ export const AVATAR_EMOJI: Record<string, string> = {
   star: "⭐",
 };
 
+let conversationsInFlight: Promise<void> | null = null;
+let knowledgeBasesInFlight: Promise<void> | null = null;
+const META_TTL_MS = 20_000;
+
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   username: null,
   nickname: null,
@@ -119,12 +126,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   conversations: [],
   conversationsLoading: false,
   conversationsLoaded: false,
+  conversationsError: null,
+  conversationsLastLoadedAt: 0,
   activeConversationId: null,
 
   knowledgeBases: [],
   knowledgeBasesLoading: false,
   knowledgeBasesLoaded: false,
   knowledgeBasesError: null,
+  knowledgeBasesLastLoadedAt: 0,
   selectedKbId: null,
 
   streaming: false,
@@ -184,54 +194,84 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       }
     }
   },
-  loadConversations: async () => {
-    // 登出后不再发起注定失败的请求（轻微 #19：登出残留 401/403 请求）
+  loadConversations: (force = false) => {
     if (typeof window !== "undefined" && !get().username && !localStorage.getItem("nexusrag_user")) {
-      return;
+      return Promise.resolve();
     }
-    set({ conversationsLoading: true });
-    try {
-      const list = await api.listConversations();
-      set({ conversations: list, conversationsLoading: false, conversationsLoaded: true });
-    } catch (err) {
-      set({ conversationsLoading: false, conversationsLoaded: true });
-      get().showToast(err instanceof Error ? err.message : "加载对话列表失败");
+    if (!force && get().conversationsLoaded && Date.now() - get().conversationsLastLoadedAt < META_TTL_MS) {
+      return Promise.resolve();
     }
+    if (conversationsInFlight) return conversationsInFlight;
+    if (force) invalidateApiCache("/api/conversations");
+    set({ conversationsLoading: true, conversationsError: null });
+    conversationsInFlight = api
+      .listConversations()
+      .then((list) => {
+        set({
+          conversations: Array.isArray(list) ? list : [],
+          conversationsLoading: false,
+          conversationsLoaded: true,
+          conversationsError: null,
+          conversationsLastLoadedAt: Date.now(),
+        });
+      })
+      .catch((err) => {
+        const message = err instanceof Error && err.message ? err.message : "加载对话列表失败";
+        set({ conversationsLoading: false, conversationsError: message });
+        get().showToast(message);
+      })
+      .finally(() => {
+        conversationsInFlight = null;
+      });
+    return conversationsInFlight;
   },
 
   setKnowledgeBases: (knowledgeBases) => set({ knowledgeBases }),
   setSelectedKbId: (selectedKbId) => set({ selectedKbId }),
-  loadKnowledgeBases: async () => {
-    // 登出后不再发起注定失败的请求（轻微 #19）
+  loadKnowledgeBases: (force = false) => {
     if (typeof window !== "undefined" && !get().username && !localStorage.getItem("nexusrag_user")) {
-      return;
+      return Promise.resolve();
     }
+    if (!force && get().knowledgeBasesLoaded && Date.now() - get().knowledgeBasesLastLoadedAt < META_TTL_MS) {
+      return Promise.resolve();
+    }
+    if (knowledgeBasesInFlight) return knowledgeBasesInFlight;
+    if (force) invalidateApiCache("/api/kb");
     set({ knowledgeBasesLoading: true, knowledgeBasesError: null });
-    try {
-      const list = await api.listKbs();
-      const currentSelected = get().selectedKbId;
-      set({
-        knowledgeBases: list,
-        knowledgeBasesLoading: false,
-        knowledgeBasesLoaded: true,
-        knowledgeBasesError: null,
-        selectedKbId:
-          currentSelected && list.some((kb) => kb.id === currentSelected)
-            ? currentSelected
-            : list.length > 0
-            ? list[0].id
-            : null,
+    knowledgeBasesInFlight = api
+      .listKbs()
+      .then((rawList) => {
+        const list = Array.isArray(rawList) ? rawList : [];
+        const currentSelected = get().selectedKbId;
+        set({
+          knowledgeBases: list,
+          knowledgeBasesLoading: false,
+          knowledgeBasesLoaded: true,
+          knowledgeBasesError: null,
+          knowledgeBasesLastLoadedAt: Date.now(),
+          selectedKbId:
+            currentSelected && list.some((kb) => kb.id === currentSelected)
+              ? currentSelected
+              : currentSelected != null
+                ? null
+                : list.length > 0
+                  ? list[0].id
+                  : null,
+        });
+      })
+      .catch((err) => {
+        const message = err instanceof Error && err.message ? err.message : "加载知识库列表失败";
+        set({
+          knowledgeBasesLoading: false,
+          knowledgeBasesLoaded: true,
+          knowledgeBasesError: message,
+        });
+        get().showToast(message);
+      })
+      .finally(() => {
+        knowledgeBasesInFlight = null;
       });
-    } catch (err) {
-      // 加载失败必须保留明确错误态（供页面展示错误提示 + 重试），不能静默退化为「没有知识库」
-      const message = err instanceof Error && err.message ? err.message : "加载知识库列表失败";
-      set({
-        knowledgeBasesLoading: false,
-        knowledgeBasesLoaded: true,
-        knowledgeBasesError: message,
-      });
-      get().showToast(message);
-    }
+    return knowledgeBasesInFlight;
   },
 
   setStreaming: (streaming) => set({ streaming }),
@@ -243,6 +283,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       localStorage.removeItem("nexusrag_auth_mode");
       localStorage.removeItem("nexusrag_last_conversation");
     }
+    invalidateApiCache();
     set({
       username: null,
       role: null,
@@ -250,11 +291,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       conversations: [],
       conversationsLoading: false,
       conversationsLoaded: false,
+      conversationsError: null,
+      conversationsLastLoadedAt: 0,
       activeConversationId: null,
       knowledgeBases: [],
       knowledgeBasesLoading: false,
       knowledgeBasesLoaded: false,
       knowledgeBasesError: null,
+      knowledgeBasesLastLoadedAt: 0,
       selectedKbId: null,
       streaming: false,
     });

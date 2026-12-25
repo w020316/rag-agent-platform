@@ -1,3 +1,5 @@
+import { pushRateLimitRetry, clearRateLimitRetry } from "./rateLimitNotice";
+
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "http://localhost:8080";
 
 export interface KnowledgeBase {
@@ -93,6 +95,7 @@ export interface SearchDebugResponse {
   embeddingModel?: string;
   embeddingDimension?: number;
   rerankMode?: "external" | "lexical" | string;
+  lexicalFallback?: boolean;
 }
 
 export interface DocumentChunk {
@@ -116,6 +119,13 @@ export interface RagTrace {
   conversationId?: number | null;
   conversationTitle?: string | null;
   kbName?: string | null;
+  userId?: number | null;
+  answerPreview?: string | null;
+  retrievalMs?: number | null;
+  ttftMs?: number | null;
+  toolCallsJson?: string | null;
+  toolCalls?: Array<Record<string, unknown>> | null;
+  retrievedChunkIds?: number[] | null;
   createdAt: string;
   chunkDetails?: Array<{
     chunkId: number;
@@ -155,6 +165,10 @@ export interface RagEval {
   annotations?: EvalAnnotation[] | null;
   precisionK?: number | null;
   mrr?: number | null;
+  retrievedChunkIds?: number[] | null;
+  annotatedCount?: number | null;
+  annotatedPrecision?: number | null;
+  metricVersion?: string | null;
   createdAt: string;
 }
 
@@ -165,6 +179,56 @@ export interface ApiKeyItem {
   revoked: boolean;
   lastUsedAt?: string | null;
   createdAt?: string | null;
+  scopes?: string[] | string | null;
+  expiresAt?: string | null;
+}
+
+export interface DeletionImpact {
+  conversations: number;
+  evaluations: number;
+  batches: number;
+  traces: number;
+  [key: string]: number;
+}
+
+export interface GovernanceConversation {
+  id: number;
+  userId: number;
+  username?: string;
+  title: string;
+  kbId?: number | null;
+  messageCount: number;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+}
+
+export interface MailOpsStatus {
+  configured: boolean;
+  available: boolean;
+  cooldownRemainingSec: number;
+}
+
+export interface AdminOpsStatus {
+  mail: MailOpsStatus;
+  rerank: { externalEnabled: boolean; mode: "external" | "lexicalFallback" | string; model?: string | null };
+  instance: { uptimeSeconds: number; note?: string | null };
+}
+
+export interface DataIntegrityCounts {
+  [key: string]: unknown;
+}
+
+export interface DeleteAccountPayload {
+  password: string;
+  confirmUsername: string;
+}
+
+export interface AdminConfigData {
+  minScore: number;
+  rateLimitPerMinute: number;
+  chatModel?: string;
+  embeddingModel?: string;
+  traceRetentionDays?: number;
 }
 
 export interface UserProfile {
@@ -383,7 +447,7 @@ function noteSlowStart() {
   const timer = window.setTimeout(() => {
     slowRequestCount++;
     window.dispatchEvent(new CustomEvent("nexusrag:slow-network", { detail: slowRequestCount }));
-  }, 6000);
+  }, 8000);
   return () => {
     window.clearTimeout(timer);
     if (slowRequestCount > 0) {
@@ -414,80 +478,288 @@ export function friendlyModelMessage(msg: string): string {
   return m.trim();
 }
 
+export class ApiError extends Error {
+  status?: number;
+  retryAfterSec?: number;
+  gatewayBlocked?: boolean;
+  timeout?: boolean;
+
+  constructor(
+    message: string,
+    fields: { status?: number; retryAfterSec?: number; gatewayBlocked?: boolean; timeout?: boolean } = {}
+  ) {
+    super(message);
+    this.name = "ApiError";
+    this.status = fields.status;
+    this.retryAfterSec = fields.retryAfterSec;
+    this.gatewayBlocked = fields.gatewayBlocked;
+    this.timeout = fields.timeout;
+  }
+}
+
+const GATEWAY_BLOCKED_MESSAGE =
+  "搜索内容包含触发网关安全防火墙的特殊字符组合（如部分 SQL 语法片段），请改用自然语言描述后重试。这并非服务器宕机。";
+const REQUEST_TIMEOUT_MESSAGE = "服务响应超时（可能云端实例正在唤醒），请稍后重试或点击重试按钮";
+const STREAM_WAKE_MESSAGE = "连接中断或云端服务仍在唤醒（免费实例唤醒约需 2–4 分钟），请点击重试";
+
+function parseRetryAfterSec(header: string | null, fallback = 2): number {
+  if (!header) return fallback;
+  const numeric = Number(header);
+  if (Number.isFinite(numeric) && numeric >= 0) return numeric;
+  const dateMs = Date.parse(header);
+  if (Number.isFinite(dateMs)) return Math.max(0.5, (dateMs - Date.now()) / 1000);
+  return fallback;
+}
+
+function buildErrorFromBody(res: Response, text: string): ApiError {
+  const requestId = res.headers.get("X-Request-Id");
+  const suffix = requestId ? `（请求 ID: ${requestId}）` : "";
+  const contentType = (res.headers.get("Content-Type") || "").toLowerCase();
+  const trimmed = text.trim();
+  const looksHtml = contentType.includes("text/html") || /<html\b|<title>\s*Blocked/i.test(trimmed);
+  let json: { code?: number; message?: string; data?: unknown } | null = null;
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed === "object") json = parsed;
+  } catch {
+    // 非 JSON 响应（网关 HTML / 代理文本）
+  }
+
+  if (res.status === 403 && looksHtml && !(json && ("message" in json || "code" in json))) {
+    return new ApiError(GATEWAY_BLOCKED_MESSAGE, { status: 403, gatewayBlocked: true });
+  }
+
+  const retryAfterHeader = res.headers.get("Retry-After");
+  if (res.status === 429 || json?.code === 429) {
+    const rawSec = parseRetryAfterSec(retryAfterHeader, 2);
+    const sec = Number.isInteger(rawSec) && rawSec > 0 ? rawSec : Math.max(1, Math.ceil(rawSec));
+    return new ApiError(`请求过于频繁，请在 ${sec} 秒后重试`, { status: 429, retryAfterSec: sec });
+  }
+
+  if (res.status === 502 || res.status === 503 || res.status === 504) {
+    return new ApiError(`云端服务正在唤醒或暂时不可用（HTTP ${res.status}），请稍后重试`, { status: res.status });
+  }
+
+  if (json && res.status >= 200 && res.status < 300 && (json.code === 200 || json.code === undefined)) {
+    return new ApiError("响应格式异常", { status: res.status });
+  }
+
+  if (json?.message) {
+    const bizCode = typeof json.code === "number" && json.code >= 400 ? json.code : undefined;
+    const status = res.status >= 400 ? res.status : bizCode ?? res.status;
+    return new ApiError(`${json.message}${suffix}`, { status });
+  }
+
+  if (!looksHtml && !text.trim() && !res.ok) {
+    return new ApiError(`服务暂不可用 (${res.status})${suffix}`, { status: res.status });
+  }
+
+  return new ApiError(
+    `${res.ok ? "响应格式异常" : `服务暂不可用 (${res.status})`}${suffix}`,
+    { status: res.status }
+  );
+}
+
+async function parseErrorResponse(res: Response): Promise<ApiError> {
+  const text = await res.text().catch(() => "");
+  return buildErrorFromBody(res, text);
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+const TTL_CACHEABLE_PATHS = new Set([
+  "/api/auth/me",
+  "/api/kb",
+  "/api/conversations",
+  "/api/conversations/folders",
+  "/api/mcp/tools",
+]);
+const TTL_CACHE_MS = 20_000;
+const ttlCache = new Map<string, { at: number; data: unknown }>();
+const inFlightGet = new Map<string, Promise<unknown>>();
+
+function cloneJson<T>(value: T): T {
+  try {
+    if (typeof structuredClone === "function") return structuredClone(value);
+    return JSON.parse(JSON.stringify(value)) as T;
+  } catch {
+    return value;
+  }
+}
+
+function tokenScopeKey(): string {
+  return getAuthMode() === "header" ? `header:${getLegacyToken() ?? ""}` : "cookie";
+}
+
+export function invalidateApiCache(prefix?: string) {
+  if (!prefix) {
+    ttlCache.clear();
+    return;
+  }
+  for (const key of Array.from(ttlCache.keys())) {
+    if (key.includes(prefix)) ttlCache.delete(key);
+  }
+}
+
+function clearAllApiCaches() {
+  ttlCache.clear();
+  inFlightGet.clear();
+  clearRateLimitRetry();
+}
+
 async function request<T>(
   path: string,
   options: RequestInit = {},
   opts: { withAuth?: boolean; timeoutMs?: number; signal?: AbortSignal } = {}
 ): Promise<T> {
   const withAuth = opts.withAuth !== false;
-  const headers: Record<string, string> = {
-    ...(options.headers as Record<string, string>),
-  };
-  if (withAuth && getAuthMode() === "header") {
-    const token = getLegacyToken();
-    if (token) {
-      headers["Authorization"] = `Bearer ${token}`;
-    }
-  }
-  if (!(options.body instanceof FormData) && !headers["Content-Type"]) {
-    headers["Content-Type"] = "application/json";
+  const method = (options.method || "GET").toUpperCase();
+  const isGet = method === "GET" || method === "HEAD";
+  const isCacheableGet = method === "GET" && TTL_CACHEABLE_PATHS.has(path);
+  const cacheKey = `${tokenScopeKey()}|${path}`;
+  const url = `${API_BASE}${path}`;
+
+  if (isCacheableGet) {
+    const cached = ttlCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < TTL_CACHE_MS) return cloneJson(cached.data as T);
+    const pending = inFlightGet.get(cacheKey);
+    if (pending) return cloneJson((await pending) as T);
   }
 
-  // 请求超时上限（P0-2）：默认 45s，防止请求无限挂起导致界面卡死
-  const timeoutMs = opts.timeoutMs ?? 45_000;
-  const abortController = new AbortController();
-  let timedOut = false;
-  const timeoutTimer = setTimeout(() => {
-    timedOut = true;
-    abortController.abort();
-  }, timeoutMs);
-  const externalSignal = opts.signal;
-  const onExternalAbort = () => abortController.abort();
-  if (externalSignal) {
-    if (externalSignal.aborted) abortController.abort();
-    else externalSignal.addEventListener("abort", onExternalAbort);
-  }
-
-  const doneSlow = noteSlowStart();
-  try {
-    const res = await fetchWithRetry(
-      `${API_BASE}${path}`,
-      { ...options, headers, credentials: "include", signal: abortController.signal },
-      1
-    );
-    if (res.status === 401 && typeof window !== "undefined" && withAuth) {
-      clearLocalCredentials();
-      window.dispatchEvent(new Event("nexusrag:unauthorized"));
+  const execute = async (): Promise<T> => {
+    const headers: Record<string, string> = { ...(options.headers as Record<string, string>) };
+    if (withAuth && getAuthMode() === "header") {
+      const token = getLegacyToken();
+      if (token) headers["Authorization"] = `Bearer ${token}`;
     }
-    const text = await res.text();
-    const requestId = res.headers.get("X-Request-Id");
-    let json: { code?: number; message?: string; data?: T };
+    if (!(options.body instanceof FormData) && !headers["Content-Type"] && method !== "GET" && method !== "HEAD") {
+      headers["Content-Type"] = "application/json";
+    }
+
+    const timeoutMs = opts.timeoutMs ?? 120_000;
+    const abortController = new AbortController();
+    let timedOut = false;
+    const timeoutTimer = setTimeout(() => {
+      timedOut = true;
+      abortController.abort();
+    }, timeoutMs);
+    const externalSignal = opts.signal;
+    const onExternalAbort = () => abortController.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) abortController.abort();
+      else externalSignal.addEventListener("abort", onExternalAbort);
+    }
+
+    const doneSlow = noteSlowStart();
+    let rateLimitRetries = 0;
     try {
-      json = JSON.parse(text);
-    } catch {
-      throw new Error((res.ok ? "响应格式异常" : `服务暂不可用 (${res.status})`)
-        + (requestId ? `（请求 ID: ${requestId}）` : ""));
-    }
-    if (json.code !== 200) {
-      throw new Error((json.message || "请求失败") + (requestId ? `（请求 ID: ${requestId}）` : ""));
-    }
-    return json.data as T;
-  } catch (err) {
-    if (err instanceof DOMException && err.name === "AbortError") {
-      if (externalSignal?.aborted) {
-        throw err;
+      while (true) {
+        let res: Response;
+        try {
+          res = await fetchWithRetry(
+            url,
+            { ...options, headers, credentials: "include", signal: abortController.signal },
+            2,
+            () => timedOut || abortController.signal.aborted
+          );
+        } catch (err) {
+          if (externalSignal?.aborted) throw err;
+          if (timedOut || (err instanceof DOMException && err.name === "AbortError")) {
+            throw new ApiError(REQUEST_TIMEOUT_MESSAGE, { timeout: true });
+          }
+          throw new ApiError("连接中断或云端服务仍在唤醒（免费实例唤醒约需 2–4 分钟），请稍后重试");
+        }
+
+        if (res.status === 429) {
+          const rawRetryAfter = parseRetryAfterSec(res.headers.get("Retry-After"), 2);
+          if (isGet && rateLimitRetries < 2) {
+            rateLimitRetries++;
+            const clamped = Math.min(15, Math.max(0.5, rawRetryAfter));
+            const waitSec = clamped * (1 + (Math.random() * 0.3 - 0.15));
+            pushRateLimitRetry(Math.ceil(waitSec * 10) / 10, true);
+            await sleep(waitSec * 1000, abortController.signal);
+            continue;
+          }
+          const sec = Number.isInteger(rawRetryAfter) && rawRetryAfter > 0
+            ? rawRetryAfter
+            : Math.max(1, Math.ceil(rawRetryAfter));
+          if (!isGet) pushRateLimitRetry(sec, false);
+          throw new ApiError(`请求过于频繁，请在 ${sec} 秒后重试`, { status: 429, retryAfterSec: sec });
+        }
+
+        if (res.status === 401 && typeof window !== "undefined" && withAuth) {
+          clearLocalCredentials();
+          window.dispatchEvent(new Event("nexusrag:unauthorized"));
+        }
+
+        const text = await res.text();
+        const parsedProbe = (() => {
+          try {
+            return JSON.parse(text) as { code?: number };
+          } catch {
+            return null;
+          }
+        })();
+        if (!res.ok || (parsedProbe && parsedProbe.code !== undefined && parsedProbe.code !== 200)) {
+          throw buildErrorFromBody(res, text);
+        }
+        if (!parsedProbe) {
+          throw buildErrorFromBody(res, text);
+        }
+
+        if (method !== "GET" && method !== "HEAD") {
+          invalidateApiCache();
+          clearRateLimitRetry();
+        }
+        const data = (parsedProbe as { data?: T }).data as T;
+        if (isCacheableGet) ttlCache.set(cacheKey, { at: Date.now(), data });
+        return data;
       }
-      if (timedOut) {
-        throw new Error(`请求超时（${Math.round(timeoutMs / 1000)} 秒），请检查网络连接或稍后重试`);
+    } catch (err) {
+      if (err instanceof ApiError) throw err;
+      if (err instanceof DOMException && err.name === "AbortError") {
+        if (externalSignal?.aborted) throw err;
+        throw new ApiError(REQUEST_TIMEOUT_MESSAGE, { timeout: true });
       }
-      throw new Error(`请求超时（${Math.round(timeoutMs / 1000)} 秒），请检查网络连接或稍后重试`);
+      if (err instanceof Error) {
+        const wrapped = new ApiError(err.message || "请求失败");
+        wrapped.status = (err as { status?: number }).status;
+        throw wrapped;
+      }
+      throw new ApiError("请求失败，请稍后重试");
+    } finally {
+      clearTimeout(timeoutTimer);
+      externalSignal?.removeEventListener("abort", onExternalAbort);
+      doneSlow?.();
     }
-    throw err;
-  } finally {
-    clearTimeout(timeoutTimer);
-    externalSignal?.removeEventListener("abort", onExternalAbort);
-    doneSlow?.();
+  };
+
+  if (isCacheableGet) {
+    const promise = execute();
+    inFlightGet.set(cacheKey, promise);
+    try {
+      return cloneJson(await promise);
+    } finally {
+      if (inFlightGet.get(cacheKey) === promise) inFlightGet.delete(cacheKey);
+    }
   }
+  return execute();
 }
 
 function clearLocalCredentials() {
@@ -496,29 +768,55 @@ function clearLocalCredentials() {
   localStorage.removeItem("nexusrag_user");
   localStorage.removeItem("nexusrag_auth_mode");
   authMode = null;
+  clearAllApiCaches();
 }
 
 async function fetchWithRetry(
   url: string,
   options: RequestInit,
-  retries = 1
+  retries = 2,
+  isAborted?: () => boolean
 ): Promise<Response> {
-  try {
-    const res = await fetch(url, options);
-    if ((res.status === 502 || res.status === 503 || res.status === 504) && retries > 0) {
-      await new Promise((r) => setTimeout(r, 1500));
-      return fetchWithRetry(url, options, retries - 1);
-    }
-    return res;
-  } catch (err) {
-    if (err instanceof DOMException && err.name === "AbortError") {
+  let attempt = 0;
+  while (true) {
+    try {
+      const res = await fetch(url, options);
+      if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < retries) {
+        const baseMs = attempt === 0 ? 1000 : 2000;
+        attempt++;
+        await sleep(baseMs + Math.floor(Math.random() * 250), options.signal ?? undefined);
+        continue;
+      }
+      return res;
+    } catch (err) {
+      if ((err as Error)?.name === "AbortError" || isAborted?.() || options.signal?.aborted) {
+        throw err;
+      }
+      if (attempt < retries) {
+        const baseMs = attempt === 0 ? 1000 : 2000;
+        attempt++;
+        await sleep(baseMs + Math.floor(Math.random() * 250), options.signal ?? undefined);
+        continue;
+      }
       throw err;
     }
-    if (retries > 0) {
-      await new Promise((r) => setTimeout(r, 1500));
-      return fetchWithRetry(url, options, retries - 1);
+  }
+}
+
+/** 无需登录的存活探针：优先轻量 /api/health/live，旧后端 404 时回退 /api/health */
+export async function probeBackendLive(timeoutMs = 8000): Promise<boolean> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    let res = await fetch(`${API_BASE}/api/health/live`, { cache: "no-store", signal: controller.signal });
+    if (res.status === 404) {
+      res = await fetch(`${API_BASE}/api/health`, { cache: "no-store", signal: controller.signal });
     }
-    throw new Error("网络请求失败，请检查网络连接或稍后重试");
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -528,7 +826,7 @@ export const api = {
     const res = await request<{ token: string; username: string; tenantId?: number }>(
       "/api/auth/login",
       { method: "POST", body: JSON.stringify({ username, password }) },
-      { withAuth: false }
+      { withAuth: false, timeoutMs: 150_000 }
     );
     authMode = await detectAuthMode();
     if (typeof window !== "undefined") {
@@ -545,7 +843,7 @@ export const api = {
     const res = await request<{ token: string; username: string; tenantId?: number }>(
       "/api/auth/register",
       { method: "POST", body: JSON.stringify({ username, password, inviteCode, email }) },
-      { withAuth: false }
+      { withAuth: false, timeoutMs: 150_000 }
     );
     authMode = await detectAuthMode();
     if (typeof window !== "undefined") {
@@ -584,10 +882,13 @@ export const api = {
 
   sessions: () => request<SessionInfo[]>("/api/auth/sessions"),
 
-  myAuditLogs: (params: { page?: number; size?: number } = {}) => {
+  myAuditLogs: (params: { page?: number; size?: number; action?: string; from?: string; to?: string } = {}) => {
     const search = new URLSearchParams();
     if (params.page) search.set("page", String(params.page));
     if (params.size) search.set("size", String(params.size));
+    if (params.action) search.set("action", params.action);
+    if (params.from) search.set("from", params.from);
+    if (params.to) search.set("to", params.to);
     const qs = search.toString();
     return request<{ items: AuditLogItem[]; total: number; page: number; size: number }>(
       `/api/auth/audit-logs${qs ? `?${qs}` : ""}`
@@ -604,7 +905,7 @@ export const api = {
     request<{ revoked: number }>(`/api/auth/sessions/stale?days=${days}`, { method: "DELETE" }),
 
   forgotPassword: (account: string, opts: { timeoutMs?: number } = {}) =>
-    request<{ mailConfigured: boolean; mailAvailable?: boolean; emailSent: boolean; message: string }>(
+    request<{ mailConfigured?: boolean; mailAvailable?: boolean; emailSent?: boolean; message: string }>(
       "/api/auth/forgot",
       {
         method: "POST",
@@ -624,7 +925,8 @@ export const api = {
       `/api/auth/reset-password/validate?token=${encodeURIComponent(token)}`
     ),
 
-  deleteAccount: () => request<void>("/api/auth/account", { method: "DELETE" }),
+  deleteAccount: (data: DeleteAccountPayload) =>
+    request<void>("/api/auth/account", { method: "DELETE", body: JSON.stringify(data) }, { timeoutMs: 30_000 }),
 
   /* ---------------- 管理员控制台（M-1） ---------------- */
   adminListUsers: (params: { q?: string; role?: string; page?: number; size?: number } = {}) => {
@@ -641,6 +943,8 @@ export const api = {
         email: string;
         role: string;
         tenantId: number;
+        disabled?: boolean;
+        tenantRole?: string;
         lastLoginAt?: string | null;
         createdAt: string;
       }>;
@@ -691,15 +995,19 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ action, ids }),
     }),
-  adminConfig: () =>
-    request<{ minScore: number; rateLimitPerMinute: number; chatModel?: string; embeddingModel?: string }>(
-      "/api/admin/config"
+  adminConfig: () => request<AdminConfigData>("/api/admin/config"),
+  adminUpdateConfig: (data: { minScore?: number; rateLimitPerMinute?: number; traceRetentionDays?: number }) =>
+    request<AdminConfigData>("/api/admin/config", { method: "PUT", body: JSON.stringify(data) }),
+  getAdminOpsStatus: () => request<AdminOpsStatus>("/api/admin/ops-status"),
+  resetMailCircuit: () =>
+    request<{ mail?: MailOpsStatus; configured?: boolean; available?: boolean; cooldownRemainingSec?: number }>(
+      "/api/admin/mail/reset",
+      { method: "POST" }
     ),
-  adminUpdateConfig: (data: { minScore?: number; rateLimitPerMinute?: number }) =>
-    request<{ minScore: number; rateLimitPerMinute: number; chatModel?: string; embeddingModel?: string }>(
-      "/api/admin/config",
-      { method: "PUT", body: JSON.stringify(data) }
-    ),
+  sendAdminTestMail: () =>
+    request<{ sent: boolean; message: string }>("/api/admin/mail/test", { method: "POST" }),
+  scanDataOrphans: () => request<DataIntegrityCounts>("/api/admin/data-integrity/orphans"),
+  cleanupDataOrphans: () => request<DataIntegrityCounts>("/api/admin/data-integrity/cleanup", { method: "POST" }),
   adminHealth: () => request<AdminHealth>("/api/admin/health"),
   adminSetUserStatus: (userId: number, disabled: boolean) =>
     request<{ id: number; disabled: boolean }>(`/api/admin/users/${userId}/status`, {
@@ -737,14 +1045,25 @@ export const api = {
       body: JSON.stringify(data),
     }),
 
-  deleteKnowledgeBase: (kbId: number, opts?: { signal?: AbortSignal; timeoutMs?: number }) =>
-    request<void>(
+  deleteKnowledgeBase: (
+    kbId: number,
+    opts?: { signal?: AbortSignal; timeoutMs?: number }
+  ) =>
+    request<{
+      unboundConversations?: number;
+      conversations?: number;
+      deletedEvaluations?: number;
+      evaluations?: number;
+      [key: string]: unknown;
+    } | null>(
       `/api/kb/${kbId}`,
       {
         method: "DELETE",
       },
-      { timeoutMs: opts?.timeoutMs, signal: opts?.signal }
+      { timeoutMs: opts?.timeoutMs ?? 60_000, signal: opts?.signal }
     ),
+
+  getKbDeletionImpact: (kbId: number) => request<DeletionImpact>(`/api/kb/${kbId}/deletion-impact`),
 
   listDocs: (kbId: number) => request<KbDocument[]>(`/api/kb/${kbId}/documents`),
 
@@ -877,13 +1196,31 @@ export const api = {
       body: JSON.stringify({ pinned }),
     }),
 
-  deleteConversation: (id: number) =>
-    request<void>(`/api/conversations/${id}`, {
+  deleteConversation: (id: number, deleteTraces = false) =>
+    request<void>(`/api/conversations/${id}${deleteTraces ? "?deleteTraces=true" : ""}`, {
       method: "DELETE",
     }),
 
-  deleteAllConversations: () =>
-    request<void>("/api/conversations", {
+  cancelChat: (conversationId?: number | null) =>
+    request<{ cancelled: boolean; persisted?: boolean; contentLength?: number; messageId?: number }>(
+      "/api/chat/cancel",
+      { method: "POST", body: JSON.stringify({ conversationId: conversationId ?? null }) },
+      { timeoutMs: 8000 }
+    ),
+
+  listGovernanceConversations: (userId: number) =>
+    request<GovernanceConversation[] | { items: GovernanceConversation[] }>(
+      `/api/conversations/governance/list?userId=${encodeURIComponent(String(userId))}`
+    ),
+
+  adminDeleteConversation: (id: number, deleteTraces = false) =>
+    request<void>(
+      `/api/conversations/governance/${id}?deleteTraces=${deleteTraces ? "true" : "false"}`,
+      { method: "DELETE" }
+    ),
+
+  deleteAllConversations: (deleteTraces = false) =>
+    request<void>(`/api/conversations${deleteTraces ? "?deleteTraces=true" : ""}`, {
       method: "DELETE",
     }),
 
@@ -998,8 +1335,12 @@ export const api = {
       note?: string;
       department?: string;
       email?: string;
-      /** true=邀请邮件已直发；false=未配置邮件或发送失败，走链接分享 */
+      /** true=邀请邮件已直发（当前后端改异步队列投递，多为 false） */
       emailSent?: boolean;
+      /** true=邀请邮件已提交异步投递队列（不代表 SMTP 已投递成功） */
+      emailQueued?: boolean;
+      /** 异步投递或失败时的服务端说明文案 */
+      emailNotice?: string | null;
       /** 邮件发送失败时的原因提示（如 SMTP 不可用/超时），供前端显式提示 */
       emailError?: string | null;
       mailConfigured?: boolean;
@@ -1104,6 +1445,14 @@ export const api = {
 
   getTraceDetail: (id: number | string) => request<RagTrace>(`/api/traces/${id}`),
 
+  deleteTrace: (id: number | string) => request<void>(`/api/traces/${id}`, { method: "DELETE" }),
+
+  deleteMyTraces: (allTenant = false) =>
+    request<{ deleted?: number; allTenant?: boolean } | number | null>(
+      `/api/traces${allTenant ? "?allTenant=true" : ""}`,
+      { method: "DELETE" }
+    ),
+
   listEvaluations: () => request<RagEval[]>("/api/evaluations"),
 
   saveEvaluation: (data: {
@@ -1113,6 +1462,7 @@ export const api = {
     annotations: EvalAnnotation[];
     precisionK: number | null;
     mrr: number | null;
+    retrievedChunkIds?: number[];
   }) => request<RagEval>("/api/evaluations", { method: "POST", body: JSON.stringify(data) }),
 
   updateEvaluation: (
@@ -1123,6 +1473,7 @@ export const api = {
       annotations?: EvalAnnotation[];
       precisionK?: number | null;
       mrr?: number | null;
+      retrievedChunkIds?: number[];
     }
   ) => request<RagEval>(`/api/evaluations/${id}`, { method: "PUT", body: JSON.stringify(data) }),
 
@@ -1159,11 +1510,18 @@ export const api = {
   /* ---------------- 开放 API Key（M-12） ---------------- */
   listApiKeys: () => request<ApiKeyItem[]>("/api/keys"),
 
-  createApiKey: (name: string) =>
-    request<{ id: number; name: string; apiKey: string }>("/api/keys", {
-      method: "POST",
-      body: JSON.stringify({ name }),
-    }),
+  createApiKey: (name: string, options?: { scopes?: string[]; expiresInDays?: number | null }) =>
+    request<{ id: number; name: string; apiKey: string; scopes?: string[]; expiresAt?: string | null }>(
+      "/api/keys",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          name,
+          ...(options?.scopes ? { scopes: options.scopes } : {}),
+          ...(options && "expiresInDays" in options ? { expiresInDays: options.expiresInDays } : {}),
+        }),
+      }
+    ),
 
   revokeApiKey: (id: number) => request<void>(`/api/keys/${id}`, { method: "DELETE" }),
 
@@ -1205,8 +1563,16 @@ export async function streamChat(
     /** 正常结束；messageId 为本次落库的助手消息 ID（无会话/空回答时为 -1），用于反馈定位 */
     onDone: (payload?: { messageId?: number }) => void;
     onError: (err: string) => void;
+    onStatusMessage?: (msg: string) => void;
     /** 检索元信息：阈值 / 概览模式 / 命中数 */
-    onMeta?: (meta: { minScore: number; mode: string; citedCount: number }) => void;
+    onMeta?: (meta: {
+      minScore: number;
+      effectiveMinScore?: number;
+      mode: string;
+      citedCount: number;
+      nearMissCount?: number;
+      lexicalFallback?: boolean;
+    }) => void;
   },
   signal?: AbortSignal,
   conversationId?: number | null,
@@ -1214,36 +1580,67 @@ export async function streamChat(
   carryHistory?: boolean,
   /** 重试/重新生成时传 false：后端不再重复落库用户消息（严重 #4） */
   persistUserMessage?: boolean,
-  /** 本次请求的相关性阈值（缺失内容 #10）：不传跟随服务端默认 */
+  /** 本次请求的相关性阈值：0 会原样传给后端 */
   minScore?: number | null,
   /** 本次会话临时禁用的工具名列表（仅影响本次调用） */
-  disabledTools?: string[]
+  disabledTools?: string[],
+  extraOptions?: { onStatusMessage?: (msg: string) => void }
 ) {
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-  };
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (getAuthMode() === "header") {
     const token = getLegacyToken();
-    if (token) {
-      headers["Authorization"] = `Bearer ${token}`;
-    }
+    if (token) headers["Authorization"] = `Bearer ${token}`;
   }
-  const res = await fetch(`${API_BASE}/api/chat/stream`, {
-    method: "POST",
-    headers,
-    credentials: "include",
-    body: JSON.stringify({
-      kbId,
-      question,
-      conversationId: conversationId ?? undefined,
-      topK: topK ?? undefined,
-      carryHistory: carryHistory ?? undefined,
-      persistUserMessage: persistUserMessage === false ? false : undefined,
-      minScore: minScore ?? undefined,
-      disabledTools: disabledTools && disabledTools.length > 0 ? disabledTools : undefined,
-    }),
-    signal,
+
+  const body = JSON.stringify({
+    kbId,
+    question,
+    conversationId: conversationId ?? undefined,
+    topK: topK ?? undefined,
+    carryHistory: carryHistory ?? undefined,
+    persistUserMessage: persistUserMessage === false ? false : undefined,
+    ...(minScore !== undefined && minScore !== null ? { minScore } : {}),
+    disabledTools: disabledTools && disabledTools.length > 0 ? disabledTools : undefined,
   });
+
+  let res: Response | null = null;
+  let rateRetried = false;
+  while (true) {
+    try {
+      res = await fetch(`${API_BASE}/api/chat/stream`, {
+        method: "POST",
+        headers,
+        credentials: "include",
+        body,
+        signal,
+      });
+    } catch (err) {
+      if (signal?.aborted || (err as Error)?.name === "AbortError") throw err;
+      callbacks.onError(STREAM_WAKE_MESSAGE);
+      return;
+    }
+
+    if (res.status === 429 && !rateRetried) {
+      rateRetried = true;
+      const rawSec = parseRetryAfterSec(res.headers.get("Retry-After"), 2);
+      const waitSec = Math.min(30, Math.max(0.5, rawSec));
+      const displaySec = Math.max(1, Math.ceil(rawSec));
+      const notice = `AI 请求繁忙，服务端建议 ${displaySec} 秒后恢复，正在自动重试…`;
+      callbacks.onStatusMessage?.(notice);
+      extraOptions?.onStatusMessage?.(notice);
+      pushRateLimitRetry(waitSec, true);
+      await res.body?.cancel().catch(() => undefined);
+      try {
+        await sleep(waitSec * 1000, signal ?? undefined);
+      } catch {
+        throw new DOMException("Aborted", "AbortError");
+      }
+      continue;
+    }
+    break;
+  }
+
+  if (!res) return;
 
   if (res.status === 401 && typeof window !== "undefined") {
     clearLocalCredentials();
@@ -1251,15 +1648,12 @@ export async function streamChat(
   }
 
   if (!res.ok || !res.body) {
-    let message = `无法连接流式问答服务 (${res.status})`;
-    try {
-      const errText = await res.text();
-      const parsed = JSON.parse(errText);
-      if (parsed?.message) message = parsed.message;
-    } catch {
-      // keep fallback message
+    const error = await parseErrorResponse(res);
+    if (error.status === 429) {
+      const sec = error.retryAfterSec ?? parseRetryAfterSec(res.headers.get("Retry-After"), 2);
+      pushRateLimitRetry(Math.min(30, Math.max(1, sec)), false);
     }
-    callbacks.onError(message);
+    callbacks.onError(error.message || `无法连接流式问答服务 (${res.status})`);
     return;
   }
 
@@ -1267,6 +1661,7 @@ export async function streamChat(
   const decoder = new TextDecoder();
   let buffer = "";
   let doneCalled = false;
+  let receivedToken = false;
 
   const dispatchEventBlock = (rawEvent: string) => {
     const lines = rawEvent.split("\n");
@@ -1290,10 +1685,10 @@ export async function streamChat(
       doneCalled = true;
     } else if (eventName === "token") {
       const parsed = JSON.parse(dataStr);
+      if (parsed.text) receivedToken = true;
       callbacks.onToken(parsed.text || "");
     } else if (eventName === "done") {
       doneCalled = true;
-      // done 事件携带落库消息 ID（兼容旧版纯 [DONE] 数据）
       let donePayload: { messageId?: number } | undefined;
       try {
         const parsed = JSON.parse(dataStr);
@@ -1301,29 +1696,32 @@ export async function streamChat(
           donePayload = { messageId: Number(parsed.messageId) };
         }
       } catch {
-        // 旧格式 [DONE]：忽略
+        // 旧格式 [DONE]
       }
       callbacks.onDone(donePayload);
     }
   };
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-
-    const events = buffer.split("\n\n");
-    buffer = events.pop() || "";
-
-    for (const rawEvent of events) {
-      dispatchEventBlock(rawEvent);
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const events = buffer.split("\n\n");
+      buffer = events.pop() || "";
+      for (const rawEvent of events) dispatchEventBlock(rawEvent);
+      if (doneCalled) break;
     }
-  }
-
-  if (buffer.trim()) {
-    dispatchEventBlock(buffer);
-  }
-  if (!doneCalled) {
-    callbacks.onDone();
+    if (buffer.trim() && !doneCalled) dispatchEventBlock(buffer);
+    if (!doneCalled) callbacks.onDone();
+  } catch (err) {
+    if (signal?.aborted || (err as Error)?.name === "AbortError") throw err;
+    if (!doneCalled) {
+      callbacks.onError(
+        receivedToken
+          ? "连接中断，已保留当前输出；服务端可能已完成保存，请稍后重试或刷新确认"
+          : STREAM_WAKE_MESSAGE
+      );
+    }
   }
 }

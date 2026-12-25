@@ -7,7 +7,6 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.Map;
@@ -23,10 +22,10 @@ public class ShareController {
 
     private final ConversationService conversationService;
 
+    /** 公开读取仅接受无密码分享；带密码分享必须走 POST /{token}/access，杜绝密码进入 URL 与访问日志 */
     @GetMapping("/{token}")
-    public ApiResponse<Map<String, Object>> getShared(@PathVariable String token,
-                                                      @RequestParam(required = false) String password) {
-        return ApiResponse.ok(conversationService.getSharedConversation(token, password));
+    public ApiResponse<Map<String, Object>> getShared(@PathVariable String token) {
+        return ApiResponse.ok(conversationService.getSharedConversation(token, null));
     }
 
     /** 访问密码通过请求体提交，避免出现在 URL 查询串与访问日志中 */

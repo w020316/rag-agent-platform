@@ -18,6 +18,7 @@ public class RuntimeConfigService {
 
     public static final String KEY_MIN_SCORE = "rag.retrieval.min-score";
     public static final String KEY_RATE_LIMIT = "rate.limit.per-minute";
+    public static final String KEY_TRACE_RETENTION = "trace.retention.days";
 
     private final JdbcTemplate jdbcTemplate;
 
@@ -58,6 +59,18 @@ public class RuntimeConfigService {
         try {
             String v = values().get(KEY_RATE_LIMIT);
             return v != null ? Math.max(1, Integer.parseInt(v)) : 30;
+        } catch (Exception e) {
+            return 30;
+        }
+    }
+
+    /** Trace 保留天数：1~365，非法或越界回退 30 天 */
+    public int getTraceRetentionDays() {
+        try {
+            String v = values().get(KEY_TRACE_RETENTION);
+            if (v == null) return 30;
+            int days = Integer.parseInt(v.trim());
+            return days >= 1 && days <= 365 ? days : 30;
         } catch (Exception e) {
             return 30;
         }

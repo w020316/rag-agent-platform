@@ -67,17 +67,63 @@ public class KnowledgeBaseController {
         private String fileName;
     }
 
-    /** 分块配置规范化：size 200~2000，overlap 0~size/2 */
+    /** 分块配置严格校验（P2-07：越界明确 400 而非静默截断）：size 200~2000，overlap 0~size/2 */
     private int[] normalizeChunkConfig(Integer chunkSize, Integer chunkOverlap, int defSize, int defOverlap) {
-        int size = chunkSize != null ? Math.min(Math.max(chunkSize, 200), 2000) : defSize;
-        int overlap = chunkOverlap != null ? Math.max(chunkOverlap, 0) : defOverlap;
-        overlap = Math.min(overlap, size / 2);
+        if (chunkSize != null && (chunkSize < 200 || chunkSize > 2000)) {
+            throw new BizException(400, "分块大小（chunkSize）需在 200~2000 之间");
+        }
+        int size = chunkSize != null ? chunkSize : defSize;
+        int overlap = chunkOverlap != null ? chunkOverlap : Math.min(defOverlap, size / 2);
+        if (overlap < 0 || overlap > size / 2) {
+            throw new BizException(400, "分块重叠（chunkOverlap）需在 0~" + (size / 2) + " 之间（不超过分块大小的一半）");
+        }
         return new int[]{size, overlap};
+    }
+
+    private static void validateDisplayName(String name, String label) {
+        if (name == null || name.isBlank()) {
+            throw new BizException(400, label + "不能为空");
+        }
+        if (name.length() > 128) {
+            throw new BizException(400, label + "不能超过 128 个字符");
+        }
+        if (name.contains("<") || name.contains(">")) {
+            throw new BizException(400, label + "不能包含 < 或 > 尖括号");
+        }
+        if (name.chars().anyMatch(Character::isISOControl)) {
+            throw new BizException(400, label + "不能包含换行或控制字符");
+        }
+    }
+
+    /** 清理浏览器可能携带的本地路径与控制字符，返回纯文件名 */
+    private static String cleanUploadFileName(String raw) {
+        String s = raw == null ? "" : raw.replace('\\', '/');
+        int slash = s.lastIndexOf('/');
+        if (slash >= 0) s = s.substring(slash + 1);
+        s = s.trim();
+        validateFileName(s);
+        return s;
+    }
+
+    private static void validateFileName(String name) {
+        if (name == null || name.isBlank()) {
+            throw new BizException(400, "文档名称不能为空");
+        }
+        if (name.length() > 255) {
+            throw new BizException(400, "文档名称不能超过 255 个字符");
+        }
+        if (name.contains("<") || name.contains(">")) {
+            throw new BizException(400, "文档名称不能包含 < 或 > 尖括号");
+        }
+        if (name.chars().anyMatch(Character::isISOControl)) {
+            throw new BizException(400, "文档名称不能包含换行或控制字符");
+        }
     }
 
     @PostMapping
     public ApiResponse<KnowledgeBase> create(@Valid @RequestBody CreateKbReq req) {
         Long tenantId = TenantContext.getTenantId();
+        validateDisplayName(req.getName(), "知识库名称");
         String name = req.getName().trim();
         // 知识库名称租户内唯一（P1-2）：与文档重名 409 的策略保持一致，避免同名库导致检索选错库
         Long sameNameCount = kbMapper.selectCount(new LambdaQueryWrapper<KnowledgeBase>()
@@ -96,6 +142,8 @@ public class KnowledgeBaseController {
         kb.setChunkOverlap(cfg[1]);
         kb.setCreatedAt(java.time.LocalDateTime.now());
         kbMapper.insert(kb);
+        auditService.log("KB_CREATE", "KNOWLEDGE_BASE", kb.getId(),
+                "创建知识库「" + kb.getName() + "」（chunkSize=" + kb.getChunkSize() + "）");
         return ApiResponse.ok(kb);
     }
 
@@ -132,6 +180,7 @@ public class KnowledgeBaseController {
             throw new BizException(404, "知识库不存在或无权限");
         }
         if (req.getName() != null && !req.getName().isBlank()) {
+            validateDisplayName(req.getName(), "知识库名称");
             String newName = req.getName().trim();
             if (!newName.equals(kb.getName())) {
                 Long sameNameCount = kbMapper.selectCount(new LambdaQueryWrapper<KnowledgeBase>()
@@ -153,6 +202,8 @@ public class KnowledgeBaseController {
         kb.setChunkSize(cfg[0]);
         kb.setChunkOverlap(cfg[1]);
         kbMapper.updateById(kb);
+        auditService.log("KB_UPDATE", "KNOWLEDGE_BASE", kb.getId(),
+                "更新知识库「" + kb.getName() + "」配置（chunkSize=" + kb.getChunkSize() + "）");
         return ApiResponse.ok(kb);
     }
 
@@ -173,7 +224,7 @@ public class KnowledgeBaseController {
         if (file.getSize() > 10 * 1024 * 1024) {
             throw new BizException(400, "单文件大小不能超过 10MB");
         }
-        String originalName = file.getOriginalFilename() != null ? file.getOriginalFilename() : "untitled.txt";
+        String originalName = cleanUploadFileName(file.getOriginalFilename());
         String ext = originalName.contains(".") ? originalName.substring(originalName.lastIndexOf(".") + 1).toLowerCase() : "txt";
         // 前置格式白名单校验：不支持的格式直接 400，而不是先入库再异步 FAILED
         switch (ext) {
@@ -192,7 +243,10 @@ public class KnowledgeBaseController {
             if (!overwrite) {
                 throw new BizException(409, "知识库中已存在同名文档「" + originalName + "」，请先删除旧文档、重命名后上传，或选择覆盖更新");
             }
-            return ApiResponse.ok(overwriteDocument(existing, kbId, tenantId, fileBytes, ext, kb));
+            KbDocument overwritten = overwriteDocument(existing, kbId, tenantId, fileBytes, ext, kb);
+            auditService.log("DOC_UPLOAD", "DOCUMENT", existing.getId(),
+                    "覆盖上传文档「" + originalName + "」（知识库：" + kb.getName() + "）");
+            return ApiResponse.ok(overwritten);
         }
 
         KbDocument doc = new KbDocument();
@@ -213,6 +267,8 @@ public class KnowledgeBaseController {
         int chunkSize = kb.getChunkSize() != null ? kb.getChunkSize() : 500;
         int chunkOverlap = kb.getChunkOverlap() != null ? kb.getChunkOverlap() : 80;
         ingestService.ingestAsync(doc.getId(), kbId, tenantId, fileBytes, originalName, chunkSize, chunkOverlap);
+        auditService.log("DOC_UPLOAD", "DOCUMENT", doc.getId(),
+                "上传文档「" + originalName + "」（知识库：" + kb.getName() + "）");
         return ApiResponse.ok(doc);
     }
 
@@ -249,12 +305,18 @@ public class KnowledgeBaseController {
             throw new BizException(404, "文档不存在或无权限");
         }
         String newName = req.getFileName().trim();
+        validateFileName(newName);
         if (newName.contains("/") || newName.contains("\\") || newName.contains("..")) {
             throw new BizException(400, "文档名称不能包含路径字符（/、\\、..）");
         }
         String renameExt = newName.contains(".") ? newName.substring(newName.lastIndexOf(".") + 1).toLowerCase() : "";
         if (renameExt.isEmpty() || !List.of("pdf", "docx", "txt", "md", "csv", "json").contains(renameExt)) {
             throw new BizException(400, "文档名称需保留支持的文件扩展名（pdf/docx/txt/md/csv/json）");
+        }
+        String oldName = doc.getFileName() != null ? doc.getFileName() : "";
+        String oldExt = oldName.contains(".") ? oldName.substring(oldName.lastIndexOf(".") + 1).toLowerCase() : "";
+        if (!oldExt.isEmpty() && !oldExt.equals(renameExt)) {
+            throw new BizException(400, "修改文件名时不能更改文件扩展名（应保持 ." + oldExt + "）");
         }
         if (!newName.equals(doc.getFileName())) {
             Long sameNameCount = docMapper.selectCount(new LambdaQueryWrapper<KbDocument>()
@@ -270,6 +332,8 @@ public class KnowledgeBaseController {
         update.setFileName(newName);
         docMapper.updateById(update);
         doc.setFileName(newName);
+        auditService.log("DOC_RENAME", "DOCUMENT", docId,
+                "重命名文档「" + oldName + "」为「" + newName + "」");
         return ApiResponse.ok(doc);
     }
 
@@ -416,8 +480,11 @@ public class KnowledgeBaseController {
         for (int i = 0; i < docIds.size(); i++) {
             args[i + 1] = docIds.get(i);
         }
-        jdbcTemplate.update("UPDATE kb_document SET kb_id = ? WHERE id IN (" + placeholders + ")", args);
-        jdbcTemplate.update("UPDATE kb_chunk SET kb_id = ? WHERE doc_id IN (" + placeholders + ")", args);
+        Object[] scopedArgs = new Object[args.length + 1];
+        System.arraycopy(args, 0, scopedArgs, 0, args.length);
+        scopedArgs[args.length] = tenantId;
+        jdbcTemplate.update("UPDATE kb_document SET kb_id = ? WHERE id IN (" + placeholders + ") AND tenant_id = ?", scopedArgs);
+        jdbcTemplate.update("UPDATE kb_chunk SET kb_id = ? WHERE doc_id IN (" + placeholders + ") AND tenant_id = ?", scopedArgs);
         return ApiResponse.ok(Map.of("moved", docIds.size()));
     }
 
@@ -519,7 +586,7 @@ public class KnowledgeBaseController {
                 || req.getFileSize() == null || req.getTotalParts() == null) {
             throw new BizException(400, "分片上传参数不完整");
         }
-        String fileName = req.getFileName().trim();
+        String fileName = cleanUploadFileName(req.getFileName());
         String ext = fileName.contains(".") ? fileName.substring(fileName.lastIndexOf(".") + 1).toLowerCase() : "";
         if (!List.of("pdf", "docx", "txt", "md", "csv", "json").contains(ext)) {
             throw new BizException(400, "不支持的文件格式: ." + ext);
@@ -558,6 +625,7 @@ public class KnowledgeBaseController {
         List<Map<String, Object>> rows = jdbcTemplate.query(
                 "SELECT id, total_parts FROM kb_upload_session "
                         + "WHERE tenant_id = ? AND kb_id = ? AND user_id = ? AND file_name = ? AND file_size = ? "
+                        + "AND COALESCE(status, 'UPLOADING') <> 'CANCELLED' "
                         + "ORDER BY created_at DESC LIMIT 1",
                 (rs, rowNum) -> Map.of("id", rs.getString("id"), "totalParts", rs.getInt("total_parts")),
                 tenantId, kbId, TenantContext.getUserId(), fileName, fileSize);
@@ -590,6 +658,9 @@ public class KnowledgeBaseController {
                                                        @PathVariable int index,
                                                        @RequestParam("file") MultipartFile part) throws IOException {
         Map<String, Object> session = requireUploadSession(uploadId, kbId);
+        if ("CANCELLED".equals(session.get("status"))) {
+            throw new BizException(400, "上传会话已取消，请重新发起上传");
+        }
         int total = ((Number) session.get("totalParts")).intValue();
         if (index < 0 || index >= total) {
             throw new BizException(400, "分片序号超出范围");
@@ -617,6 +688,9 @@ public class KnowledgeBaseController {
         Long tenantId = TenantContext.getTenantId();
         KnowledgeBase kb = resolveKb(kbId, tenantId);
         Map<String, Object> session = requireUploadSession(uploadId, kbId);
+        if ("CANCELLED".equals(session.get("status"))) {
+            throw new BizException(400, "上传会话已取消，请重新发起上传");
+        }
         String fileName = String.valueOf(session.get("fileName"));
         long fileSize = ((Number) session.get("fileSize")).longValue();
         int total = ((Number) session.get("totalParts")).intValue();
@@ -649,7 +723,10 @@ public class KnowledgeBaseController {
         cleanupUpload(uploadId, dir);
 
         if (existing != null) {
-            return ApiResponse.ok(overwriteDocument(existing, kbId, tenantId, bytes, ext, kb));
+            KbDocument overwritten = overwriteDocument(existing, kbId, tenantId, bytes, ext, kb);
+            auditService.log("DOC_UPLOAD", "DOCUMENT", existing.getId(),
+                    "分片覆盖上传文档「" + fileName + "」（知识库：" + kb.getName() + "）");
+            return ApiResponse.ok(overwritten);
         }
         KbDocument doc = new KbDocument();
         doc.setKbId(kbId);
@@ -667,13 +744,21 @@ public class KnowledgeBaseController {
         int chunkSize = kb.getChunkSize() != null ? kb.getChunkSize() : 500;
         int chunkOverlap = kb.getChunkOverlap() != null ? kb.getChunkOverlap() : 80;
         ingestService.ingestAsync(doc.getId(), kbId, tenantId, bytes, fileName, chunkSize, chunkOverlap);
+        auditService.log("DOC_UPLOAD", "DOCUMENT", doc.getId(),
+                "分片上传文档「" + fileName + "」（知识库：" + kb.getName() + "）");
         return ApiResponse.ok(doc);
     }
 
     @DeleteMapping("/{kbId}/uploads/{uploadId}")
     public ApiResponse<Void> cancelUpload(@PathVariable Long kbId, @PathVariable String uploadId) {
-        requireUploadSession(uploadId, kbId);
-        cleanupUpload(uploadId, uploadDir(uploadId));
+        Map<String, Object> session = requireUploadSession(uploadId, kbId, true);
+        // 幂等墓碑：保留 CANCELLED 记录使重复取消返回 200，且续传/状态查询不再命中该会话
+        if (!"CANCELLED".equals(session.get("status"))) {
+            jdbcTemplate.update(
+                    "UPDATE kb_upload_session SET status = 'CANCELLED', cancelled_at = NOW() WHERE id = ? AND tenant_id = ?",
+                    uploadId, TenantContext.getTenantId());
+        }
+        deleteTempFiles(uploadDir(uploadId));
         return ApiResponse.ok(null);
     }
 
@@ -688,8 +773,15 @@ public class KnowledgeBaseController {
     }
 
     private Map<String, Object> requireUploadSession(String uploadId, Long kbId) {
+        return requireUploadSession(uploadId, kbId, false);
+    }
+
+    private Map<String, Object> requireUploadSession(String uploadId, Long kbId, boolean includeCancelled) {
+        if (uploadId == null || !uploadId.matches("^[A-Za-z0-9-]{1,64}$")) {
+            throw new BizException(400, "上传会话 ID 不合法");
+        }
         List<Map<String, Object>> rows = jdbcTemplate.query(
-                "SELECT id, file_name, file_size, total_parts FROM kb_upload_session "
+                "SELECT id, file_name, file_size, total_parts, COALESCE(status, 'UPLOADING') AS status FROM kb_upload_session "
                         + "WHERE id = ? AND kb_id = ? AND tenant_id = ? AND user_id = ?",
                 (rs, rowNum) -> {
                     Map<String, Object> m = new java.util.LinkedHashMap<>();
@@ -697,8 +789,12 @@ public class KnowledgeBaseController {
                     m.put("fileName", rs.getString("file_name"));
                     m.put("fileSize", rs.getLong("file_size"));
                     m.put("totalParts", rs.getInt("total_parts"));
+                    m.put("status", rs.getString("status"));
                     return m;
                 }, uploadId, kbId, TenantContext.getTenantId(), TenantContext.getUserId());
+        if (!includeCancelled && !rows.isEmpty() && "CANCELLED".equals(rows.get(0).get("status"))) {
+            throw new BizException(400, "上传会话已取消，请重新发起上传");
+        }
         if (rows.isEmpty()) {
             throw new BizException(404, "上传会话不存在或已过期，请重新上传");
         }
@@ -726,6 +822,10 @@ public class KnowledgeBaseController {
 
     private void cleanupUpload(String uploadId, Path dir) {
         jdbcTemplate.update("DELETE FROM kb_upload_session WHERE id = ?", uploadId);
+        deleteTempFiles(dir);
+    }
+
+    private void deleteTempFiles(Path dir) {
         try {
             if (Files.exists(dir)) {
                 try (var stream = Files.list(dir)) {
@@ -770,6 +870,7 @@ public class KnowledgeBaseController {
         private String embeddingModel;
         private int embeddingDimension;
         private String rerankMode;
+        private boolean lexicalFallback;
     }
 
     /** 相关性阈值：与聊天页使用同一份运行时配置，保证调试页与聊天页判定一致 */
@@ -804,7 +905,7 @@ public class KnowledgeBaseController {
         List<HybridSearchService.RetrievedChunk> candidates = hybridSearchService.search(kbId, tenantId, req.getQuery(), k * 2);
         List<RerankService.RerankResult> reranked = rerankService.rerank(req.getQuery(), candidates, k, vectorWeight);
         // 与聊天页同口径标记低相关分块（阈值 + 绝对相关守卫），调试页可直观看到「真实过滤逻辑」（P1-3）
-        reranked.forEach(r -> r.setBelowThreshold(!RerankService.RerankResult.isRelevant(r, scoreThreshold)));
+        reranked.forEach(r -> r.setBelowThreshold(!RerankService.RerankResult.isRelevantOrExactCode(r, scoreThreshold)));
         long hitCount = reranked.stream().filter(r -> !Boolean.TRUE.equals(r.getBelowThreshold())).count();
         long latencyMs = System.currentTimeMillis() - start;
         return ApiResponse.ok(new SearchDebugResp(
@@ -812,7 +913,8 @@ public class KnowledgeBaseController {
                 scoreThreshold, vectorWeight, 1.0 - vectorWeight, hitCount,
                 hybridSearchService.getEmbeddingModelName(),
                 hybridSearchService.getEmbeddingDimension(),
-                rerankService.isExternalRerankEnabled() ? "external" : "lexical"));
+                rerankService.isExternalRerankEnabled() ? "external" : "lexical",
+                !rerankService.isExternalRerankEnabled()));
     }
 
     @GetMapping("/{kbId}/documents/{docId}/chunks")
@@ -851,14 +953,59 @@ public class KnowledgeBaseController {
         return ApiResponse.ok(docs);
     }
 
+    /** 删除影响预览（C-05）：删除前向用户说明关联会话/评估/批次/Trace 的处置方式 */
+    @GetMapping("/{kbId}/deletion-impact")
+    public ApiResponse<Map<String, Object>> deletionImpact(@PathVariable Long kbId) {
+        KnowledgeBase kb = kbMapper.selectOne(new LambdaQueryWrapper<KnowledgeBase>()
+                .eq(KnowledgeBase::getId, kbId)
+                .eq(KnowledgeBase::getTenantId, TenantContext.getTenantId()));
+        if (kb == null) {
+            throw new BizException(404, "知识库不存在或无权限");
+        }
+        return ApiResponse.ok(computeDeletionImpact(kbId, TenantContext.getTenantId()));
+    }
+
+    private Map<String, Object> computeDeletionImpact(Long kbId, Long tenantId) {
+        Map<String, Object> m = new java.util.LinkedHashMap<>();
+        m.put("conversations", countSql("SELECT COUNT(*) FROM conversation WHERE kb_id = ? AND tenant_id = ?", kbId, tenantId));
+        m.put("evaluations", countSql("SELECT COUNT(*) FROM rag_eval WHERE kb_id = ? AND tenant_id = ?", kbId, tenantId));
+        m.put("batches", countSql("SELECT COUNT(*) FROM rag_eval_batch WHERE kb_id = ? AND tenant_id = ?", kbId, tenantId));
+        m.put("traces", countSql("SELECT COUNT(*) FROM rag_trace WHERE kb_id = ? AND tenant_id = ?", kbId, tenantId));
+        return m;
+    }
+
+    private long countSql(String sql, Object... args) {
+        Long n = jdbcTemplate.queryForObject(sql, Long.class, args);
+        return n != null ? n : 0L;
+    }
+
     @DeleteMapping("/{kbId}")
-    public ApiResponse<Void> deleteKb(@PathVariable Long kbId) {
+    @org.springframework.transaction.annotation.Transactional
+    public ApiResponse<Map<String, Object>> deleteKb(@PathVariable Long kbId) {
         Long tenantId = TenantContext.getTenantId();
         KnowledgeBase kb = kbMapper.selectOne(new LambdaQueryWrapper<KnowledgeBase>()
                 .eq(KnowledgeBase::getId, kbId)
                 .eq(KnowledgeBase::getTenantId, tenantId));
         if (kb == null) {
             throw new BizException(404, "知识库不存在或无权限");
+        }
+        Map<String, Object> impact = computeDeletionImpact(kbId, tenantId);
+        // 会话与 Trace 保留并解绑 kbId；本库评估与回归批次一并清理，杜绝孤儿悬挂引用
+        int unboundConvs = jdbcTemplate.update(
+                "UPDATE conversation SET kb_id = NULL WHERE kb_id = ? AND tenant_id = ?", kbId, tenantId);
+        jdbcTemplate.update("UPDATE chat_session SET kb_id = NULL WHERE kb_id = ? AND tenant_id = ?", kbId, tenantId);
+        jdbcTemplate.update("UPDATE rag_trace SET kb_name = COALESCE(kb_name, ?), kb_id = NULL WHERE kb_id = ? AND tenant_id = ?",
+                kb.getName(), kbId, tenantId);
+        jdbcTemplate.update("DELETE FROM rag_eval_batch_item WHERE batch_id IN "
+                + "(SELECT id FROM rag_eval_batch WHERE kb_id = ? AND tenant_id = ?)", kbId, tenantId);
+        jdbcTemplate.update("DELETE FROM rag_eval_batch WHERE kb_id = ? AND tenant_id = ?", kbId, tenantId);
+        int deletedEvals = jdbcTemplate.update(
+                "DELETE FROM rag_eval WHERE kb_id = ? AND tenant_id = ?", kbId, tenantId);
+        List<String> uploadIds = jdbcTemplate.queryForList(
+                "SELECT id FROM kb_upload_session WHERE kb_id = ? AND tenant_id = ?", String.class, kbId, tenantId);
+        jdbcTemplate.update("DELETE FROM kb_upload_session WHERE kb_id = ? AND tenant_id = ?", kbId, tenantId);
+        for (String uploadId : uploadIds) {
+            deleteTempFiles(uploadDir(uploadId));
         }
         jdbcTemplate.update("DELETE FROM kb_chunk WHERE kb_id = ? AND tenant_id = ?", kbId, tenantId);
         docMapper.delete(new LambdaQueryWrapper<KbDocument>()
@@ -867,8 +1014,12 @@ public class KnowledgeBaseController {
         kbMapper.delete(new LambdaQueryWrapper<KnowledgeBase>()
                 .eq(KnowledgeBase::getId, kbId)
                 .eq(KnowledgeBase::getTenantId, tenantId));
-        auditService.log("KB_DELETE", "KNOWLEDGE_BASE", kbId, "删除知识库「" + kb.getName() + "」");
-        return ApiResponse.ok(null);
+        auditService.log("KB_DELETE", "KNOWLEDGE_BASE", kbId, "删除知识库「" + kb.getName() + "」：解绑会话 "
+                + unboundConvs + " 个、清理评估 " + deletedEvals + " 条");
+        Map<String, Object> data = new java.util.LinkedHashMap<>(impact);
+        data.put("unboundConversations", unboundConvs);
+        data.put("deletedEvaluations", deletedEvals);
+        return ApiResponse.ok(data);
     }
 
     @DeleteMapping("/{kbId}/documents/{docId}")
@@ -892,6 +1043,7 @@ public class KnowledgeBaseController {
                 .eq(KbDocument::getId, docId)
                 .eq(KbDocument::getKbId, kbId)
                 .eq(KbDocument::getTenantId, tenantId));
+        auditService.log("DOC_DELETE", "DOCUMENT", docId, "删除文档「" + doc.getFileName() + "」（知识库：" + kb.getName() + "）");
         return ApiResponse.ok(null);
     }
 }

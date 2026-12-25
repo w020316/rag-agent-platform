@@ -4,6 +4,8 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { ScrollText } from "lucide-react";
 import { loadStoredLanguage, loadStoredTheme, resolveDark, useWorkspaceStore } from "../../stores/useWorkspaceStore";
+import { SupportLinks } from "../../components/SupportLinks";
+import { OPERATOR_NAME, ICP_NUMBER } from "../../lib/support";
 
 const SECTIONS = [
   {
@@ -13,9 +15,9 @@ const SECTIONS = [
       paragraphs: [
         "我们仅收集提供服务所必需的信息：账号用户名、加密后的密码、可选邮箱、你上传的文档与对话内容，以及用于排障的调用日志（RAG Traces）。",
         "数据按租户隔离，仅用于当前租户的检索与问答，不用于模型训练，也不向无关第三方共享。",
-        "上传的文档与对话可由你或团队管理员在平台内随时删除；注销账号时，平台会清理你的个人数据（团队共享数据按团队规则处理）。",
+        "个人对话内容仅本人可见并由本人删除；团队所有者/管理员可在会话治理中查看会话元数据（不含正文）并删除异常会话（写入审计日志）。Traces 默认保留 30 天自动清理，普通成员仅见本人记录，团队所有者/管理员可审计查看本租户记录。",
         "分享链接由你主动开启，任何获得链接的人均可免登录只读查看对应会话；请勿公开包含敏感信息的链接，取消分享后链接立即失效。",
-        "如需查询、更正或删除个人信息，或对数据处理有疑问，请邮件联系 support@nexusrag.app。",
+        "如需查询、更正或删除个人信息，或对数据处理有疑问，请使用下方官方反馈渠道，或联系团队所有者/管理员。",
       ],
     },
     en: {
@@ -23,9 +25,9 @@ const SECTIONS = [
       paragraphs: [
         "We only collect information required to provide the service: your username, hashed password, optional email, uploaded documents and conversations, and call logs used for troubleshooting (RAG Traces).",
         "Data is isolated per tenant and used only for retrieval and Q&A within your tenant; it is never used for model training or shared with unrelated third parties.",
-        "Uploaded documents and conversations can be deleted anytime by you or a team admin; deleting your account removes your personal data (shared team data follows team rules).",
+        "Personal conversations are private to you and deleted by you; tenant owners/admins can view conversation metadata only (not content) in governance tools and delete abnormal conversations with audit logging. Traces are retained for 30 days by default; members see only their own traces while tenant owners/admins can audit tenant traces.",
         "Share links are enabled only by you, and anyone with the link can view that conversation read-only without signing in; never publish links containing sensitive information — revoking a share invalidates the link immediately.",
-        "To access, correct or delete personal information, or for data-processing questions, email support@nexusrag.app.",
+        "To access, correct or delete personal information, or for data-processing questions, use the official feedback channels below or contact your team owner/administrator.",
       ],
     },
   },
@@ -38,7 +40,7 @@ const SECTIONS = [
         "你应保证上传内容合法合规，不包含违反法律法规或侵犯第三方权益的信息；因上传内容产生的责任由上传者承担。",
         "账号与 API Key 仅限本人或本团队使用，请妥善保管；如发现泄露，请立即修改密码或吊销密钥。",
         "平台可能为改进体验调整功能与界面，并在版本公告中说明用户可见变化；涉及数据处理的重大变更将另行提示。",
-        "运营主体与备案信息如需核验，请通过 support@nexusrag.app 联系。",
+        "运营主体与备案信息公示见页面底部核验区块。",
       ],
     },
     en: {
@@ -48,7 +50,7 @@ const SECTIONS = [
         "You are responsible for ensuring uploaded content is lawful and does not infringe third-party rights; responsibility for uploaded content lies with the uploader.",
         "Accounts and API keys are for your own or your team's use only — keep them safe, and change the password or revoke keys immediately if leaked.",
         "We may adjust features and UI to improve the experience and document user-visible changes in release notes; material changes to data processing will be announced separately.",
-        "For operator and filing verification, contact support@nexusrag.app.",
+        "See the operator and filing verification block below.",
       ],
     },
   },
@@ -131,6 +133,16 @@ export default function LegalPage() {
             </section>
           );
         })}
+
+        <section className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
+          <h2 className="text-sm font-semibold">{isEn ? "Support & operator information" : "支持与运营主体信息"}</h2>
+          <SupportLinks isEn={isEn} />
+          <div className={`text-xs space-y-1 pt-2 border-t border-inherit ${subtleText}`}>
+            <h3 className="font-semibold text-inherit">{isEn ? "Operator and filing information" : "运营主体与备案信息"}</h3>
+            <p>{isEn ? `Operator: ${OPERATOR_NAME || "not yet published"}` : `运营主体：${OPERATOR_NAME || "暂未公示"}`}</p>
+            <p>{isEn ? `ICP filing: ${ICP_NUMBER || "not yet published"}` : `ICP 备案号：${ICP_NUMBER || "暂未公示"}`}</p>
+          </div>
+        </section>
       </div>
     </div>
   );

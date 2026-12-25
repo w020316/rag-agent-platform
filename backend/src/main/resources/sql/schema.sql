@@ -136,6 +136,7 @@ ALTER TABLE conversation ADD COLUMN IF NOT EXISTS pinned BOOLEAN NOT NULL DEFAUL
 -- 会话公开分享（分享只读链接）：token 为空表示未分享
 ALTER TABLE conversation ADD COLUMN IF NOT EXISTS share_token VARCHAR(64);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_conversation_share_token ON conversation (share_token) WHERE share_token IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_sys_user_username_lower ON sys_user (LOWER(username));
 
 CREATE TABLE IF NOT EXISTS message (
     id BIGSERIAL PRIMARY KEY,
@@ -172,6 +173,11 @@ CREATE TABLE IF NOT EXISTS rag_trace (
 );
 
 CREATE INDEX IF NOT EXISTS idx_rag_trace_tenant_created ON rag_trace (tenant_id, created_at DESC);
+ALTER TABLE rag_trace ADD COLUMN IF NOT EXISTS kb_name VARCHAR(128);
+ALTER TABLE rag_trace ADD COLUMN IF NOT EXISTS answer_preview TEXT;
+ALTER TABLE rag_trace ADD COLUMN IF NOT EXISTS retrieval_ms BIGINT;
+ALTER TABLE rag_trace ADD COLUMN IF NOT EXISTS ttft_ms BIGINT;
+ALTER TABLE rag_trace ADD COLUMN IF NOT EXISTS tool_calls_json TEXT;
 
 -- Registered MCP Tools
 CREATE TABLE IF NOT EXISTS mcp_tool (
@@ -210,6 +216,9 @@ CREATE TABLE IF NOT EXISTS rag_eval (
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_rag_eval_tenant_created ON rag_eval (tenant_id, created_at DESC);
+ALTER TABLE rag_eval ADD COLUMN IF NOT EXISTS retrieved_chunk_ids JSONB;
+ALTER TABLE rag_eval ADD COLUMN IF NOT EXISTS annotated_count INT;
+ALTER TABLE rag_eval ADD COLUMN IF NOT EXISTS metric_version VARCHAR(16) DEFAULT 'legacy';
 
 -- 开放 API Key 管理（M-12）
 CREATE TABLE IF NOT EXISTS api_key (
@@ -224,6 +233,8 @@ CREATE TABLE IF NOT EXISTS api_key (
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_api_key_hash ON api_key (key_hash);
+ALTER TABLE api_key ADD COLUMN IF NOT EXISTS scopes VARCHAR(255) NOT NULL DEFAULT 'kb:read,kb:search,chat:stream';
+ALTER TABLE api_key ADD COLUMN IF NOT EXISTS expires_at TIMESTAMP;
 
 /* ========================= v1.9.0 扩展 ========================= */
 
@@ -262,7 +273,7 @@ CREATE TABLE IF NOT EXISTS sys_config (
     updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 INSERT INTO sys_config (config_key, config_value)
-VALUES ('rag.retrieval.min-score', '0.5'), ('rate.limit.per-minute', '30')
+VALUES ('rag.retrieval.min-score', '0.5'), ('rate.limit.per-minute', '30'), ('trace.retention.days', '30')
 ON CONFLICT (config_key) DO NOTHING;
 -- v2.8.0：相关性阈值默认值 0.2 → 0.5（0.5*向量余弦 + 0.5*词法重叠口径下，0.42 左右的低相关引用不再进入引用）
 -- 仅当仍为旧默认值 0.2 时迁移，保留管理员在运行期自定义过的阈值
@@ -284,6 +295,8 @@ CREATE TABLE IF NOT EXISTS kb_upload_session (
     total_parts INT NOT NULL,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+ALTER TABLE kb_upload_session ADD COLUMN IF NOT EXISTS status VARCHAR(16) NOT NULL DEFAULT 'UPLOADING';
+ALTER TABLE kb_upload_session ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMP;
 
 -- 会话文件夹与标签
 CREATE TABLE IF NOT EXISTS conversation_folder (

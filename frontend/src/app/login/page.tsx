@@ -4,10 +4,10 @@ import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AlertCircle, CircleHelp, Sparkles } from "lucide-react";
-import { api } from "../../lib/api";
+import { api, ApiError, probeBackendLive } from "../../lib/api";
 import { AutoTranslate } from "../../components/AutoTranslate";
 import { t } from "../../lib/i18n";
-import { usernameError } from "../../lib/validation";
+import { usernameError, passwordStrengthError, PASSWORD_RULE_MESSAGE } from "../../lib/validation";
 import { useWorkspaceStore, loadStoredLanguage } from "../../stores/useWorkspaceStore";
 
 export default function LoginPage() {
@@ -104,12 +104,8 @@ export default function LoginPage() {
     touched.confirmPassword &&
     authForm.confirmPassword !== authForm.password;
 
-  /** C-3：注册密码强度要求（与后端一致）：≥6 位且同时包含字母和数字 */
-  function passwordStrengthError(pwd: string): string | null {
-    if (pwd.length < 6) return "密码至少需要 6 个字符";
-    if (!/[a-zA-Z]/.test(pwd) || !/\d/.test(pwd)) return "密码需同时包含字母和数字";
-    return null;
-  }
+  const cancelWakeRef = useRef(false);
+  const [wakingUp, setWakingUp] = useState(false);
 
   function passwordStrengthLabel(pwd: string): { label: string; color: string } {
     let score = 0;
@@ -120,6 +116,57 @@ export default function LoginPage() {
     if (score <= 1) return { label: "弱", color: "bg-[#DC2626]" };
     if (score === 2) return { label: "中", color: "bg-[#D97706]" };
     return { label: "强", color: "bg-[#059669]" };
+  }
+
+  function isWakeError(err: unknown): boolean {
+    if (err instanceof ApiError) {
+      if ([400, 401, 403, 409, 422, 423, 429].includes(err.status ?? 0)) return false;
+      return true;
+    }
+    return false;
+  }
+
+  function sleepMs(ms: number) {
+    return new Promise<void>((resolve) => setTimeout(resolve, ms));
+  }
+
+  async function submitWithWake(isRegister: boolean) {
+    const attempt = () =>
+      isRegister
+        ? api.register(authForm.username.trim(), authForm.password, inviteCode || undefined, emailValue || undefined)
+        : api.login(authForm.username.trim(), authForm.password);
+    try {
+      return await attempt();
+    } catch (firstErr) {
+      if (!isWakeError(firstErr)) throw firstErr;
+      // 进入「服务器唤醒中」状态机：每 5 秒探测存活，最长 5 分钟，恢复后自动重新提交
+      cancelWakeRef.current = false;
+      setWakingUp(true);
+      const deadline = Date.now() + 5 * 60 * 1000;
+      let lastErr: unknown = firstErr;
+      try {
+        while (Date.now() < deadline && !cancelWakeRef.current) {
+          await sleepMs(5000);
+          if (cancelWakeRef.current) break;
+          const alive = await probeBackendLive(8000);
+          if (!alive) continue;
+          try {
+            return await attempt();
+          } catch (retryErr) {
+            lastErr = retryErr;
+            if (!isWakeError(retryErr)) throw retryErr;
+          }
+        }
+      } finally {
+        setWakingUp(false);
+      }
+      if (cancelWakeRef.current) {
+        throw new ApiError("已取消云端唤醒等待，请点击登录重试。");
+      }
+      throw new ApiError(
+        "云端唤醒超过 5 分钟仍未完成，可能是云平台资源紧张。这不代表您的本地网络故障，可点击「继续唤醒并重试」或稍后再试。"
+      );
+    }
   }
 
   async function handleAuth(e: React.FormEvent) {
@@ -156,12 +203,10 @@ export default function LoginPage() {
     setAuthError("", false);
     setSubmitting(true);
     setColdStartHint(false);
-    const coldTimer = setTimeout(() => setColdStartHint(true), 3000);
+    cancelWakeRef.current = false;
+    const coldTimer = setTimeout(() => setColdStartHint(true), 5000);
     try {
-      const res =
-        authMode === "login"
-          ? await api.login(authForm.username.trim(), authForm.password)
-          : await api.register(authForm.username.trim(), authForm.password, inviteCode || undefined, emailValue || undefined);
+      const res = await submitWithWake(authMode === "register");
       localStorage.setItem("nexusrag_user", res.username);
       setUsername(res.username);
       router.replace(redirectTo);
@@ -380,7 +425,7 @@ export default function LoginPage() {
                 {registerPasswordError
                   ? registerPasswordError
                   : authMode === "register"
-                  ? "密码至少需要 6 位，且同时包含字母和数字"
+                  ? PASSWORD_RULE_MESSAGE
                   : "请输入密码"}
               </p>
             )}
@@ -466,11 +511,29 @@ export default function LoginPage() {
           {coldStartHint && submitting && (
             <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-300 space-y-1.5">
               <p>
-                正在唤醒后端服务（首次冷启动约需 30–60 秒），已等待 {elapsed} 秒，请勿关闭页面...
+                正在唤醒后端服务（免费云实例休眠后首次唤醒约需 2–4 分钟），已等待 {elapsed} 秒，请勿关闭页面...
               </p>
               <div className="w-full h-1 rounded-full bg-amber-500/20 overflow-hidden">
                 <div className="h-full w-1/3 rounded-full bg-amber-400 animate-indeterminate" />
               </div>
+            </div>
+          )}
+
+          {wakingUp && (
+            <div role="status" className="p-3 rounded-xl bg-blue-500/10 border border-blue-500/30 text-xs text-blue-200 space-y-2">
+              <p className="font-medium">{language === "en" ? "Cloud server is waking up, please wait" : "云端服务器正在唤醒，请稍候"} · 已等待 {elapsed} 秒</p>
+              <p className="text-[11px] text-blue-300/90">
+                {language === "en"
+                  ? "The free cloud instance takes about 2–4 minutes to wake up after sleeping. Checking every 5 seconds; sign-in will resume automatically once ready. Please do not close this page."
+                  : "免费云实例休眠后首次唤醒通常约需 2–4 分钟（极端接近 4 分钟），系统每 5 秒自动检测，恢复后将自动为您登录。请勿关闭或刷新页面。"}
+              </p>
+              <button
+                type="button"
+                onClick={() => { cancelWakeRef.current = true; setWakingUp(false); setSubmitting(false); setColdStartHint(false); }}
+                className="px-2.5 py-1 rounded-lg bg-blue-500/20 text-blue-200 text-[11px]"
+              >
+                {language === "en" ? "Cancel waiting" : "取消等待"}
+              </button>
             </div>
           )}
 
@@ -526,7 +589,7 @@ export default function LoginPage() {
               </>
             ) : (
               <span className="w-full text-center">
-                密码要求：至少 6 位，且同时包含字母和数字
+                密码要求：{PASSWORD_RULE_MESSAGE}
               </span>
             )}
           </div>

@@ -25,21 +25,26 @@ public class EvaluationController {
     private final com.ragagent.rag.HybridSearchService hybridSearchService;
     private final com.ragagent.rag.RerankService rerankService;
     private final com.ragagent.config.RuntimeConfigService runtimeConfig;
+    private final com.ragagent.observability.AuditService auditService;
     private final com.fasterxml.jackson.databind.ObjectMapper objectMapper = new com.fasterxml.jackson.databind.ObjectMapper();
+
+    private static final String METRIC_VERSION = "v2";
 
     @Data
     public static class SaveEvalReq {
         private Long kbId;
         private String query;
         private Integer topK;
-        /** 标注结果：[{"chunkId":1,"relevant":true}, ...] */
+        /** 标注结果：[{"chunkId":1,"relevant":true}, ...]；relevant 为 null 表示待标注 */
         private List<Map<String, Object>> annotations;
+        /** 兼容旧客户端字段：服务端始终重算，绝不信任传入值 */
         private Double precisionK;
         private Double mrr;
+        /** 检索结果有序 chunkId 列表（用于 Precision@K / MRR 位次计算） */
+        private List<Long> retrievedChunkIds;
     }
 
     @Data
-    @AllArgsConstructor
     public static class EvalItem {
         private Long id;
         private Long kbId;
@@ -49,79 +54,194 @@ public class EvaluationController {
         private Double precisionK;
         private Double mrr;
         private String createdAt;
+        private List<Long> retrievedChunkIds;
+        private Integer annotatedCount;
+        private Double annotatedPrecision;
+        private String metricVersion;
+
+        public EvalItem(Long id, Long kbId, String query, Integer topK,
+                        List<Map<String, Object>> annotations, Double precisionK, Double mrr,
+                        String createdAt, List<Long> retrievedChunkIds, Integer annotatedCount,
+                        Double annotatedPrecision, String metricVersion) {
+            this.id = id;
+            this.kbId = kbId;
+            this.query = query;
+            this.topK = topK;
+            this.annotations = annotations;
+            this.precisionK = precisionK;
+            this.mrr = mrr;
+            this.createdAt = createdAt;
+            this.retrievedChunkIds = retrievedChunkIds;
+            this.annotatedCount = annotatedCount;
+            this.annotatedPrecision = annotatedPrecision;
+            this.metricVersion = metricVersion;
+        }
+    }
+
+    /** 指标计算结果（与前端 evalMetrics.ts 口径一致：P@K = 前 K 命中相关数 / K，MRR = 前 K 首个相关名次倒数） */
+    public record ComputedMetrics(Double precisionK, Double mrr, int annotatedCount, Double annotatedPrecision) {}
+
+    public static ComputedMetrics computeMetrics(int topK, List<Long> orderedIds,
+                                                 List<Map<String, Object>> annotations) {
+        int k = Math.min(Math.max(topK, 1), 20);
+        java.util.Set<Long> relevantIds = new java.util.HashSet<>();
+        int annotatedCount = 0;
+        if (annotations != null) {
+            for (Map<String, Object> a : annotations) {
+                if (a == null || !(a.get("chunkId") instanceof Number cn)) continue;
+                Object rel = a.get("relevant");
+                if (rel instanceof Boolean rb) {
+                    annotatedCount++;
+                    if (rb) relevantIds.add(cn.longValue());
+                } else if (rel != null) {
+                    annotatedCount++;
+                    if (Boolean.parseBoolean(String.valueOf(rel))) relevantIds.add(cn.longValue());
+                }
+            }
+        }
+        if (annotatedCount == 0) {
+            // 零标注草稿不产出分数
+            return new ComputedMetrics(null, null, 0, null);
+        }
+        int hitInK = 0;
+        int firstRank = 0;
+        if (orderedIds != null) {
+            for (int i = 0; i < Math.min(k, orderedIds.size()); i++) {
+                Long id = orderedIds.get(i);
+                if (id != null && relevantIds.contains(id)) {
+                    hitInK++;
+                    if (firstRank == 0) firstRank = i + 1;
+                }
+            }
+        }
+        double precisionK = (double) hitInK / k;
+        double mrr = firstRank > 0 ? 1.0 / firstRank : 0.0;
+        // 与前端 debug 页一致：已标注项准确率 = 前 K 命中相关数 / 标注条数（辅助参考）
+        double annotatedPrecision = (double) hitInK / annotatedCount;
+        return new ComputedMetrics(round4(precisionK), round4(mrr), annotatedCount, round4(annotatedPrecision));
+    }
+
+    private static double round4(double v) {
+        return Math.round(v * 10000.0) / 10000.0;
+    }
+
+    private boolean canManageAll() {
+        TenantContext.UserPrincipal p = TenantContext.get();
+        return p != null && p.isTenantManager();
     }
 
     @PostMapping
     public ApiResponse<EvalItem> save(@RequestBody SaveEvalReq req) {
         Long tenantId = TenantContext.getTenantId();
         Long userId = TenantContext.getUserId();
-        if (req.getQuery() == null || req.getQuery().isBlank()) {
+        if (req == null || req.getQuery() == null || req.getQuery().isBlank()) {
             throw new com.ragagent.common.BizException(400, "评估 Query 不能为空");
         }
-        try {
-            com.fasterxml.jackson.databind.ObjectMapper om = new com.fasterxml.jackson.databind.ObjectMapper();
-            String annotationsJson = req.getAnnotations() != null ? om.writeValueAsString(req.getAnnotations()) : null;
-            // annotations 为 JSONB 列，需显式 ::jsonb 转型（varchar 直插 PG 会报 42804）
-            Long id = jdbcTemplate.queryForObject(
-                    "INSERT INTO rag_eval (tenant_id, user_id, kb_id, query, top_k, annotations, precision_k, mrr, created_at) "
-                            + "VALUES (?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?) RETURNING id",
-                    Long.class,
-                    tenantId, userId, req.getKbId(), req.getQuery(),
-                    req.getTopK() != null ? req.getTopK() : 5,
-                    annotationsJson, req.getPrecisionK(), req.getMrr(),
-                    new Timestamp(System.currentTimeMillis()));
-            return ApiResponse.ok(new EvalItem(id, req.getKbId(), req.getQuery(),
-                    req.getTopK(), req.getAnnotations(), req.getPrecisionK(), req.getMrr(),
-                    new Timestamp(System.currentTimeMillis()).toString()));
-        } catch (com.ragagent.common.BizException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new com.ragagent.common.BizException(500, "保存评估记录失败: " + e.getMessage());
+        if (req.getKbId() != null) {
+            requireKb(req.getKbId());
+            validateAnnotationChunks(req.getKbId(), req.getAnnotations());
         }
+        if (req.getTopK() != null && (req.getTopK() < 1 || req.getTopK() > 20)) {
+            throw new com.ragagent.common.BizException(400, "topK 需在 1~20 之间");
+        }
+        int topK = req.getTopK() != null ? req.getTopK() : 5;
+        List<Long> orderedIds = resolveOrderedIds(req.getRetrievedChunkIds(), req.getAnnotations());
+        ComputedMetrics cm = computeMetrics(topK, orderedIds, req.getAnnotations());
+        String query = req.getQuery().trim();
+        try {
+            String annotationsJson = req.getAnnotations() != null ? objectMapper.writeValueAsString(req.getAnnotations()) : null;
+            String retrievedJson = objectMapper.writeValueAsString(orderedIds != null ? orderedIds : List.of());
+            Timestamp now = new Timestamp(System.currentTimeMillis());
+            Long id = jdbcTemplate.queryForObject(
+                    "INSERT INTO rag_eval (tenant_id, user_id, kb_id, query, top_k, annotations, precision_k, mrr, "
+                            + "retrieved_chunk_ids, annotated_count, metric_version, created_at) "
+                            + "VALUES (?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?::jsonb, ?, ?, ?) RETURNING id",
+                    Long.class,
+                    tenantId, userId, req.getKbId(), query,
+                    topK, annotationsJson, cm.precisionK(), cm.mrr(),
+                    retrievedJson, cm.annotatedCount(), METRIC_VERSION, now);
+            auditService.log("EVAL_CREATE", "EVALUATION", id, "新增检索评估记录");
+            return ApiResponse.ok(new EvalItem(id, req.getKbId(), query, topK, req.getAnnotations(),
+                    cm.precisionK(), cm.mrr(), now.toString(), orderedIds, cm.annotatedCount(),
+                    cm.annotatedPrecision(), METRIC_VERSION));
+        } catch (Exception e) {
+            if (e instanceof com.ragagent.common.BizException be) throw be;
+            throw new com.ragagent.common.BizException(500, "保存评估记录失败");
+        }
+    }
+
+    private static List<Long> resolveOrderedIds(List<Long> retrievedChunkIds, List<Map<String, Object>> annotations) {
+        if (retrievedChunkIds != null) return retrievedChunkIds.stream().filter(java.util.Objects::nonNull).distinct().toList();
+        if (annotations == null) return List.of();
+        java.util.LinkedHashSet<Long> ids = new java.util.LinkedHashSet<>();
+        for (Map<String, Object> a : annotations) {
+            if (a != null && a.get("chunkId") instanceof Number n) ids.add(n.longValue());
+        }
+        return new java.util.ArrayList<>(ids);
     }
 
     @GetMapping
     public ApiResponse<List<EvalItem>> list() {
         Long tenantId = TenantContext.getTenantId();
-        com.fasterxml.jackson.databind.ObjectMapper om = new com.fasterxml.jackson.databind.ObjectMapper();
         List<EvalItem> items = jdbcTemplate.query(
-                "SELECT id, kb_id, query, top_k, annotations, precision_k, mrr, created_at FROM rag_eval " +
+                "SELECT id, kb_id, query, top_k, annotations, precision_k, mrr, retrieved_chunk_ids, "
+                        + "annotated_count, metric_version, created_at FROM rag_eval " +
                         "WHERE tenant_id = ? ORDER BY id DESC LIMIT 100",
-                (rs, rowNum) -> {
-                    List<Map<String, Object>> annotations = null;
-                    String annJson = rs.getString("annotations");
-                    if (annJson != null && !annJson.isBlank()) {
-                        try {
-                            annotations = om.readValue(annJson, new com.fasterxml.jackson.core.type.TypeReference<>() {});
-                        } catch (Exception ignored) {
-                        }
-                    }
-                    return new EvalItem(
-                            rs.getLong("id"),
-                            rs.getObject("kb_id") != null ? rs.getLong("kb_id") : null,
-                            rs.getString("query"),
-                            rs.getInt("top_k"),
-                            annotations,
-                            rs.getObject("precision_k") != null ? rs.getDouble("precision_k") : null,
-                            rs.getObject("mrr") != null ? rs.getDouble("mrr") : null,
-                            rs.getTimestamp("created_at") != null ? rs.getTimestamp("created_at").toString() : null);
-                },
-                tenantId);
+                (rs, rowNum) -> mapRow(rs), tenantId);
         return ApiResponse.ok(items);
     }
 
-    /** 复核/调整评估记录：支持修改标注与指标（D1 评估历史复核入口） */
+    private EvalItem mapRow(java.sql.ResultSet rs) throws java.sql.SQLException {
+        List<Map<String, Object>> annotations = null;
+        String annJson = rs.getString("annotations");
+        if (annJson != null && !annJson.isBlank()) {
+            try {
+                annotations = objectMapper.readValue(annJson, new com.fasterxml.jackson.core.type.TypeReference<>() {});
+            } catch (Exception ignored) {
+            }
+        }
+        List<Long> retrievedIds = parseLongArray(rs.getString("retrieved_chunk_ids"));
+        Integer topK = rs.getInt("top_k");
+        String version = rs.getString("metric_version");
+        if (!METRIC_VERSION.equals(version) && (retrievedIds == null || retrievedIds.isEmpty())) {
+            // 存量旧数据没有有序候选列表时保留原持久化指标，不强行重算成 0
+            int annCount = annotations == null ? 0 : (int) annotations.stream()
+                    .filter(a -> a != null && a.get("relevant") != null).count();
+            return new EvalItem(
+                    rs.getLong("id"),
+                    rs.getObject("kb_id") != null ? rs.getLong("kb_id") : null,
+                    rs.getString("query"), topK, annotations,
+                    rs.getObject("precision_k") != null ? rs.getDouble("precision_k") : null,
+                    rs.getObject("mrr") != null ? rs.getDouble("mrr") : null,
+                    rs.getTimestamp("created_at") != null ? rs.getTimestamp("created_at").toString() : null,
+                    retrievedIds, annCount, null, version != null ? version : "legacy");
+        }
+        ComputedMetrics cm = computeMetrics(topK, retrievedIds, annotations);
+        return new EvalItem(
+                rs.getLong("id"),
+                rs.getObject("kb_id") != null ? rs.getLong("kb_id") : null,
+                rs.getString("query"), topK, annotations,
+                cm.precisionK(), cm.mrr(),
+                rs.getTimestamp("created_at") != null ? rs.getTimestamp("created_at").toString() : null,
+                retrievedIds, cm.annotatedCount(), cm.annotatedPrecision(), METRIC_VERSION);
+    }
+
+    /** 复核/调整评估记录：仅创建者本人或本租户管理者可操作；指标由服务端统一重算 */
     @PutMapping("/{id}")
     public ApiResponse<EvalItem> update(@PathVariable Long id, @RequestBody SaveEvalReq req) {
         Long tenantId = TenantContext.getTenantId();
+        Long userId = TenantContext.getUserId();
         if (req == null) {
             throw new com.ragagent.common.BizException(400, "缺少评估内容");
         }
+        boolean manager = canManageAll();
+        String ownerClause = manager ? "" : " AND user_id = ?";
         List<Map<String, Object>> existing = jdbcTemplate.query(
-                "SELECT id, kb_id, query, top_k, annotations, precision_k, mrr, created_at FROM rag_eval "
-                        + "WHERE id = ? AND tenant_id = ?",
+                "SELECT id, user_id, kb_id, query, top_k, annotations, precision_k, mrr, retrieved_chunk_ids, created_at FROM rag_eval "
+                        + "WHERE id = ? AND tenant_id = ?" + ownerClause,
                 (rs, rowNum) -> {
                     Map<String, Object> m = new java.util.LinkedHashMap<>();
+                    m.put("userId", rs.getLong("user_id"));
                     m.put("kbId", rs.getObject("kb_id") != null ? rs.getLong("kb_id") : null);
                     m.put("query", rs.getString("query"));
                     m.put("topK", rs.getInt("top_k"));
@@ -135,10 +255,9 @@ public class EvaluationController {
                         } catch (Exception ignored) {
                         }
                     }
-                    m.put("precisionK", rs.getObject("precision_k") != null ? rs.getDouble("precision_k") : null);
-                    m.put("mrr", rs.getObject("mrr") != null ? rs.getDouble("mrr") : null);
+                    m.put("retrievedChunkIds", parseLongArray(rs.getString("retrieved_chunk_ids")));
                     return m;
-                }, id, tenantId);
+                }, manager ? new Object[]{id, tenantId} : new Object[]{id, tenantId, userId});
         if (existing.isEmpty()) {
             throw new com.ragagent.common.BizException(404, "评估记录不存在或无权限");
         }
@@ -147,40 +266,57 @@ public class EvaluationController {
         if (query.isBlank()) {
             throw new com.ragagent.common.BizException(400, "评估 Query 不能为空");
         }
-        int topK = req.getTopK() != null ? Math.min(Math.max(req.getTopK(), 1), 20)
+        if (req.getTopK() != null && (req.getTopK() < 1 || req.getTopK() > 20)) {
+            throw new com.ragagent.common.BizException(400, "topK 需在 1~20 之间");
+        }
+        int topK = req.getTopK() != null ? req.getTopK()
                 : old.get("topK") != null ? ((Number) old.get("topK")).intValue() : 5;
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> annotations = req.getAnnotations() != null
                 ? req.getAnnotations() : (List<Map<String, Object>>) old.get("annotations");
-        Double precisionK = req.getPrecisionK() != null ? req.getPrecisionK() : null;
-        if (precisionK == null && annotations != null) {
-            long annotated = annotations.stream().filter(a -> a.get("relevant") != null).count();
-            long relevant = annotations.stream().filter(a -> Boolean.TRUE.equals(a.get("relevant"))).count();
-            precisionK = annotated > 0 ? Math.round((double) relevant / annotated * 10000.0) / 10000.0 : null;
+        List<Long> orderedIds = req.getRetrievedChunkIds() != null
+                ? resolveOrderedIds(req.getRetrievedChunkIds(), annotations)
+                : resolveOrderedIds((List<Long>) old.get("retrievedChunkIds"), annotations);
+        if (old.get("kbId") != null) {
+            validateAnnotationChunks(((Number) old.get("kbId")).longValue(), annotations);
         }
-        Double mrr = req.getMrr() != null ? req.getMrr() : (Double) old.get("mrr");
+        ComputedMetrics cm = computeMetrics(topK, orderedIds, annotations);
         String annotationsJson;
+        String retrievedJson;
         try {
             annotationsJson = annotations != null ? objectMapper.writeValueAsString(annotations) : null;
+            retrievedJson = objectMapper.writeValueAsString(orderedIds != null ? orderedIds : List.of());
         } catch (Exception e) {
             throw new com.ragagent.common.BizException(400, "标注数据格式不正确");
         }
-        jdbcTemplate.update(
-                "UPDATE rag_eval SET query = ?, top_k = ?, annotations = ?::jsonb, precision_k = ?, mrr = ? "
-                        + "WHERE id = ? AND tenant_id = ?",
-                query, topK, annotationsJson, precisionK, mrr, id, tenantId);
+        String updateSql = "UPDATE rag_eval SET query = ?, top_k = ?, annotations = ?::jsonb, precision_k = ?, mrr = ?, "
+                + "retrieved_chunk_ids = ?::jsonb, annotated_count = ?, metric_version = ? WHERE id = ? AND tenant_id = ?"
+                + ownerClause;
+        int updated = jdbcTemplate.update(updateSql, manager
+                ? new Object[]{query, topK, annotationsJson, cm.precisionK(), cm.mrr(), retrievedJson, cm.annotatedCount(), METRIC_VERSION, id, tenantId}
+                : new Object[]{query, topK, annotationsJson, cm.precisionK(), cm.mrr(), retrievedJson, cm.annotatedCount(), METRIC_VERSION, id, tenantId, userId});
+        if (updated == 0) {
+            throw new com.ragagent.common.BizException(404, "评估记录不存在或无权限");
+        }
+        auditService.log("EVAL_UPDATE", "EVALUATION", id, "修改检索评估记录");
         @SuppressWarnings("unchecked")
         Long kbId = old.get("kbId") != null ? ((Number) old.get("kbId")).longValue() : null;
-        return ApiResponse.ok(new EvalItem(id, kbId, query, topK, annotations, precisionK, mrr,
-                old.get("createdAt") != null ? String.valueOf(old.get("createdAt")) : null));
+        return ApiResponse.ok(new EvalItem(id, kbId, query, topK, annotations, cm.precisionK(), cm.mrr(),
+                old.get("createdAt") != null ? String.valueOf(old.get("createdAt")) : null,
+                orderedIds, cm.annotatedCount(), cm.annotatedPrecision(), METRIC_VERSION));
     }
 
     @DeleteMapping("/{id}")
     public ApiResponse<Void> delete(@PathVariable Long id) {
-        int deleted = jdbcTemplate.update("DELETE FROM rag_eval WHERE id = ? AND tenant_id = ?", id, TenantContext.getTenantId());
+        Long tenantId = TenantContext.getTenantId();
+        boolean manager = canManageAll();
+        int deleted = jdbcTemplate.update(
+                "DELETE FROM rag_eval WHERE id = ? AND tenant_id = ?" + (manager ? "" : " AND user_id = ?"),
+                manager ? new Object[]{id, tenantId} : new Object[]{id, tenantId, TenantContext.getUserId()});
         if (deleted == 0) {
             throw new com.ragagent.common.BizException(404, "评估记录不存在或无权限");
         }
+        auditService.log("EVAL_DELETE", "EVALUATION", id, "删除检索评估记录");
         return ApiResponse.ok(null);
     }
 
@@ -203,6 +339,7 @@ public class EvaluationController {
 
     /** 批量回归：对问题集逐一执行检索，按期望分块计算 Precision@K / MRR 并保存批次 */
     @PostMapping("/batch")
+    @org.springframework.transaction.annotation.Transactional
     public ApiResponse<Map<String, Object>> runBatch(@RequestBody BatchRunReq req) {
         requireKb(req != null ? req.getKbId() : null);
         if (req.getItems() == null || req.getItems().isEmpty()) {
@@ -213,7 +350,10 @@ public class EvaluationController {
         }
         Long tenantId = TenantContext.getTenantId();
         Long userId = TenantContext.getUserId();
-        int topK = req.getTopK() != null ? Math.min(Math.max(req.getTopK(), 1), 20) : 5;
+        if (req.getTopK() != null && (req.getTopK() < 1 || req.getTopK() > 20)) {
+            throw new com.ragagent.common.BizException(400, "topK 需在 1~20 之间");
+        }
+        int topK = req.getTopK() != null ? req.getTopK() : 5;
         String name = req.getName() != null && !req.getName().isBlank()
                 ? req.getName().trim() : "回归批次 " + java.time.LocalDateTime.now();
         Long batchId = jdbcTemplate.queryForObject(
@@ -249,21 +389,20 @@ public class EvaluationController {
             java.util.Set<Long> missingExpected = new java.util.HashSet<>(findMissingChunkIds(tenantId, expected));
             staleExpected.addAll(missingExpected);
             boolean assessedItem = !expected.isEmpty();
-            long matched = hitIds.stream().filter(expected::contains).count();
-            // P2-15：期望分块留空时不计算指标（显示 --），与单点评估口径一致
-            Double precision = assessedItem ? (topK > 0 ? (double) matched / topK : 0.0) : null;
-            Double mrr = null;
+            // 统一使用服务端指标公式（分母固定 topK，MRR 取前 K 首个相关名次倒数）
+            List<Map<String, Object>> expectedAnnotations = expected.stream()
+                    .map(id -> {
+                        Map<String, Object> m = new java.util.HashMap<>();
+                        m.put("chunkId", id);
+                        m.put("relevant", true);
+                        return m;
+                    }).toList();
+            ComputedMetrics itemMetrics = computeMetrics(topK, hitIds.stream().limit(topK).toList(), expectedAnnotations);
+            Double precision = assessedItem ? itemMetrics.precisionK() : null;
+            Double mrr = assessedItem ? itemMetrics.mrr() : null;
             if (assessedItem) {
-                double mrrValue = 0;
-                for (int i = 0; i < hitIds.size(); i++) {
-                    if (expected.contains(hitIds.get(i))) {
-                        mrrValue = 1.0 / (i + 1);
-                        break;
-                    }
-                }
-                mrr = mrrValue;
                 precisionSum += precision;
-                mrrSum += mrrValue;
+                mrrSum += mrr;
                 assessed++;
             }
             itemCount++;
@@ -380,13 +519,23 @@ public class EvaluationController {
     }
 
     @DeleteMapping("/batches/{id}")
+    @org.springframework.transaction.annotation.Transactional
     public ApiResponse<Void> deleteBatch(@PathVariable Long id) {
+        Long tenantId = TenantContext.getTenantId();
+        Long userId = TenantContext.getUserId();
+        boolean manager = canManageAll();
+        String ownerClause = manager ? "" : " AND user_id = ?";
+        Object[] args = manager ? new Object[]{id, tenantId} : new Object[]{id, tenantId, userId};
+        // 先校验归属再删子表、后删父表，避免跨用户越权与残留孤儿明细
+        jdbcTemplate.update(
+                "DELETE FROM rag_eval_batch_item WHERE batch_id IN "
+                        + "(SELECT id FROM rag_eval_batch WHERE id = ? AND tenant_id = ?" + ownerClause + ")", args);
         int deleted = jdbcTemplate.update(
-                "DELETE FROM rag_eval_batch WHERE id = ? AND tenant_id = ?", id, TenantContext.getTenantId());
+                "DELETE FROM rag_eval_batch WHERE id = ? AND tenant_id = ?" + ownerClause, args);
         if (deleted == 0) {
             throw new com.ragagent.common.BizException(404, "评测批次不存在");
         }
-        jdbcTemplate.update("DELETE FROM rag_eval_batch_item WHERE batch_id = ?", id);
+        auditService.log("EVAL_BATCH_DELETE", "EVAL_BATCH", id, "删除批量评测批次");
         return ApiResponse.ok(null);
     }
 
@@ -414,8 +563,9 @@ public class EvaluationController {
     }
 
     private List<Map<String, Object>> compareItems(Long baselineId, Long compareId) {
-        java.util.LinkedHashMap<String, Map<String, Object>> leftMap = batchItemsByQuery(baselineId);
-        java.util.LinkedHashMap<String, Map<String, Object>> rightMap = batchItemsByQuery(compareId);
+        Long tenantId = TenantContext.getTenantId();
+        java.util.LinkedHashMap<String, Map<String, Object>> leftMap = batchItemsByQuery(tenantId, baselineId);
+        java.util.LinkedHashMap<String, Map<String, Object>> rightMap = batchItemsByQuery(tenantId, compareId);
         java.util.LinkedHashSet<String> queries = new java.util.LinkedHashSet<>();
         queries.addAll(leftMap.keySet());
         queries.addAll(rightMap.keySet());
@@ -450,17 +600,18 @@ public class EvaluationController {
         return diff;
     }
 
-    private java.util.LinkedHashMap<String, Map<String, Object>> batchItemsByQuery(Long batchId) {
+    private java.util.LinkedHashMap<String, Map<String, Object>> batchItemsByQuery(Long tenantId, Long batchId) {
         java.util.LinkedHashMap<String, Map<String, Object>> map = new java.util.LinkedHashMap<>();
         jdbcTemplate.query(
-                "SELECT query, hit_chunk_ids, precision_k, mrr FROM rag_eval_batch_item WHERE batch_id = ? ORDER BY id ASC",
+                "SELECT query, hit_chunk_ids, precision_k, mrr FROM rag_eval_batch_item WHERE batch_id = ? "
+                        + "AND batch_id IN (SELECT id FROM rag_eval_batch WHERE tenant_id = ?) ORDER BY id ASC",
                 rs -> {
                     Map<String, Object> row = new java.util.LinkedHashMap<>();
                     row.put("hitChunkIds", parseLongArray(rs.getString("hit_chunk_ids")));
                     row.put("precisionK", rs.getObject("precision_k") != null ? rs.getDouble("precision_k") : null);
                     row.put("mrr", rs.getObject("mrr") != null ? rs.getDouble("mrr") : null);
                     map.putIfAbsent(rs.getString("query"), row);
-                }, batchId);
+                }, batchId, tenantId);
         return map;
     }
 
@@ -495,6 +646,29 @@ public class EvaluationController {
             throw new com.ragagent.common.BizException(404, "评测批次不存在");
         }
         return rows.get(0);
+    }
+
+    private void validateAnnotationChunks(Long kbId, List<Map<String, Object>> annotations) {
+        if (kbId == null || annotations == null || annotations.isEmpty()) return;
+        if (annotations.size() > 500) {
+            throw new com.ragagent.common.BizException(400, "单条评估标注数量不能超过 500");
+        }
+        java.util.Set<Long> chunkIds = new java.util.HashSet<>();
+        for (Map<String, Object> a : annotations) {
+            if (a != null && a.get("chunkId") instanceof Number n) chunkIds.add(n.longValue());
+        }
+        if (chunkIds.isEmpty()) return;
+        String placeholders = String.join(",", java.util.Collections.nCopies(chunkIds.size(), "?"));
+        java.util.List<Object> args = new java.util.ArrayList<>();
+        args.add(kbId);
+        args.add(TenantContext.getTenantId());
+        args.addAll(chunkIds);
+        Long count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM kb_chunk WHERE kb_id = ? AND tenant_id = ? AND id IN (" + placeholders + ")",
+                Long.class, args.toArray());
+        if (count == null || count != chunkIds.size()) {
+            throw new com.ragagent.common.BizException(400, "标注包含不属于当前知识库的分块 ID");
+        }
     }
 
     private void requireKb(Long kbId) {

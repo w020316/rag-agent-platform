@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import { Activity, Menu, Pencil, Plus, Power, Trash2, Wrench } from "lucide-react";
 import { api, McpTool } from "../../../lib/api";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
+import { AsyncListState } from "../../../components/AsyncListState";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
 
 /** 将 headers 对象序列化为 "Key: Value" 行文本，便于编辑 */
@@ -125,7 +126,6 @@ export default function McpToolsPage() {
       setTools(Array.isArray(list) ? list : []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "加载 MCP 工具列表失败");
-      setTools([]);
     } finally {
       setLoading(false);
     }
@@ -283,6 +283,10 @@ export default function McpToolsPage() {
 
   /** M-11：试运行 / 健康检查（结果面板展示完整响应与耗时）；入参按参数 Schema 预生成示例值 */
   async function handleTest(tool: McpTool) {
+    if (tool.enabled === false) {
+      showToast("工具已停用，请先启用后再试运行", "error");
+      return;
+    }
     setTestingName(tool.name);
     setError(null);
     // 解析试运行入参：默认按 Schema 生成示例值；用户编辑过的非法 JSON 直接提示
@@ -450,6 +454,9 @@ export default function McpToolsPage() {
               </select>
             </div>
             <p className={`text-[11px] leading-relaxed ${subtleText}`}>
+              {`命名规则：建议使用字母、数字、下划线命名（避免空格与特殊字符），不要与内置工具 getCurrentTime 同名，以免混淆。`}
+            </p>
+            <p className={`text-[11px] leading-relaxed ${subtleText}`}>
               {`调用约定：POST 会以 JSON-RPC 2.0 请求体（{"jsonrpc":"2.0","id":...,"method":"tools/call","params":{"name":"工具名","arguments":{...}}}）发送到端点；GET 会将参数作为查询字符串拼接到端点 URL（按 UTF-8 编码）。失败时试运行与问答页会展示 HTTP 状态与上游响应摘要。`}
             </p>
             <input
@@ -563,17 +570,20 @@ export default function McpToolsPage() {
           <h2 className={`text-[11px] font-semibold uppercase tracking-wider ${subtleText}`}>
             {`已注册工具 (${tools.length})`}
           </h2>
-          {loading ? (
-            <div className={`p-6 rounded-2xl border text-xs text-center ${cardBg} ${subtleText}`}>
-              加载中...
-            </div>
-          ) : tools.length === 0 ? (
-            <div className={`p-6 rounded-2xl border text-xs text-center ${cardBg} ${subtleText}`}>
-              {isViewer
-                ? "暂无已注册的 MCP 工具（只读成员模式无法注册工具）。工具按租户隔离，仅本租户可见。"
-                : "暂无已注册的 MCP 工具，点击右上角「注册工具」添加。工具按租户隔离，仅本租户可见。"}
-            </div>
-          ) : (
+          <AsyncListState
+            loading={loading}
+            error={error}
+            hasData={tools.length > 0}
+            isEmpty={tools.length === 0}
+            onRetry={() => void loadTools()}
+            emptyNode={
+              <div className={`p-6 rounded-2xl border text-xs text-center ${cardBg} ${subtleText}`}>
+                {isViewer
+                  ? "暂无已注册的 MCP 工具（只读成员模式无法注册工具）。工具按租户隔离，仅本租户可见。"
+                  : "暂无已注册的 MCP 工具，点击右上角「注册工具」添加。工具按租户隔离，仅本租户可见。"}
+              </div>
+            }
+          >
             <div className="space-y-2.5">
               {tools.map((tool) => (
                 <div
@@ -685,7 +695,7 @@ export default function McpToolsPage() {
                 </div>
               ))}
             </div>
-          )}
+          </AsyncListState>
         </div>
       </div>
 

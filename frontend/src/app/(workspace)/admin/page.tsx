@@ -5,6 +5,9 @@ import {
   Activity,
   BarChart3,
   Check,
+  Database,
+  Mail,
+  Server,
   ChevronLeft,
   ChevronRight,
   Copy,
@@ -23,7 +26,10 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { api, AdminHealth, AuditLogItem, TenantRow, TrendPoint } from "../../../lib/api";
+import { api, AdminHealth, AdminOpsStatus, AuditLogItem, GovernanceConversation, TenantRow, TrendPoint } from "../../../lib/api";
+import { AsyncListState } from "../../../components/AsyncListState";
+import { passwordStrengthError, PASSWORD_RULE_MESSAGE } from "../../../lib/validation";
+import { translateAuditDetail } from "../../../lib/auditI18n";
 import { formatExportTime, localDateStamp, localTimezoneLabel } from "../../../lib/time";
 import { csvLine } from "../../../lib/csv";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
@@ -107,6 +113,31 @@ const TARGET_TYPE_LABELS_EN: Record<string, string> = {
   CONFIG: "Config",
 };
 
+const ORPHAN_SCAN_LABELS: Record<string, string> = {
+  kbOrphan_conversationCount: "悬空知识库会话绑定",
+  kbOrphan_chat_sessionCount: "悬空知识库聊天会话绑定",
+  kbOrphan_rag_evalCount: "孤儿评估（父知识库已删除）",
+  kbOrphan_rag_eval_batchCount: "孤儿评估批次（父知识库已删除）",
+  kbOrphan_rag_traceCount: "悬空 Trace 知识库绑定",
+  kbOrphan_kb_upload_sessionCount: "残留上传会话记录",
+  convOrphan_rag_traceCount: "悬空 Trace 会话绑定",
+  orphanBatchItemCount: "孤儿批次子项",
+};
+
+const ORPHAN_CLEAN_LABELS: Record<string, string> = {
+  conversationUnbound: "解绑会话失效知识库",
+  chatSessionUnbound: "解绑聊天会话失效知识库",
+  traceKbUnbound: "解绑 Trace 失效知识库",
+  evalBatchItemsDeleted: "清理孤儿批次子项",
+  evalBatchesDeleted: "清理孤儿评估批次",
+  evalsDeleted: "清理孤儿评估记录",
+  orphanBatchItemsWithoutBatchDeleted: "清理无批次归属子项",
+  traceConversationUnbound: "解绑 Trace 失效会话引用",
+  uploadSessionsDeleted: "清理残留上传会话",
+};
+
+const OWNER_DISABLE_TIP = "该用户是租户所有者，为保护团队管理连续性不可直接禁用";
+
 /** 历史审计详情可能混入英文动作词（如「批量 delete」），展示与导出时统一为中文 */
 function normalizeAuditDetail(action: string, detail?: string | null): string {
   if (!detail) return "";
@@ -138,7 +169,7 @@ function formatTime(value?: string | null): string {
 }
 
 export default function AdminPage() {
-  const { darkMode, role, username, language, setSidebarOpen, showToast } = useWorkspaceStore();
+  const { darkMode, role, username, language, tenantRole, setSidebarOpen, showToast } = useWorkspaceStore();
 
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [total, setTotal] = useState(0);
@@ -148,6 +179,7 @@ export default function AdminPage() {
   const [appliedQuery, setAppliedQuery] = useState("");
   const [roleFilter, setRoleFilter] = useState("");
   const [usersLoading, setUsersLoading] = useState(true);
+  const [usersError, setUsersError] = useState<string | null>(null);
 
   const [stats, setStats] = useState<Record<string, string | number> | null>(null);
   const [statsRange, setStatsRange] = useState<StatsRange>("all");
@@ -164,6 +196,9 @@ export default function AdminPage() {
   const [auditQuery, setAuditQuery] = useState("");
   const [appliedAuditQuery, setAppliedAuditQuery] = useState("");
   const [auditAction, setAuditAction] = useState("");
+  const [auditFrom, setAuditFrom] = useState("");
+  const [auditTo, setAuditTo] = useState("");
+  const [auditError, setAuditError] = useState<string | null>(null);
 
   // 租户视图 / 健康 / 配置 / 批量治理
   const [tenants, setTenants] = useState<TenantRow[]>([]);
@@ -176,11 +211,33 @@ export default function AdminPage() {
   const [tenantDeleteTarget, setTenantDeleteTarget] = useState<TenantRow | null>(null);
   const [tenantDeleteBusy, setTenantDeleteBusy] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
-  const [configErrors, setConfigErrors] = useState<{ minScore?: string; rateLimit?: string }>({});
+  const [configErrors, setConfigErrors] = useState<{ minScore?: string; rateLimit?: string; traceRetention?: string }>({});
+  const [opsStatus, setOpsStatus] = useState<AdminOpsStatus | null>(null);
+  const [opsLoading, setOpsLoading] = useState(false);
+  const [opsError, setOpsError] = useState<string | null>(null);
+  const [testMailBusy, setTestMailBusy] = useState(false);
+  const [testMailResult, setTestMailResult] = useState<{ sent: boolean; message: string } | null>(null);
+  const [resetMailBusy, setResetMailBusy] = useState(false);
+  const [orphans, setOrphans] = useState<Record<string, unknown> | null>(null);
+  const [orphansLoading, setOrphansLoading] = useState(false);
+  const [orphansError, setOrphansError] = useState<string | null>(null);
+  const [cleanupOrphansOpen, setCleanupOrphansOpen] = useState(false);
+  const [cleanupOrphansBusy, setCleanupOrphansBusy] = useState(false);
+  const [cleanupResult, setCleanupResult] = useState<Record<string, unknown> | null>(null);
+  const [batchResult, setBatchResult] = useState<{ actionText: string; affected: number; skipped: string[] } | null>(null);
+  const [myTenantId, setMyTenantId] = useState<number | null>(null);
+  const [govTarget, setGovTarget] = useState<AdminUser | null>(null);
+  const [govList, setGovList] = useState<GovernanceConversation[]>([]);
+  const [govLoading, setGovLoading] = useState(false);
+  const [govError, setGovError] = useState<string | null>(null);
+  const [govDeleteTarget, setGovDeleteTarget] = useState<GovernanceConversation | null>(null);
+  const [govDeleteBusy, setGovDeleteBusy] = useState(false);
+  const [govDeleteTraces, setGovDeleteTraces] = useState(false);
   const [health, setHealth] = useState<AdminHealth | null>(null);
   const [config, setConfig] = useState<{
     minScore: number;
     rateLimitPerMinute: number;
+    traceRetentionDays?: number;
     chatModel?: string;
     embeddingModel?: string;
   } | null>(null);
@@ -211,7 +268,7 @@ export default function AdminPage() {
   async function loadUsers() {
     const seq = ++usersSeqRef.current;
     setUsersLoading(true);
-    setError(null);
+    setUsersError(null);
     try {
       const res = await api.adminListUsers({
         q: appliedQuery || undefined,
@@ -224,9 +281,7 @@ export default function AdminPage() {
       setTotal(res?.total ?? 0);
     } catch (err) {
       if (seq !== usersSeqRef.current) return;
-      setError(err instanceof Error ? err.message : "加载用户列表失败");
-      setUsers([]);
-      setTotal(0);
+      setUsersError(err instanceof Error ? err.message : "加载用户列表失败");
     } finally {
       if (seq === usersSeqRef.current) setUsersLoading(false);
     }
@@ -268,14 +323,16 @@ export default function AdminPage() {
         size: 20,
         q: appliedAuditQuery || undefined,
         action: auditAction || undefined,
+        from: auditFrom || undefined,
+        to: auditTo || undefined,
       });
       if (seq !== auditsSeqRef.current) return;
+      setAuditError(null);
       setAudits(Array.isArray(res?.items) ? res.items : []);
       setAuditTotal(res?.total ?? 0);
-    } catch {
+    } catch (err) {
       if (seq !== auditsSeqRef.current) return;
-      setAudits([]);
-      setAuditTotal(0);
+      setAuditError(err instanceof Error ? err.message : "加载审计日志失败");
     } finally {
       if (seq === auditsSeqRef.current) setAuditLoading(false);
     }
@@ -296,8 +353,6 @@ export default function AdminPage() {
       setTenantTotal(res?.total ?? 0);
     } catch (err) {
       if (seq !== tenantsSeqRef.current) return;
-      setTenants([]);
-      setTenantTotal(0);
       setTenantsError(err instanceof Error ? err.message : "加载租户列表失败");
     } finally {
       if (seq === tenantsSeqRef.current) setTenantsLoading(false);
@@ -348,6 +403,121 @@ export default function AdminPage() {
     }
   }
 
+  async function loadOpsStatus() {
+    setOpsLoading(true);
+    setOpsError(null);
+    try {
+      setOpsStatus(await api.getAdminOpsStatus());
+    } catch (err) {
+      setOpsError(err instanceof Error ? err.message : "加载运行通道状态失败");
+    } finally {
+      setOpsLoading(false);
+    }
+  }
+
+  async function loadGovernanceList(target: AdminUser) {
+    setGovLoading(true);
+    setGovError(null);
+    try {
+      const res = await api.listGovernanceConversations(target.id);
+      setGovList(Array.isArray(res) ? res : Array.isArray(res?.items) ? res.items : []);
+    } catch (err) {
+      setGovError(err instanceof Error ? err.message : "加载用户会话失败");
+    } finally {
+      setGovLoading(false);
+    }
+  }
+
+  function openGovernance(u: AdminUser) {
+    setGovTarget(u);
+    setGovList([]);
+    setGovDeleteTraces(false);
+    void loadGovernanceList(u);
+  }
+
+  async function handleDeleteGovernanceConversation() {
+    if (!govDeleteTarget || !govTarget || govDeleteBusy) return;
+    setGovDeleteBusy(true);
+    try {
+      await api.adminDeleteConversation(govDeleteTarget.id, govDeleteTraces);
+      showToast(govDeleteTraces ? "已删除会话并清理关联链路记录" : "已删除会话（关联链路记录保留）", "success");
+      setGovDeleteTarget(null);
+      setGovDeleteTraces(false);
+      await loadGovernanceList(govTarget);
+      loadAudits();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "删除会话失败");
+    } finally {
+      setGovDeleteBusy(false);
+    }
+  }
+
+  async function handleSendTestMail() {
+    if (testMailBusy) return;
+    setTestMailBusy(true);
+    setTestMailResult(null);
+    try {
+      const res = await api.sendAdminTestMail();
+      setTestMailResult({ sent: !!res?.sent, message: res?.message || (res?.sent ? "测试邮件已发送" : "测试邮件未发出") });
+      showToast(res?.message || (res?.sent ? "测试邮件已发送" : "测试邮件发送失败"), res?.sent ? "success" : "error");
+      await loadOpsStatus();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "发送测试邮件失败";
+      setTestMailResult({ sent: false, message: msg });
+      showToast(msg, "error");
+      await loadOpsStatus();
+    } finally {
+      setTestMailBusy(false);
+    }
+  }
+
+  async function handleResetMailCircuit() {
+    if (resetMailBusy) return;
+    setResetMailBusy(true);
+    try {
+      const res = await api.resetMailCircuit();
+      if (res && res.mail) setOpsStatus((prev) => (prev ? { ...prev, mail: res.mail! } : prev));
+      await loadOpsStatus();
+      showToast("邮件服务熔断状态已重置", "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "重置熔断状态失败");
+    } finally {
+      setResetMailBusy(false);
+    }
+  }
+
+  async function handleScanOrphans() {
+    if (orphansLoading) return;
+    setOrphansLoading(true);
+    setOrphansError(null);
+    try {
+      setOrphans(await api.scanDataOrphans());
+      setCleanupResult(null);
+    } catch (err) {
+      setOrphansError(err instanceof Error ? err.message : "扫描孤儿数据失败");
+    } finally {
+      setOrphansLoading(false);
+    }
+  }
+
+  async function handleCleanupOrphans() {
+    if (cleanupOrphansBusy) return;
+    setCleanupOrphansBusy(true);
+    try {
+      const res = await api.cleanupDataOrphans();
+      setCleanupResult(res);
+      setCleanupOrphansOpen(false);
+      showToast("孤儿数据清理已完成", "success");
+      await handleScanOrphans();
+      loadUsers();
+      loadTenants();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "清理孤儿数据失败");
+    } finally {
+      setCleanupOrphansBusy(false);
+    }
+  }
+
   useEffect(() => {
     if (role !== "admin") return;
     loadStats();
@@ -370,7 +540,7 @@ export default function AdminPage() {
     if (role !== "admin") return;
     loadAudits();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [role, auditPage, appliedAuditQuery, auditAction]);
+  }, [role, auditPage, appliedAuditQuery, auditAction, auditFrom, auditTo]);
 
   useEffect(() => {
     if (role !== "admin") return;
@@ -381,6 +551,10 @@ export default function AdminPage() {
   useEffect(() => {
     if (role !== "admin") return;
     loadHealthAndConfig();
+    void loadOpsStatus();
+    api.me()
+      .then((me) => setMyTenantId(typeof me?.tenantId === "number" ? me.tenantId : null))
+      .catch(() => setMyTenantId(null));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [role]);
 
@@ -427,6 +601,7 @@ export default function AdminPage() {
     loadAudits();
     loadTenants();
     loadHealthAndConfig();
+    void loadOpsStatus();
   }
 
   async function handleBatchUsers() {
@@ -435,10 +610,10 @@ export default function AdminPage() {
     setBatchBusy(true);
     try {
       const res = await api.adminBatchUsers(action, selectedUserIds);
-      showToast(`批量操作完成：成功 ${res.affected} 个`, res.skipped.length > 0 ? "info" : "success");
-      if (res.skipped.length > 0) {
-        showToast(`已跳过：${res.skipped.slice(0, 3).join("；")}${res.skipped.length > 3 ? " 等" : ""}`, "info");
-      }
+      const skipped = Array.isArray(res?.skipped) ? res.skipped : [];
+      const actionText = action === "delete" ? "批量删除" : action === "disable" ? "批量禁用" : "批量启用";
+      setBatchResult({ actionText, affected: res?.affected ?? 0, skipped });
+      showToast(`批量操作完成：成功 ${res?.affected ?? 0} 个`, skipped.length > 0 ? "info" : "success");
       setBatchAction(null);
       setSelectedUserIds([]);
       loadUsers();
@@ -453,8 +628,8 @@ export default function AdminPage() {
     }
   }
 
-  function validateConfig(next: { minScore: number; rateLimitPerMinute: number }) {
-    const errors: { minScore?: string; rateLimit?: string } = {};
+  function validateConfig(next: { minScore: number; rateLimitPerMinute: number; traceRetentionDays?: number }) {
+    const errors: { minScore?: string; rateLimit?: string; traceRetention?: string } = {};
     if (!Number.isFinite(next.minScore) || next.minScore < 0 || next.minScore > 1) {
       errors.minScore = "相关性阈值需在 0 到 1 之间（例如 0.2）";
     }
@@ -466,6 +641,12 @@ export default function AdminPage() {
     ) {
       errors.rateLimit = "每分钟请求上限需为 1 到 600 之间的整数";
     }
+    if (next.traceRetentionDays !== undefined) {
+      const d = next.traceRetentionDays;
+      if (!Number.isFinite(d) || !Number.isInteger(d) || d < 1 || d > 365) {
+        errors.traceRetention = "链路记录保留天数须为 1–365 的整数";
+      }
+    }
     return errors;
   }
 
@@ -474,7 +655,7 @@ export default function AdminPage() {
     const errors = validateConfig(config);
     setConfigErrors(errors);
     if (Object.keys(errors).length > 0) {
-      showToast(errors.minScore || errors.rateLimit || "配置参数超出允许范围，未保存", "error");
+      showToast(errors.minScore || errors.rateLimit || errors.traceRetention || "配置参数超出允许范围，未保存（越界参数后端返回 400，非资源冲突）", "error");
       return;
     }
     setConfigSaving(true);
@@ -482,6 +663,7 @@ export default function AdminPage() {
       const updated = await api.adminUpdateConfig({
         minScore: config.minScore,
         rateLimitPerMinute: config.rateLimitPerMinute,
+        traceRetentionDays: config.traceRetentionDays ?? 30,
       });
       setConfig(updated);
       setConfigErrors({});
@@ -511,6 +693,8 @@ export default function AdminPage() {
         size: 500,
         q: appliedAuditQuery || undefined,
         action: auditAction || undefined,
+        from: auditFrom || undefined,
+        to: auditTo || undefined,
       });
       const list = res.items ?? [];
       if (list.length === 0) {
@@ -526,7 +710,7 @@ export default function AdminPage() {
           actionLabel(a.action),
           targetTypeLabel(a.targetType),
           a.targetId ?? "",
-          normalizeAuditDetail(a.action, a.detail),
+          translateAuditDetail(normalizeAuditDetail(a.action, a.detail), language === "en" ? "en" : "zh"),
           a.action,
         ])
       );
@@ -614,12 +798,9 @@ export default function AdminPage() {
     const user = resetTarget;
     const custom = resetPasswordInput.trim();
     if (custom) {
-      if (custom.length < 6) {
-        setResetError("自定义密码至少需要 6 个字符");
-        return;
-      }
-      if (!/[a-zA-Z]/.test(custom) || !/\d/.test(custom)) {
-        setResetError("自定义密码需同时包含字母和数字");
+      const pwdErr = passwordStrengthError(custom);
+      if (pwdErr) {
+        setResetError(pwdErr);
         return;
       }
     }
@@ -656,6 +837,11 @@ export default function AdminPage() {
 
   async function handleToggleStatus() {
     if (!disableTarget) return;
+    if (!disableTarget.disabled && disableTarget.tenantRole === "OWNER") {
+      showToast(OWNER_DISABLE_TIP, "error");
+      setDisableTarget(null);
+      return;
+    }
     const target = disableTarget;
     const nextDisabled = !target.disabled;
     setDisableTarget(null);
@@ -987,7 +1173,7 @@ export default function AdminPage() {
             </div>
           )}
           {config && (
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+            <div className="grid grid-cols-1 sm:grid-cols-5 gap-3 items-end">
               <label className="text-[11px] space-y-1 block">
                 <span className={subtleText}>相关性阈值（0-1）</span>
                 <input
@@ -1001,7 +1187,7 @@ export default function AdminPage() {
                     const raw = e.target.value;
                     const next = { ...config, minScore: raw === "" ? NaN : Number(raw) };
                     setConfig(next);
-                    setConfigErrors(validateConfig({ minScore: next.minScore, rateLimitPerMinute: config.rateLimitPerMinute }));
+                    setConfigErrors(validateConfig(next));
                   }}
                   className={`w-full px-2 py-1.5 text-xs rounded-lg bg-transparent border focus:outline-none focus:border-[#2563EB] tabular-nums ${
                     configErrors.minScore ? "border-[#DC2626]" : "border-slate-300 dark:border-slate-700"
@@ -1024,7 +1210,7 @@ export default function AdminPage() {
                     const raw = e.target.value;
                     const next = { ...config, rateLimitPerMinute: raw === "" ? NaN : Number(raw) };
                     setConfig(next);
-                    setConfigErrors(validateConfig({ minScore: config.minScore, rateLimitPerMinute: next.rateLimitPerMinute }));
+                    setConfigErrors(validateConfig(next));
                   }}
                   className={`w-full px-2 py-1.5 text-xs rounded-lg bg-transparent border focus:outline-none focus:border-[#2563EB] tabular-nums ${
                     configErrors.rateLimit ? "border-[#DC2626]" : "border-slate-300 dark:border-slate-700"
@@ -1032,6 +1218,29 @@ export default function AdminPage() {
                 />
                 {configErrors.rateLimit && (
                   <p role="alert" className="text-[11px] text-[#DC2626]">{configErrors.rateLimit}</p>
+                )}
+              </label>
+              <label className="text-[11px] space-y-1 block">
+                <span className={subtleText}>链路记录保留天数（1–365）</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={365}
+                  step={1}
+                  value={Number.isFinite(config.traceRetentionDays ?? 30) ? (config.traceRetentionDays ?? 30) : ""}
+                  aria-invalid={configErrors.traceRetention ? true : undefined}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    const next = { ...config, traceRetentionDays: raw === "" ? NaN : Number(raw) };
+                    setConfig(next);
+                    setConfigErrors(validateConfig(next));
+                  }}
+                  className={`w-full px-2 py-1.5 text-xs rounded-lg bg-transparent border focus:outline-none focus:border-[#2563EB] tabular-nums ${
+                    configErrors.traceRetention ? "border-[#DC2626]" : "border-slate-300 dark:border-slate-700"
+                  }`}
+                />
+                {configErrors.traceRetention && (
+                  <p role="alert" className="text-[11px] text-[#DC2626]">{configErrors.traceRetention}</p>
                 )}
               </label>
               <div className="text-[11px] space-y-1">
@@ -1048,6 +1257,176 @@ export default function AdminPage() {
                 <Save className="w-3.5 h-3.5" />
                 {configSaving ? "保存中..." : "保存配置"}
               </button>
+            </div>
+          )}
+        </section>
+
+        {/* 运行通道与外部集成真实状态（C-01 / C-11） */}
+        <section className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold flex items-center gap-2">
+              <Server className="w-4 h-4 text-[#2563EB]" />
+              运行通道与集成状态
+            </h2>
+            <button
+              type="button"
+              onClick={() => void loadOpsStatus()}
+              disabled={opsLoading}
+              className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-[11px] inline-flex items-center gap-1 disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3 h-3 ${opsLoading ? "animate-spin" : ""}`} />
+              刷新状态
+            </button>
+          </div>
+          <p className={`text-[11px] ${subtleText}`}>以下状态实时读取服务端运行时配置与熔断器，不以静态配置文案替代真实可用性。</p>
+          {opsError && (
+            <div role="alert" className="text-xs text-[#DC2626] flex items-center gap-3">
+              <span>运行通道状态加载失败：{opsError}</span>
+              <button type="button" onClick={() => void loadOpsStatus()} className="px-2 py-0.5 rounded-lg border border-[#DC2626]/40">重试</button>
+            </div>
+          )}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+            <div className={`p-3 rounded-xl border space-y-2 ${darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"}`}>
+              <div className="flex items-center justify-between">
+                <span className="font-medium inline-flex items-center gap-1.5"><Mail className="w-3.5 h-3.5" />邮件服务（SMTP）</span>
+                <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                  !opsStatus ? "bg-slate-500/15 text-slate-400"
+                  : opsStatus.mail.available && opsStatus.mail.cooldownRemainingSec <= 0 ? "bg-[#059669]/15 text-[#059669]"
+                  : "bg-[#D97706]/15 text-[#D97706]"
+                }`}>
+                  {!opsStatus
+                    ? "读取中…"
+                    : opsStatus.mail.cooldownRemainingSec > 0
+                    ? `熔断冷却中（剩余 ${opsStatus.mail.cooldownRemainingSec} 秒）`
+                    : opsStatus.mail.available
+                    ? "正常可用"
+                    : "当前不可用"}
+                </span>
+              </div>
+              <div className={subtleText}>
+                SMTP 配置：{opsStatus ? (opsStatus.mail.configured ? "已配置" : "未配置（邀请/找回邮件无法发出，请用复制链接方式）") : "…"}
+              </div>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={handleSendTestMail}
+                  disabled={testMailBusy || !opsStatus}
+                  className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-[11px] disabled:opacity-50"
+                  title={opsStatus && !opsStatus.mail.configured ? "后端未配置 SMTP，点击可查看服务端返回的具体原因" : "向管理员邮箱发送测试邮件"}
+                >
+                  {testMailBusy ? "发送中…" : "发送测试邮件"}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResetMailCircuit}
+                  disabled={resetMailBusy}
+                  className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-[11px] disabled:opacity-50"
+                >
+                  {resetMailBusy ? "重置中…" : "重置熔断状态"}
+                </button>
+              </div>
+              {testMailResult && (
+                <p role="status" className={`text-[11px] leading-relaxed ${testMailResult.sent ? "text-[#059669]" : "text-[#D97706]"}`}>
+                  {testMailResult.sent ? "发送成功：" : "结果："}{testMailResult.message}
+                </p>
+              )}
+            </div>
+
+            <div className={`p-3 rounded-xl border space-y-1.5 ${darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"}`}>
+              <div className="font-medium">重排引擎</div>
+              <div className={`text-[11px] font-semibold ${opsStatus?.rerank.externalEnabled ? "text-[#059669]" : "text-[#D97706]"}`}>
+                {opsStatus
+                  ? opsStatus.rerank.externalEnabled
+                    ? "外部语义重排模型已启用"
+                    : "词法重排兜底（未配置外部语义重排模型）"
+                  : "读取中…"}
+              </div>
+              <div className={`text-[11px] ${subtleText}`}>
+                模式：{opsStatus ? (opsStatus.rerank.mode === "external" ? "external（cross-encoder 语义重排）" : "lexicalFallback（词法重叠兜底）") : "…"}
+                {opsStatus?.rerank.model ? ` · 模型 ${opsStatus.rerank.model}` : ""}
+              </div>
+              {opsStatus && !opsStatus.rerank.externalEnabled && (
+                <p className="text-[11px] leading-relaxed text-[#D97706]">
+                  当前使用关键词重叠与向量融合分进行词法兜底重排，不等同于 cross-encoder 语义重排精度。
+                </p>
+              )}
+            </div>
+
+            <div className={`p-3 rounded-xl border space-y-1.5 ${darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"}`}>
+              <div className="font-medium">云端实例运行状态</div>
+              <div className="text-sm font-semibold tabular-nums">
+                {opsStatus
+                  ? `已运行 ${opsStatus.instance.uptimeSeconds >= 3600
+                      ? `${Math.floor(opsStatus.instance.uptimeSeconds / 3600)} 小时 ${Math.floor((opsStatus.instance.uptimeSeconds % 3600) / 60)} 分`
+                      : `${Math.max(0, Math.floor(opsStatus.instance.uptimeSeconds / 60))} 分钟`}`
+                  : "读取中…"}
+              </div>
+              {opsStatus?.instance.note && <p className={`text-[11px] leading-relaxed ${subtleText}`}>{opsStatus.instance.note}</p>}
+            </div>
+          </div>
+        </section>
+
+        {/* 数据治理：孤儿数据巡检与幂等清理 */}
+        <section className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold flex items-center gap-2">
+              <Database className="w-4 h-4 text-[#2563EB]" />
+              数据治理（孤儿数据巡检）
+            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleScanOrphans()}
+                disabled={orphansLoading}
+                className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-[11px] disabled:opacity-50"
+              >
+                {orphansLoading ? "扫描中…" : "扫描孤儿数据"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setCleanupOrphansOpen(true)}
+                className="px-2.5 py-1 rounded-lg border border-[#DC2626]/40 text-[#DC2626] text-[11px] hover:bg-[#DC2626]/10"
+              >
+                清理孤儿数据
+              </button>
+            </div>
+          </div>
+          <p className={`text-[11px] ${subtleText}`}>
+            仅检测父记录确实不存在的悬空引用（如知识库已删除但子表 kb_id 未清、会话已删除但 Trace 仍挂旧 conversation_id、孤儿评估与批次）。扫描只读不修改数据；清理操作幂等执行。
+          </p>
+          {orphansError && (
+            <div role="alert" className="text-xs text-[#DC2626]">扫描失败：{orphansError}（已有结果保留在下方）</div>
+          )}
+          {orphans ? (
+            (() => {
+              const entries = Object.entries(ORPHAN_SCAN_LABELS).map(([k, label]) => ({ label, count: Number(orphans[k] ?? 0) || 0 }));
+              const totalCount = entries.reduce((acc, e) => acc + e.count, 0);
+              return (
+                <div className={`rounded-xl border p-3 space-y-2 ${darkMode ? "border-slate-800 bg-[#0F172A]/50" : "border-slate-200 bg-[#F8FAFC]"}`}>
+                  <div className="text-xs font-medium">{totalCount === 0 ? "未发现孤儿数据" : `共检测到 ${totalCount} 条悬空/孤儿数据`}</div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1 text-[11px]">
+                    {entries.map((e) => (
+                      <div key={e.label} className="flex items-center justify-between gap-2">
+                        <span className={subtleText}>{e.label}</span>
+                        <span className={`tabular-nums font-semibold ${e.count > 0 ? "text-[#D97706]" : subtleText}`}>{e.count}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()
+          ) : (
+            <p className={`text-[11px] ${subtleText}`}>尚未执行扫描；可点击「扫描孤儿数据」查看实时统计。</p>
+          )}
+          {cleanupResult && (
+            <div className={`rounded-xl border p-3 space-y-1 text-[11px] ${darkMode ? "border-slate-800 bg-[#0F172A]/50" : "border-slate-200 bg-[#F8FAFC]"}`}>
+              <div className="font-medium text-xs">上次清理结果（实际执行计数）</div>
+              {Object.entries(ORPHAN_CLEAN_LABELS).map(([k, label]) => (
+                <div key={k} className="flex items-center justify-between">
+                  <span className={subtleText}>{label}</span>
+                  <span className="tabular-nums font-semibold">{Number(cleanupResult[k] ?? 0) || 0}</span>
+                </div>
+              ))}
             </div>
           )}
         </section>
@@ -1188,18 +1567,15 @@ export default function AdminPage() {
           <p className={`text-[11px] ${subtleText}`}>
             可删除测试/废弃租户：删除将清理该租户全部账号、知识库、文档、会话、工具、评估与审计数据；包含全局管理员的租户需先调整其角色，当前登录账号所属租户不可删除。
           </p>
-          {tenantsError && (
-            <div className="p-3 rounded-xl bg-[#DC2626]/10 border border-[#DC2626]/30 text-xs text-[#DC2626] flex items-center justify-between gap-2">
-              <span>{tenantsError}</span>
-              <button
-                type="button"
-                onClick={loadTenants}
-                className="px-2 py-1 rounded-lg border border-[#DC2626]/40 text-[11px] hover:bg-[#DC2626]/10"
-              >
-                重试
-              </button>
-            </div>
-          )}
+          <AsyncListState
+            loading={tenantsLoading}
+            error={tenantsError}
+            hasData={tenants.length > 0}
+            isEmpty={tenants.length === 0}
+            onRetry={() => void loadTenants()}
+            emptyNode={<p className={`text-xs py-3 text-center ${subtleText}`}>暂无租户数据</p>}
+          >
+          <div>
           <p className={`text-[11px] md:hidden ${subtleText}`}>左右滑动查看完整列</p>
           <div className={`overflow-x-auto transition-opacity ${tenantsLoading && tenants.length > 0 ? "opacity-60" : ""}`}>
             <table className="w-full min-w-[620px] text-left text-xs">
@@ -1216,16 +1592,7 @@ export default function AdminPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-inherit">
-                {tenantsLoading && tenants.length === 0 ? (
-                  Array.from({ length: 4 }).map((_, idx) => (
-                    <tr key={`tenant-skeleton-${idx}`}>
-                      <td colSpan={8} className="py-3">
-                        <span className="block h-3.5 w-full rounded bg-slate-500/20 animate-pulse" />
-                      </td>
-                    </tr>
-                  ))
-                ) : (
-                  tenants.map((t) => (
+                {tenants.map((t) => (
                     <tr key={t.tenantId} className="hover:bg-slate-500/5 transition-colors">
                       <td className="py-2 pr-3 tabular-nums">{t.tenantId}</td>
                       <td className="py-2 pr-3">{t.ownerName || "-"}</td>
@@ -1247,14 +1614,12 @@ export default function AdminPage() {
                         </button>
                       </td>
                     </tr>
-                  ))
-                )}
+                  ))}
               </tbody>
             </table>
           </div>
-          {!tenantsLoading && tenants.length === 0 && (
-            <p className={`text-xs py-3 text-center ${subtleText}`}>暂无租户数据</p>
-          )}
+          </div>
+          </AsyncListState>
           <div className="flex items-center justify-end gap-1.5 text-[11px]">
             <span className={subtleText}>
               {`第 ${tenantPage} / ${Math.max(1, Math.ceil(tenantTotal / 20))} 页${tenantsLoading ? " · 加载中..." : ""}`}
@@ -1369,23 +1734,46 @@ export default function AdminPage() {
             </div>
           )}
 
-          {usersLoading && users.length === 0 ? (
-            <div className="space-y-2.5 py-3" role="status" aria-label="加载用户列表">
-              {Array.from({ length: 5 }).map((_, idx) => (
-                <div key={`user-skeleton-${idx}`} className="flex items-center gap-3">
-                  <span className="h-3.5 w-3.5 rounded bg-slate-500/20 animate-pulse shrink-0" />
-                  <span className="h-3.5 flex-1 rounded bg-slate-500/20 animate-pulse" />
-                  <span className="h-3.5 w-24 rounded bg-slate-500/20 animate-pulse shrink-0" />
-                  <span className="h-3.5 w-16 rounded bg-slate-500/20 animate-pulse shrink-0" />
-                </div>
-              ))}
+          {batchResult && (
+            <div role="status" className={`p-3 rounded-xl border text-xs space-y-1 ${batchResult.skipped.length > 0 ? "border-[#D97706]/40 bg-[#D97706]/10" : "border-[#059669]/30 bg-[#059669]/10"}`}>
+              <div className="flex items-center justify-between gap-2 font-medium">
+                <span>{language === "en"
+                  ? `${batchResult.actionText} result: ${batchResult.affected} succeeded${batchResult.skipped.length > 0 ? `, ${batchResult.skipped.length} skipped` : ""}`
+                  : `${batchResult.actionText}结果：成功 ${batchResult.affected} 个${batchResult.skipped.length > 0 ? `，跳过 ${batchResult.skipped.length} 个` : ""}`}</span>
+                <button type="button" onClick={() => setBatchResult(null)} className="text-[11px] font-normal underline">关闭</button>
+              </div>
+              {batchResult.skipped.length > 0 && (
+                <ul className="list-disc pl-4 text-[11px] space-y-0.5">
+                  {batchResult.skipped.map((r, idx) => <li key={`skip-${idx}`}>{r}</li>)}
+                </ul>
+              )}
             </div>
-          ) : users.length === 0 ? (
-            <p className={`text-xs py-4 text-center ${subtleText}`}>
-              {appliedQuery || roleFilter ? "没有匹配的用户" : "暂无用户数据"}
-            </p>
-          ) : (
-            <>
+          )}
+          <AsyncListState
+            loading={usersLoading}
+            error={usersError}
+            hasData={users.length > 0}
+            isEmpty={users.length === 0}
+            onRetry={() => void loadUsers()}
+            loadingNode={
+              <div className="space-y-2.5 py-3" role="status" aria-label="加载用户列表">
+                {Array.from({ length: 5 }).map((_, idx) => (
+                  <div key={`user-skeleton-${idx}`} className="flex items-center gap-3">
+                    <span className="h-3.5 w-3.5 rounded bg-slate-500/20 animate-pulse shrink-0" />
+                    <span className="h-3.5 flex-1 rounded bg-slate-500/20 animate-pulse" />
+                    <span className="h-3.5 w-24 rounded bg-slate-500/20 animate-pulse shrink-0" />
+                    <span className="h-3.5 w-16 rounded bg-slate-500/20 animate-pulse shrink-0" />
+                  </div>
+                ))}
+              </div>
+            }
+            emptyNode={
+              <p className={`text-xs py-4 text-center ${subtleText}`}>
+                {appliedQuery || roleFilter ? "没有匹配的用户" : "暂无用户数据"}
+              </p>
+            }
+          >
+            <div>
               <p className={`text-[11px] md:hidden ${subtleText}`}>左右滑动查看完整列</p>
               <div className={`overflow-x-auto transition-opacity ${usersLoading ? "opacity-60" : ""}`}>
                 <table className="w-full min-w-[720px] text-left text-xs">
@@ -1489,13 +1877,13 @@ export default function AdminPage() {
                             <button
                               type="button"
                               onClick={() => setDisableTarget(u)}
-                              disabled={busyUserId === u.id || u.username === username}
+                              disabled={busyUserId === u.id || u.username === username || (!u.disabled && u.tenantRole === "OWNER")}
                               className={`px-2 py-1 rounded-lg border text-[11px] transition-colors disabled:opacity-40 ${
                                 u.disabled
                                   ? "border-[#059669]/50 text-[#059669] hover:bg-[#059669]/10"
                                   : "border-slate-300 dark:border-slate-700 hover:border-[#D97706]"
                               }`}
-                              title={u.disabled ? "启用账号" : u.username === username ? "不能禁用当前登录账号，请先使用其他管理员账号操作" : "禁用账号"}
+                              title={u.disabled ? "启用账号" : u.username === username ? "不能禁用当前登录账号，请先使用其他管理员账号操作" : u.tenantRole === "OWNER" ? OWNER_DISABLE_TIP : "禁用账号"}
                             >
                               {u.disabled ? "启用" : "禁用"}
                             </button>
@@ -1516,6 +1904,19 @@ export default function AdminPage() {
                               <Trash2 className="w-3 h-3" />
                               删除
                             </button>
+                            <button
+                              type="button"
+                              onClick={() => openGovernance(u)}
+                              disabled={myTenantId != null && u.tenantId !== myTenantId}
+                              title={
+                                myTenantId != null && u.tenantId !== myTenantId
+                                  ? `该用户属于租户 #${u.tenantId}，会话治理仅可管理您所属租户（#${myTenantId}）下的会话`
+                                  : "会话治理：查看并管理该用户在当前租户下的会话（仅元数据与删除，不读取消息正文）"
+                              }
+                              className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-[11px] whitespace-nowrap transition-colors disabled:opacity-30"
+                            >
+                              会话治理
+                            </button>
                           </div>
                         </td>
                       </tr>
@@ -1525,9 +1926,11 @@ export default function AdminPage() {
               </div>
 
               <p className={`text-[11px] ${subtleText}`}>
-                规则说明：当前登录账号不可自行降级、禁用或删除（角色下拉与按钮置灰）；管理员账号需先降级后才能删除；
-                删除或禁用时若涉及当前登录账号、租户所有者、唯一启用管理员，系统会自动跳过并给出原因。
+                规则说明：保护规则——操作者本人、最后一位启用的平台管理员与租户所有者不可直接禁用（相关按钮已置灰），批量禁用会自动跳过这些账号并在上方结果中逐条列出原因；管理员账号需先降级后才能删除。
               </p>
+
+            </div>
+          </AsyncListState>
 
               <div className="flex items-center justify-between text-[11px]">
                 <span className={subtleText}>
@@ -1560,8 +1963,6 @@ export default function AdminPage() {
                   </button>
                 </div>
               </div>
-            </>
-          )}
         </section>
 
         {/* 审计日志 */}
@@ -1609,6 +2010,38 @@ export default function AdminPage() {
                   </option>
                 ))}
               </select>
+              <label className={`inline-flex items-center gap-1 text-[11px] ${subtleText}`}>
+                起
+                <input
+                  type="date"
+                  value={auditFrom}
+                  max={auditTo || undefined}
+                  onChange={(e) => { setAuditFrom(e.target.value); setAuditPage(1); }}
+                  aria-label="审计开始日期"
+                  className="px-1.5 py-1 rounded-lg text-xs bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+                />
+              </label>
+              <label className={`inline-flex items-center gap-1 text-[11px] ${subtleText}`}>
+                止
+                <input
+                  type="date"
+                  value={auditTo}
+                  min={auditFrom || undefined}
+                  onChange={(e) => { setAuditTo(e.target.value); setAuditPage(1); }}
+                  aria-label="审计结束日期（含当天）"
+                  title="包含所选结束日期当天的全部记录"
+                  className="px-1.5 py-1 rounded-lg text-xs bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+                />
+              </label>
+              {(auditFrom || auditTo) && (
+                <button
+                  type="button"
+                  onClick={() => { setAuditFrom(""); setAuditTo(""); setAuditPage(1); }}
+                  className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] hover:border-[#2563EB]"
+                >
+                  清除日期
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleExportAudits}
@@ -1631,20 +2064,26 @@ export default function AdminPage() {
           <p className={`text-[10px] ${subtleText}`}>
             记录重置密码、启停账号、角色变更、删除知识库/文档、团队邀请等关键操作。
           </p>
-          {auditLoading && audits.length === 0 ? (
-            <div className="space-y-2.5 py-3" role="status" aria-label="加载审计日志">
-              {Array.from({ length: 4 }).map((_, idx) => (
-                <div key={`audit-skeleton-${idx}`} className="flex items-center gap-3">
-                  <span className="h-3.5 w-28 rounded bg-slate-500/20 animate-pulse shrink-0" />
-                  <span className="h-3.5 w-16 rounded bg-slate-500/20 animate-pulse shrink-0" />
-                  <span className="h-3.5 flex-1 rounded bg-slate-500/20 animate-pulse" />
-                </div>
-              ))}
-            </div>
-          ) : audits.length === 0 ? (
-            <p className={`text-xs py-4 text-center ${subtleText}`}>暂无审计记录</p>
-          ) : (
-            <>
+          <AsyncListState
+            loading={auditLoading}
+            error={auditError}
+            hasData={audits.length > 0}
+            isEmpty={audits.length === 0}
+            onRetry={() => void loadAudits()}
+            loadingNode={
+              <div className="space-y-2.5 py-3" role="status" aria-label="加载审计日志">
+                {Array.from({ length: 4 }).map((_, idx) => (
+                  <div key={`audit-skeleton-${idx}`} className="flex items-center gap-3">
+                    <span className="h-3.5 w-28 rounded bg-slate-500/20 animate-pulse shrink-0" />
+                    <span className="h-3.5 w-16 rounded bg-slate-500/20 animate-pulse shrink-0" />
+                    <span className="h-3.5 flex-1 rounded bg-slate-500/20 animate-pulse" />
+                  </div>
+                ))}
+              </div>
+            }
+            emptyNode={<p className={`text-xs py-4 text-center ${subtleText}`}>{auditFrom || auditTo || appliedAuditQuery || auditAction ? "没有匹配的审计记录" : "暂无审计记录"}</p>}
+          >
+            <div>
               <p className={`text-[11px] md:hidden ${subtleText}`}>左右滑动查看完整列</p>
               <div className={`overflow-x-auto transition-opacity ${auditLoading ? "opacity-60" : ""}`}>
                 <table className="w-full min-w-[600px] text-left text-xs">
@@ -1658,7 +2097,9 @@ export default function AdminPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-inherit">
-                    {audits.map((a) => (
+                    {audits.map((a) => {
+                      const detailText = translateAuditDetail(normalizeAuditDetail(a.action, a.detail), language === "en" ? "en" : "zh");
+                      return (
                       <tr key={a.id} className="hover:bg-slate-500/5 transition-colors">
                         <td className={`py-2 pr-3 whitespace-nowrap tabular-nums ${subtleText}`}>
                           {formatTime(a.createdAt)}
@@ -1675,15 +2116,18 @@ export default function AdminPage() {
                         </td>
                         <td
                           className={`py-2 max-w-xs truncate ${subtleText}`}
-                          title={normalizeAuditDetail(a.action, a.detail)}
+                          title={detailText}
                         >
-                          {normalizeAuditDetail(a.action, a.detail) || "-"}
+                          {detailText || "-"}
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
+            </div>
+          </AsyncListState>
               <div className="flex items-center justify-end gap-1.5 text-[11px]">
                 <span className={subtleText}>
                   {`第 ${auditPage} / ${auditTotalPages} 页${auditLoading ? " · 加载中..." : ""}`}
@@ -1711,8 +2155,6 @@ export default function AdminPage() {
                   下一页
                 </button>
               </div>
-            </>
-          )}
         </section>
       </div>
 
@@ -1731,6 +2173,8 @@ export default function AdminPage() {
         }」操作。${
           batchAction === "delete"
             ? "删除后个人数据不可恢复；管理员、租户所有者与当前账号会被自动跳过。"
+            : batchAction === "disable"
+            ? "操作立即生效并写入审计日志；操作者本人、最后一位启用的平台管理员与租户所有者会被自动跳过并在结果中列出原因。"
             : "操作立即生效并写入审计日志。"
         }`}
         confirmLabel={batchAction === "delete" ? "确认删除" : "确认执行"}
@@ -1792,8 +2236,8 @@ export default function AdminPage() {
                   if (resetError) setResetError("");
                 }}
                 disabled={resetBusy}
-                maxLength={64}
-                placeholder="至少 6 位，需同时包含字母和数字"
+                maxLength={128}
+                placeholder="6~128 位，需同时包含字母和数字"
                 aria-invalid={!!resetError}
                 className={`w-full px-3 py-2 text-sm rounded-xl bg-transparent border focus:outline-none disabled:opacity-50 ${
                   resetError
@@ -1807,7 +2251,7 @@ export default function AdminPage() {
                 </span>
               ) : (
                 <span className={`block text-[10px] ${subtleText}`}>
-                  留空时将生成临时密码并在下一步展示；自定义密码需至少 6 位且同时包含字母和数字。
+                  留空时将生成临时密码并在下一步展示；自定义密码规则：{PASSWORD_RULE_MESSAGE}。
                 </span>
               )}
             </label>
@@ -1930,6 +2374,106 @@ export default function AdminPage() {
           </div>
         </div>
       )}
+
+      {/* 二次确认：清理孤儿数据 */}
+      <ConfirmDialog
+        open={cleanupOrphansOpen}
+        title="清理孤儿数据"
+        description="此操作不可撤销。系统将仅处理父记录已不存在的孤儿数据：解绑会话与 Trace 上失效的 kb_id / conversation_id（保留会话与 Trace 本体，置空悬空引用），删除孤儿评估记录、孤儿回归批次及其子项、无批次归属的孤儿子项与残留上传会话记录（含临时分片文件），并写入审计日志。"
+        confirmLabel="确认执行清理"
+        danger
+        busy={cleanupOrphansBusy}
+        onConfirm={handleCleanupOrphans}
+        onCancel={() => !cleanupOrphansBusy && setCleanupOrphansOpen(false)}
+      />
+
+      {/* 会话治理：查看元数据与删除（不读取消息正文） */}
+      {govTarget && (
+        <div
+          className="fixed inset-0 z-40 flex items-center justify-center p-4 bg-black/50"
+          onClick={() => !govLoading && setGovTarget(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`会话治理 ${govTarget.username}`}
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-2xl max-h-[85dvh] flex flex-col rounded-2xl border p-5 space-y-3 shadow-2xl ${cardBg}`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold">会话治理 · {govTarget.username}（ID {govTarget.id}）</h3>
+              <button
+                type="button"
+                onClick={() => setGovTarget(null)}
+                disabled={govLoading}
+                className="p-1.5 rounded-lg hover:bg-slate-500/10"
+                aria-label="关闭会话治理窗口"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className={`text-[11px] leading-relaxed ${subtleText}`}>
+              仅展示会话标题、分块知识库 ID、消息条数与创建时间等元数据，不读取消息正文；仅覆盖您所属租户下的会话。删除操作会记录操作审计日志。
+            </p>
+            <div className="overflow-y-auto min-h-0 flex-1">
+              <AsyncListState
+                loading={govLoading}
+                error={govError}
+                hasData={govList.length > 0}
+                isEmpty={govList.length === 0}
+                onRetry={() => void loadGovernanceList(govTarget)}
+                compact
+                emptyNode={<p className={`text-xs py-6 text-center ${subtleText}`}>该用户在当前租户下暂无会话</p>}
+              >
+                <div className="space-y-2">
+                  {govList.map((c) => (
+                    <div key={c.id} className={`flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl border ${darkMode ? "border-slate-800" : "border-slate-200"}`}>
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium truncate">{c.title || `会话 #${c.id}`}</div>
+                        <div className={`text-[11px] ${subtleText}`}>
+                          会话 ID #{c.id} · 消息 {c.messageCount ?? 0} 条{c.kbId != null ? ` · 知识库 #${c.kbId}` : " · 未绑定知识库"}{c.createdAt ? ` · ${formatTime(c.createdAt)}` : ""}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => { setGovDeleteTarget(c); setGovDeleteTraces(false); }}
+                        className="px-2.5 py-1 rounded-lg border border-[#DC2626]/40 text-[#DC2626] text-[11px] hover:bg-[#DC2626]/10 shrink-0"
+                      >
+                        删除会话
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </AsyncListState>
+            </div>
+            <div className="flex justify-end">
+              <button type="button" onClick={() => setGovTarget(null)} className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700">关闭</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={govDeleteTarget != null}
+        title="删除用户会话（治理操作）"
+        description={`确定删除会话「${govDeleteTarget?.title || ""}」（#${govDeleteTarget?.id}）吗？该会话及其全部消息记录将被永久删除，操作会记录审计日志。`}
+        confirmLabel="确认删除会话"
+        danger
+        busy={govDeleteBusy}
+        onConfirm={handleDeleteGovernanceConversation}
+        onCancel={() => !govDeleteBusy && setGovDeleteTarget(null)}
+      >
+        <label className={`mt-2 flex items-center gap-2 text-xs cursor-pointer ${subtleText}`}>
+          <input
+            type="checkbox"
+            checked={govDeleteTraces}
+            onChange={(e) => setGovDeleteTraces(e.target.checked)}
+            disabled={govDeleteBusy}
+            className="accent-[#DC2626]"
+          />
+          同时删除该会话关联的链路记录（Trace）（不勾选则保留 Trace）
+        </label>
+      </ConfirmDialog>
     </div>
   );
 }

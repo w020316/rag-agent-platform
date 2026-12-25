@@ -86,6 +86,11 @@ export function Sidebar() {
   const [renamingFolderId, setRenamingFolderId] = useState<number | null>(null);
   const [renamingFolderName, setRenamingFolderName] = useState("");
   const [folderDeleteTarget, setFolderDeleteTarget] = useState<ConversationFolder | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteTraces, setDeleteTraces] = useState(false);
+  const [clearTraces, setClearTraces] = useState(false);
+  const conversationsError = useWorkspaceStore((s) => s.conversationsError);
+  const loadConversations = useWorkspaceStore((s) => s.loadConversations);
   const [organizeTarget, setOrganizeTarget] = useState<Conversation | null>(null);
   const [organizeFolder, setOrganizeFolder] = useState<number | null>(null);
   const [organizeTag, setOrganizeTag] = useState("");
@@ -223,8 +228,8 @@ export function Sidebar() {
       showToast("请输入文件夹名称", "error");
       return;
     }
-    if (name.length > 32) {
-      showToast("文件夹名称不能超过 32 个字符", "error");
+    if (name.length > 64 || /[<>]/.test(name)) {
+      showToast("文件夹名称最长 64 个字符，且不能包含 < 或 >", "error");
       return;
     }
     try {
@@ -252,8 +257,8 @@ export function Sidebar() {
       showToast("请输入文件夹名称", "error");
       return;
     }
-    if (name.length > 32) {
-      showToast("文件夹名称不能超过 32 个字符", "error");
+    if (name.length > 64 || /[<>]/.test(name)) {
+      showToast("文件夹名称最长 64 个字符，且不能包含 < 或 >", "error");
       return;
     }
     try {
@@ -391,6 +396,10 @@ export function Sidebar() {
       showToast("对话标题不能为空", "error");
       return;
     }
+    if (trimmed.length > 128) {
+      showToast("对话标题不能超过 128 个字符", "error");
+      return;
+    }
     try {
       const updated = await api.renameConversation(id, trimmed);
       setConversations(
@@ -415,30 +424,37 @@ export function Sidebar() {
   }
 
   async function handleConfirmDelete() {
-    if (!deleteTarget) return;
+    if (!deleteTarget || deleting) return;
     const { id } = deleteTarget;
-    setDeleteTarget(null);
+    setDeleting(true);
     try {
-      await api.deleteConversation(id);
+      await api.deleteConversation(id, deleteTraces);
       setConversations(conversations.filter((c) => c.id !== id));
       if (activeConversationId === id) {
         setActiveConversationId(null);
       }
+      setDeleteTarget(null);
       showToast("对话已删除", "success");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "删除对话失败");
+    } finally {
+      setDeleting(false);
     }
   }
 
   async function handleClearAll() {
-    setClearAllOpen(false);
+    if (deleting) return;
+    setDeleting(true);
     try {
-      await api.deleteAllConversations();
+      await api.deleteAllConversations(clearTraces);
       setConversations([]);
       setActiveConversationId(null);
+      setClearAllOpen(false);
       showToast("已清空全部历史对话", "success");
     } catch (err) {
       showToast(err instanceof Error ? err.message : "清空对话失败");
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -454,7 +470,7 @@ export function Sidebar() {
       )}
 
       <aside
-        className={`fixed lg:static inset-y-0 left-0 z-40 w-[280px] max-w-[85vw] lg:w-[240px] shrink-0 border-r flex flex-col transition-transform duration-200 ${panelBg} ${
+        className={`fixed lg:sticky lg:top-0 h-[100dvh] overflow-hidden inset-y-0 left-0 z-40 w-[280px] max-w-[85vw] lg:w-[240px] shrink-0 border-r flex flex-col transition-transform duration-200 ${panelBg} ${
           sidebarOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"
         }`}
         style={
@@ -464,7 +480,7 @@ export function Sidebar() {
         }
       >
         {/* Brand Header */}
-        <div className="h-14 px-4 border-b border-inherit flex items-center justify-between">
+        <div className="h-14 shrink-0 px-4 border-b border-inherit flex items-center justify-between">
           <Link
             href="/chat"
             onClick={() => setSidebarOpen(false)}
@@ -485,7 +501,7 @@ export function Sidebar() {
         </div>
 
         {/* New Chat Button + Navigation */}
-        <div className="p-3 border-b border-inherit space-y-2">
+        <div className="p-3 shrink-0 border-b border-inherit space-y-2">
           <button
             type="button"
             onClick={handleNewChat}
@@ -518,7 +534,7 @@ export function Sidebar() {
         </div>
 
         {/* Scrollable Conversations List */}
-        <div className="px-3 py-3 flex-1 overflow-y-auto">
+        <div className="px-3 py-3 flex-1 min-h-0 overflow-y-auto">
           <div className="flex items-center justify-between px-2 mb-1.5">
             <div className={`text-[11px] font-medium uppercase tracking-wider ${subtleText}`}>
               {t(language, "nav.history")}            </div>
@@ -547,6 +563,18 @@ export function Sidebar() {
                   darkMode ? "border-slate-800" : "border-slate-200"
                 }`}
               />
+            </div>
+          )}
+          {conversationsError && (
+            <div role="alert" className="mb-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-[11px] text-amber-700 dark:text-amber-300 space-y-1">
+              <p>加载失败：{conversationsError}</p>
+              <button
+                type="button"
+                onClick={() => void loadConversations(true)}
+                className="text-[#2563EB] hover:underline"
+              >
+                重试
+              </button>
             </div>
           )}
           {/* 文件夹筛选与创建 */}
@@ -587,6 +615,7 @@ export function Sidebar() {
                           : `border-slate-300 dark:border-slate-700 ${subtleText}`
                       }`}
                       title={`${f.name}（${f.conversationCount} 个会话）`}
+                      aria-label={language === "en" ? `${f.name} (${f.conversationCount} conversations)` : `${f.name}（${f.conversationCount} 个会话）`}
                     >
                       <Folder className="w-3 h-3 inline mr-0.5" />
                       {f.name}
@@ -596,7 +625,7 @@ export function Sidebar() {
                         type="button"
                         onClick={() => startRenameFolder(f)}
                         className={`px-1 py-0.5 text-[10px] border border-r-0 border-slate-300 dark:border-slate-700 ${subtleText} hover:text-[#2563EB]`}
-                        aria-label={`重命名文件夹 ${f.name}`}
+                        aria-label={language === "en" ? `Rename folder ${f.name}` : `重命名文件夹 ${f.name}`}
                         title="重命名文件夹"
                       >
                         <Pencil className="w-2.5 h-2.5" />
@@ -605,7 +634,7 @@ export function Sidebar() {
                         type="button"
                         onClick={() => setFolderDeleteTarget(f)}
                         className={`px-1 py-0.5 rounded-r text-[10px] border border-slate-300 dark:border-slate-700 ${subtleText} hover:text-[#DC2626]`}
-                        aria-label={`删除文件夹 ${f.name}`}
+                        aria-label={language === "en" ? `Delete folder ${f.name}` : `删除文件夹 ${f.name}`}
                         title="删除文件夹"
                       >
                         <X className="w-2.5 h-2.5" />
@@ -635,8 +664,8 @@ export function Sidebar() {
                         void handleCreateFolder();
                       }
                     }}
-                    placeholder="文件夹名称（最多 32 字）"
-                    maxLength={32}
+                    placeholder="文件夹名称（最长 64 字）"
+                    maxLength={64}
                     className={`flex-1 min-w-0 px-2 py-1 rounded text-[11px] bg-transparent border focus:outline-none focus:border-[#2563EB] ${
                       darkMode ? "border-slate-700" : "border-slate-300"
                     }`}
@@ -665,8 +694,8 @@ export function Sidebar() {
                         setRenamingFolderName("");
                       }
                     }}
-                    placeholder="新的文件夹名称（最多 32 字）"
-                    maxLength={32}
+                    placeholder="新的文件夹名称（最长 64 字）"
+                    maxLength={64}
                     className={`flex-1 min-w-0 px-2 py-1 rounded text-[11px] bg-transparent border focus:outline-none focus:border-[#2563EB] ${
                       darkMode ? "border-slate-700" : "border-slate-300"
                     }`}
@@ -699,7 +728,7 @@ export function Sidebar() {
                 ))}
               </div>
             ) : filteredConversations.length === 0 ? (
-              searchText && searchingHits ? (
+              conversationsError && conversations.length === 0 ? null : searchText && searchingHits ? (
                 <div className="space-y-1.5 px-1 py-1" aria-busy="true" aria-label="搜索对话中">
                   <p className={`px-1 text-[10px] ${subtleText}`}>正在搜索对话...</p>
                   {[0, 1, 2].map((i) => (
@@ -730,6 +759,8 @@ export function Sidebar() {
                       <input
                         autoFocus
                         value={editingTitle}
+                        maxLength={128}
+                        aria-label="对话标题（最长 128 字）"
                         onChange={(e) => setEditingTitle(e.target.value)}
                         onKeyDown={(e) => {
                           if (e.key === "Enter") handleSaveRename(conv.id);
@@ -879,7 +910,7 @@ export function Sidebar() {
         </div>
 
         {/* Compact User & Theme Footer */}
-        <div className="px-3 py-2.5 border-t border-inherit flex items-center justify-between gap-2 text-xs">
+        <div className="px-3 py-2.5 shrink-0 border-t border-inherit flex items-center justify-between gap-2 text-xs">
           <Link
             href="/settings"
             onClick={() => setSidebarOpen(false)}
@@ -1000,7 +1031,7 @@ export function Sidebar() {
         </div>
 
         {/* Secondary nav（个人中心 / 帮助 / 管理控制台） */}
-        <div className="px-3 pb-3 pt-1 border-t border-inherit space-y-0.5">
+        <div className="px-3 pb-3 pt-1 shrink-0 border-t border-inherit space-y-0.5">
           {secondaryNav.map(({ href, label, icon: Icon }) => {
             const active = pathname === href;
             return (
@@ -1168,22 +1199,46 @@ export function Sidebar() {
       <ConfirmDialog
         open={deleteTarget != null}
         title="删除对话"
-        description={`确定要删除对话「${deleteTarget?.title ?? ""}」吗？删除后不可恢复。`}
+        description={`确定要删除对话「${deleteTarget?.title ?? ""}」吗？会话消息将一并删除且不可恢复；默认保留关联的链路调试记录（Traces，按保留期自动清理，普通成员仅本人可见）。`}
         confirmLabel="删除"
         danger
+        busy={deleting}
+        busyLabel="删除中…"
         onConfirm={handleConfirmDelete}
         onCancel={() => setDeleteTarget(null)}
-      />
+      >
+        <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={deleteTraces}
+            onChange={(e) => setDeleteTraces(e.target.checked)}
+            className="rounded border-slate-300"
+          />
+          <span>同时删除关联的链路调试记录（Traces）</span>
+        </label>
+      </ConfirmDialog>
       <ConfirmDialog
         open={clearAllOpen}
         title="清空全部历史对话"
-        description={`将删除全部 ${conversations.length} 条对话及其消息记录，此操作不可恢复。`}
+        description={`将删除全部 ${conversations.length} 条对话及其消息记录，此操作不可恢复。未勾选时关联 Trace 按保留期策略保留。`}
         confirmLabel="全部清空"
         danger
+        busy={deleting}
+        busyLabel="删除中…"
         requireText="清空"
         onConfirm={handleClearAll}
         onCancel={() => setClearAllOpen(false)}
-      />
+      >
+        <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={clearTraces}
+            onChange={(e) => setClearTraces(e.target.checked)}
+            className="rounded border-slate-300"
+          />
+          <span>同时删除关联的链路调试记录（Traces）</span>
+        </label>
+      </ConfirmDialog>
     </>
   );
 }

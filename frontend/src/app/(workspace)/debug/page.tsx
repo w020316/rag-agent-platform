@@ -1,11 +1,13 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Activity, Download, Menu, Pencil, Play, RefreshCw, Save, Search, Trash2, X } from "lucide-react";
+import { Activity, Check, Copy, Download, Menu, Pencil, Play, RefreshCw, Save, Search, Trash2, X } from "lucide-react";
 import { api, AiProviderStatus, EvalAnnotation, EvalBatch, EvalBatchCompareItem, RagEval, RagTrace, SearchDebugChunk, SearchDebugResponse } from "../../../lib/api";
 import { formatDateTime, formatExportTime, localDateStamp, localTimezoneLabel, toLocalIso } from "../../../lib/time";
 import { csvLine } from "../../../lib/csv";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
+import { AsyncListState } from "../../../components/AsyncListState";
+import { computeEvalMetrics } from "../../../lib/evalMetrics";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
 
 function ScoreBar({
@@ -71,11 +73,13 @@ export default function DebugPage() {
   const {
     darkMode,
     knowledgeBases,
+    tenantRole,
     selectedKbId,
     setSelectedKbId,
     setSidebarOpen,
     showToast,
   } = useWorkspaceStore();
+  const isViewer = tenantRole === "VIEWER";
 
   const [query, setQuery] = useState("");
   const [topK, setTopK] = useState(5);
@@ -93,19 +97,36 @@ export default function DebugPage() {
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const [relevanceMap, setRelevanceMap] = useState<Record<number, boolean | null>>({});
   const [savingEval, setSavingEval] = useState(false);
+  const [selectedChunkIds, setSelectedChunkIds] = useState<number[]>([]);
+  const [copiedChunkId, setCopiedChunkId] = useState<number | null>(null);
+  /** Trace 转评测草稿（不自动标满分，手动逐条标注后再保存） */
+  const [draft, setDraft] = useState<{
+    kbId: number;
+    query: string;
+    topK: number;
+    orderedIds: number[];
+    labels: Record<number, boolean | null>;
+  } | null>(null);
+  const [savingDraft, setSavingDraft] = useState(false);
 
   const [traces, setTraces] = useState<RagTrace[]>([]);
-  /** 正在沉淀为评估用例的 Trace ID */
-  const [savingTraceId, setSavingTraceId] = useState<number | string | null>(null);
   const [tracesLoading, setTracesLoading] = useState(false);
   const [tracesError, setTracesError] = useState<string | null>(null);
+  const [traceDeleteTarget, setTraceDeleteTarget] = useState<RagTrace | null>(null);
+  const [traceDeleteBusy, setTraceDeleteBusy] = useState(false);
+  const [clearTracesOpen, setClearTracesOpen] = useState(false);
+  const [clearTracesBusy, setClearTracesBusy] = useState(false);
+  const [clearAllTenant, setClearAllTenant] = useState(false);
 
   // M-10：评估记录历史
   const [evals, setEvals] = useState<RagEval[]>([]);
   const [evalsLoading, setEvalsLoading] = useState(false);
+  const [evalsError, setEvalsError] = useState<string | null>(null);
 
   // 批量回归评测
   const [batches, setBatches] = useState<EvalBatch[]>([]);
+  const [batchesLoading, setBatchesLoading] = useState(false);
+  const [batchesError, setBatchesError] = useState<string | null>(null);
   const [batchName, setBatchName] = useState("");
   const [batchTopK, setBatchTopK] = useState(5);
   const [batchInput, setBatchInput] = useState("");
@@ -163,8 +184,9 @@ export default function DebugPage() {
     try {
       const list = await api.listEvaluations();
       setEvals(Array.isArray(list) ? list : []);
-    } catch {
-      setEvals([]);
+      setEvalsError(null);
+    } catch (err) {
+      setEvalsError(err instanceof Error ? err.message : "加载评估历史失败");
     } finally {
       setEvalsLoading(false);
     }
@@ -176,15 +198,20 @@ export default function DebugPage() {
   }, []);
 
   async function loadBatches() {
+    setBatchesLoading(true);
     try {
       const list = await api.listEvalBatches();
       setBatches(Array.isArray(list) ? list : []);
-    } catch {
-      setBatches([]);
+      setBatchesError(null);
+    } catch (err) {
+      setBatchesError(err instanceof Error ? err.message : "加载回归批次失败");
+    } finally {
+      setBatchesLoading(false);
     }
   }
 
   async function handleRunBatch() {
+    if (isViewer) { showToast("只读成员（VIEWER）不能修改团队共享评估数据", "error"); return; }
     if (!selectedKbId) {
       setBatchError("请先选择知识库");
       return;
@@ -308,7 +335,6 @@ export default function DebugPage() {
       setTraces(Array.isArray(list) ? list : []);
     } catch (err) {
       setTracesError(err instanceof Error ? err.message : "加载 Traces 失败");
-      setTraces([]);
     } finally {
       setTracesLoading(false);
     }
@@ -318,42 +344,128 @@ export default function DebugPage() {
     loadTraces();
   }, []);
 
-  /** 一键沉淀（缺失功能 #7）：将 Trace 记录转为评估用例，命中分块全部预标注为相关，可后续复核调整 */
-  async function handleSaveEvalFromTrace(t: RagTrace) {
-    if (!t.chunkIds || t.chunkIds.length === 0) {
-      showToast("该 Trace 没有命中的分块，无法沉淀为评估用例", "error");
+  /** P1-08：Trace 转为未标注评测草稿，绝不硬编码满分；手动标注确认后才写库 */
+  function handleTraceToDraft(t: RagTrace) {
+    if (t.kbId == null) {
+      setQuery(t.query);
+      showToast("该 Trace 关联的知识库已删除或未绑定，请先在上方手动选择有效知识库后再转草稿", "error");
       return;
     }
-    setSavingTraceId(t.id);
+    const ids = (t.retrievedChunkIds && t.retrievedChunkIds.length > 0 ? t.retrievedChunkIds : t.chunkIds) ?? [];
+    if (ids.length === 0) {
+      showToast("该 Trace 没有命中的分块，无法生成评测草稿", "error");
+      return;
+    }
+    setDraft({
+      kbId: t.kbId,
+      query: t.query,
+      topK: Math.max(1, Math.min(20, ids.length)),
+      orderedIds: ids,
+      labels: {},
+    });
+    showToast("已载入问题与候选分块到评测草稿，请逐条标注相关/不相关后手动保存（不会自动写入满分）", "info");
+    setTimeout(() => {
+      document.getElementById("eval-draft-card")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }, 50);
+  }
+
+  async function handleSaveDraft() {
+    if (isViewer) { showToast("只读成员（VIEWER）不能修改团队共享评估数据", "error"); return; }
+    if (!draft || savingDraft) return;
+    const k = Math.max(1, Math.min(20, Number(draft.topK) || 5));
+    const anns: EvalAnnotation[] = [];
+    for (const id of draft.orderedIds.slice(0, k)) {
+      const val = draft.labels[id];
+      if (val === true || val === false) anns.push({ chunkId: id, relevant: val });
+    }
+    if (!draft.query.trim()) {
+      showToast("请输入问题内容", "error");
+      return;
+    }
+    if (anns.length === 0) {
+      showToast("请先标注至少一条候选分块为相关或不相关", "error");
+      return;
+    }
+    const relevantIds = anns.filter((a) => a.relevant).map((a) => a.chunkId);
+    const m = computeEvalMetrics(k, draft.orderedIds, relevantIds);
+    setSavingDraft(true);
     try {
       await api.saveEvaluation({
-        kbId: t.kbId ?? selectedKbId,
-        query: t.query,
-        topK: t.chunkIds.length,
-        annotations: t.chunkIds.map((id) => ({ chunkId: id, relevant: true })),
-        precisionK: 1,
-        mrr: 1,
+        kbId: draft.kbId,
+        query: draft.query.trim(),
+        topK: k,
+        annotations: anns,
+        precisionK: m.precisionK,
+        mrr: m.mrr,
+        retrievedChunkIds: draft.orderedIds,
       });
-      showToast("已沉淀为评估用例（命中分块默认标注为相关），可在评估历史中复核调整", "success");
+      setDraft(null);
+      showToast("评估用例已保存", "success");
       await loadEvals();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "沉淀评估用例失败");
+      showToast(err instanceof Error ? err.message : "保存评估失败", "error");
     } finally {
-      setSavingTraceId(null);
+      setSavingDraft(false);
     }
+  }
+
+  async function handleConfirmDeleteTrace() {
+    if (!traceDeleteTarget || traceDeleteBusy) return;
+    setTraceDeleteBusy(true);
+    try {
+      await api.deleteTrace(traceDeleteTarget.id);
+      setTraces((prev) => prev.filter((t) => t.id !== traceDeleteTarget.id));
+      if (traceDetail && String(traceDetail.id) === String(traceDeleteTarget.id)) setTraceDetail(null);
+      setTraceDeleteTarget(null);
+      showToast("链路记录已删除", "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "删除链路记录失败", "error");
+    } finally {
+      setTraceDeleteBusy(false);
+    }
+  }
+
+  async function handleConfirmClearTraces() {
+    if (clearTracesBusy) return;
+    setClearTracesBusy(true);
+    try {
+      const res = await api.deleteMyTraces(clearAllTenant);
+      const deleted = typeof res === "number" ? res : res && typeof res.deleted === "number" ? res.deleted : undefined;
+      setTraces([]);
+      setClearTracesOpen(false);
+      showToast(deleted != null ? `已清理 ${deleted} 条链路记录` : "链路记录已清理", "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "清理链路记录失败", "error");
+    } finally {
+      setClearTracesBusy(false);
+    }
+  }
+
+  function handleExportTraceJson(t: RagTrace) {
+    const blob = new Blob([JSON.stringify(t, null, 2)], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `trace-${t.id}.json`;
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    showToast(`已导出 Trace #${t.id} JSON`, "success");
   }
 
   /** M-10：保存当前评估结果 */
   async function handleSaveEval() {
+    if (isViewer) { showToast("只读成员（VIEWER）不能修改团队共享评估数据", "error"); return; }
     const annotated = chunks.filter((c) => relevanceMap[c.chunkId] !== undefined && relevanceMap[c.chunkId] !== null);
     if (annotated.length === 0 || !query.trim()) {
       showToast("请先执行检索并标注至少一条相关性结果", "error");
       return;
     }
-    const relevantCount = annotated.filter((c) => relevanceMap[c.chunkId] === true).length;
-    const precision = relevantCount / annotated.length;
-    const firstRelIdx = chunks.findIndex((c) => relevanceMap[c.chunkId] === true);
-    const mrr = firstRelIdx >= 0 ? 1 / (firstRelIdx + 1) : null;
+    const orderedIds = chunks.map((c) => c.chunkId);
+    const relevantIds = annotated.filter((c) => relevanceMap[c.chunkId] === true).map((c) => c.chunkId);
+    const m = computeEvalMetrics(topK, orderedIds, relevantIds);
     const annotations: EvalAnnotation[] = annotated.map((c) => ({
       chunkId: c.chunkId,
       relevant: relevanceMap[c.chunkId] === true,
@@ -365,8 +477,9 @@ export default function DebugPage() {
         query: query.trim(),
         topK,
         annotations,
-        precisionK: precision,
-        mrr,
+        precisionK: m.precisionK,
+        mrr: m.mrr,
+        retrievedChunkIds: orderedIds,
       });
       showToast("评估结果已保存，可在下方历史记录中查看与导出", "success");
       await loadEvals();
@@ -441,6 +554,7 @@ export default function DebugPage() {
   }
 
   async function handleSaveEvalEdit() {
+    if (isViewer) { showToast("只读成员（VIEWER）不能修改团队共享评估数据", "error"); return; }
     if (!evalEdit || evalEditBusy) return;
     const trimmed = evalEditQuery.trim();
     if (!trimmed) {
@@ -452,18 +566,21 @@ export default function DebugPage() {
       showToast("至少保留一条分块标注", "error");
       return;
     }
-    const relevantCount = evalEditAnns.filter((a) => a.relevant).length;
-    const precision = relevantCount / evalEditAnns.length;
-    const firstRelIdx = evalEditAnns.findIndex((a) => a.relevant);
-    const mrr = firstRelIdx >= 0 ? 1 / (firstRelIdx + 1) : null;
+    const orderedIds =
+      evalEdit.retrievedChunkIds && evalEdit.retrievedChunkIds.length > 0
+        ? evalEdit.retrievedChunkIds
+        : evalEditAnns.map((a) => a.chunkId);
+    const relevantIds = evalEditAnns.filter((a) => a.relevant).map((a) => a.chunkId);
+    const m = computeEvalMetrics(normalizedTopK, orderedIds, relevantIds);
     setEvalEditBusy(true);
     try {
       const updated = await api.updateEvaluation(evalEdit.id, {
         query: trimmed,
         topK: normalizedTopK,
         annotations: evalEditAnns,
-        precisionK: precision,
-        mrr,
+        precisionK: m.precisionK,
+        mrr: m.mrr,
+        retrievedChunkIds: orderedIds,
       });
       setEvals((prev) =>
         prev.map((item) =>
@@ -473,8 +590,8 @@ export default function DebugPage() {
                 query: updated?.query ?? trimmed,
                 topK: updated?.topK ?? normalizedTopK,
                 annotations: updated?.annotations ?? evalEditAnns,
-                precisionK: updated?.precisionK ?? precision,
-                mrr: updated?.mrr !== undefined ? updated.mrr : mrr,
+                precisionK: updated?.precisionK ?? m.precisionK,
+                mrr: updated?.mrr !== undefined ? updated.mrr : m.mrr,
               }
             : item
         )
@@ -514,12 +631,10 @@ export default function DebugPage() {
       setChunks(res.chunks || []);
       setAppliedConfig(res);
       setRelevanceMap({});
+      setSelectedChunkIds([]);
       setLatencyMs(res.latencyMs ?? Math.round(performance.now() - start));
     } catch (err) {
       setSearchError(err instanceof Error ? err.message : "检索调试失败");
-      setChunks([]);
-      setAppliedConfig(null);
-      setLatencyMs(null);
     } finally {
       setSearching(false);
     }
@@ -773,8 +888,48 @@ export default function DebugPage() {
             </div>
           )}
 
+          {appliedConfig && (appliedConfig.lexicalFallback || appliedConfig.rerankMode === "lexical") && (
+            <div role="status" className="p-3.5 rounded-xl border-2 border-amber-500/50 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-200 space-y-1">
+              <div className="font-semibold">词法兜底降级中（非神经语义重排）</div>
+              <p className="leading-relaxed">
+                当前未使用 cross-encoder 语义重排模型，而是使用关键词重叠与向量融合分进行词法兜底重排。语义相近但字面不同的表达可能排序靠后，解读下方得分时请注意这一降级状态。
+              </p>
+            </div>
+          )}
           {chunks.length > 0 && (
             <div className="space-y-3 pt-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl border border-[#2563EB]/30 bg-[#2563EB]/5 text-xs">
+                <span className="font-medium">已勾选 {selectedChunkIds.length} 个分块</span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={selectedChunkIds.length === 0}
+                    onClick={() => setSelectedChunkIds([])}
+                    className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] disabled:opacity-40"
+                  >
+                    清空勾选
+                  </button>
+                  <button
+                    type="button"
+                    disabled={selectedChunkIds.length === 0}
+                    onClick={() => {
+                      if (!selectedKbId) {
+                        showToast("请先选择知识库", "error");
+                        return;
+                      }
+                      const orderedSelected = chunks.map((c) => c.chunkId).filter((id) => selectedChunkIds.includes(id));
+                      const q = query.trim() || "未命名问题";
+                      const line = `${q}|${orderedSelected.join(",")}`;
+                      setBatchInput((prev) => (prev.trim() ? `${prev.replace(/\s+$/, "")}\n${line}` : line));
+                      showToast("已生成回归用例行，可直接修改问题或继续添加后运行批量回归", "success");
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-[#2563EB] text-white text-[11px] font-medium disabled:opacity-40"
+                    title="将勾选的真实全局分块 ID 自动填入下方批量回归输入框"
+                  >
+                    用勾选的 ID 生成回归用例
+                  </button>
+                </div>
+              </div>
               {appliedConfig && (
                 <div className={`px-3 py-2 rounded-xl border text-[11px] flex flex-wrap items-center gap-x-4 gap-y-1 ${darkMode ? "border-slate-800 bg-[#0F172A]/60" : "border-slate-200 bg-[#F8FAFC]"}`}>
                   <span className={`font-medium ${subtleText}`}>生效参数</span>
@@ -797,30 +952,38 @@ export default function DebugPage() {
               )}
               {(() => {
                 const annotated = chunks.filter((c) => relevanceMap[c.chunkId] !== undefined && relevanceMap[c.chunkId] !== null);
-                const relevantCount = annotated.filter((c) => relevanceMap[c.chunkId] === true).length;
-                const precision = annotated.length > 0 ? Math.round((relevantCount / annotated.length) * 100) : null;
-                const firstRelIdx = chunks.findIndex((c) => relevanceMap[c.chunkId] === true);
-                const mrr = firstRelIdx >= 0 ? (1 / (firstRelIdx + 1)).toFixed(2) : null;
+                const relevantIds = chunks.filter((c) => relevanceMap[c.chunkId] === true).map((c) => c.chunkId);
+                const m = computeEvalMetrics(topK, chunks.map((c) => c.chunkId), relevantIds);
+                const annotatedPrecision = annotated.length > 0 ? m.hitCount / annotated.length : null;
+                const unlabeledInK = chunks.slice(0, topK).filter((c) => relevanceMap[c.chunkId] == null).length;
                 return (
-                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#2563EB]/10 border border-[#2563EB]/20 text-xs">
-                    <span className="font-medium text-[#2563EB]">
-                      RAG 检索评估：已标注 {annotated.length}/{chunks.length}
-                    </span>
-                    <div className="flex items-center gap-4 tabular-nums">
-                      <span>Precision@K: {precision !== null ? `${precision}%` : "--"}</span>
-                      <span>MRR: {mrr ?? "--"}</span>
-                      {/* M-10：评估结果沉淀 */}
-                      <button
-                        type="button"
-                        onClick={handleSaveEval}
-                        disabled={savingEval || annotated.length === 0}
-                        className="px-2.5 py-1 rounded-lg bg-[#2563EB] hover:bg-blue-500 disabled:opacity-40 text-white text-[11px] font-medium inline-flex items-center gap-1 transition-colors"
-                        title="将本次标注与指标保存到评估历史"
-                      >
-                        <Save className="w-3 h-3" />
-                        {savingEval ? "保存中..." : "保存评估"}
-                      </button>
+                  <div className="px-3 py-2.5 rounded-xl bg-[#2563EB]/10 border border-[#2563EB]/20 text-xs space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-medium text-[#2563EB]">TopK 统一口径：已标注 {annotated.length} 条</span>
+                      <div className="flex flex-wrap items-center gap-4 tabular-nums">
+                        <span>Precision@{topK}: {annotated.length > 0 ? `${Math.round(m.precisionK * 100)}%` : "--"}</span>
+                        <span>MRR: {annotated.length > 0 ? m.mrr.toFixed(2) : "--"}</span>
+                        <button
+                          type="button"
+                          onClick={handleSaveEval}
+                          disabled={isViewer || savingEval || annotated.length === 0}
+                          className="px-2.5 py-1 rounded-lg bg-[#2563EB] hover:bg-blue-500 disabled:opacity-40 text-white text-[11px] font-medium inline-flex items-center gap-1 transition-colors"
+                          title={isViewer ? "只读成员（VIEWER）不能修改团队共享评估数据" : "将本次标注与统一口径指标保存到评估历史"}
+                        >
+                          <Save className="w-3 h-3" />
+                          {savingEval ? "保存中..." : "保存评估"}
+                        </button>
+                      </div>
                     </div>
+                    <div className={`text-[11px] ${subtleText} flex flex-wrap items-center gap-x-4 gap-y-0.5`}>
+                      <span title="辅助参考口径：前 K 命中相关数 ÷ 已标注条数（标注含相关与不相关）；与主指标 Precision@K 不同，后者分母固定为 K">已标注项准确率（辅助参考：前 K 命中数 ÷ 标注条数）：{annotatedPrecision !== null ? `${Math.round(annotatedPrecision * 100)}%` : "--"}</span>
+                    </div>
+                    <p className={`text-[10px] leading-relaxed ${subtleText}`}>
+                      统一口径：每题 Precision@K = 前 K 条命中中的期望分块数 ÷ K（分母固定为 TopK，不按期望条数或实返条数缩减）；MRR = 首个命中期望分块的名次倒数。批次取各题平均。
+                    </p>
+                    {unlabeledInK > 0 && (
+                      <p className="text-[10px] text-amber-600 dark:text-amber-400">尚有槽位未标注，未标注槽位在 Precision@K 中按未命中计入</p>
+                    )}
                   </div>
                 );
               })()}
@@ -840,13 +1003,43 @@ export default function DebugPage() {
                   }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className={`font-semibold tabular-nums ${belowThreshold ? "text-slate-400" : "text-[#2563EB]"}`}>
-                      #{idx + 1} ·{" "}
-                      {/* B-8：展示文档内分块序号，全局 ID 仅作次要信息 */}
-                      {c.chunkIndex != null ? `第 ${c.chunkIndex + 1} 块` : `Chunk #${c.chunkId}`}
-                      {` · 文档 #${c.docId}`}
-                      {c.fileName ? ` (${c.fileName})` : ""}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={selectedChunkIds.includes(c.chunkId)}
+                        onChange={() =>
+                          setSelectedChunkIds((prev) =>
+                            prev.includes(c.chunkId) ? prev.filter((id) => id !== c.chunkId) : [...prev, c.chunkId]
+                          )
+                        }
+                        aria-label={`勾选分块 ${c.chunkId} 用于生成回归用例`}
+                        className="accent-[#2563EB] w-3.5 h-3.5"
+                      />
+                      <span className={`font-semibold tabular-nums ${belowThreshold ? "text-slate-400" : "text-[#2563EB]"}`}>
+                        #{idx + 1} ·{" "}
+                        {c.chunkIndex != null ? `第 ${c.chunkIndex + 1} 块` : `Chunk #${c.chunkId}`}
+                        {` · 文档 #${c.docId}`}
+                        {c.fileName ? ` (${c.fileName})` : ""}
+                      </span>
+                      <code className="px-1.5 py-0.5 rounded bg-slate-500/10 font-mono text-[10px]" data-no-i18n>
+                        {`全局 ID #${c.chunkId}`}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(String(c.chunkId)).then(() => {
+                            setCopiedChunkId(c.chunkId);
+                            setTimeout(() => setCopiedChunkId((cur) => (cur === c.chunkId ? null : cur)), 1500);
+                          }).catch(() => showToast("复制失败，请手动复制", "error"));
+                        }}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-[10px] hover:text-[#2563EB]"
+                        title="复制全局分块 ID"
+                        aria-label={`复制分块 ID ${c.chunkId}`}
+                      >
+                        {copiedChunkId === c.chunkId ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                        <span>{copiedChunkId === c.chunkId ? "已复制" : "复制 ID"}</span>
+                      </button>
+                    </div>
                     <div className="flex items-center gap-1.5">
                       {belowThreshold && (
                         <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-500/15 text-slate-400">
@@ -900,29 +1093,48 @@ export default function DebugPage() {
               <Activity className="w-4 h-4 text-[#2563EB]" />
               <span>近期 RAG Traces</span>
             </h2>
-            <button
-              type="button"
-              onClick={loadTraces}
-              disabled={tracesLoading}
-              className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-500/10 text-xs inline-flex items-center gap-1.5"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${tracesLoading ? "animate-spin" : ""}`} />
-              <span>刷新</span>
-            </button>
-          </div>
-
-          {tracesError && (
-            <div className="p-3 rounded-xl bg-[#DC2626]/10 border border-[#DC2626]/30 text-xs text-[#DC2626]">
-              {tracesError}
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setClearAllTenant(false);
+                  setClearTracesOpen(true);
+                }}
+                disabled={traces.length === 0}
+                className="px-3 py-1.5 rounded-lg border border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 text-xs disabled:opacity-40"
+              >
+                清空我的链路记录
+              </button>
+              <button
+                type="button"
+                onClick={loadTraces}
+                disabled={tracesLoading}
+                className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-500/10 text-xs inline-flex items-center gap-1.5"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${tracesLoading ? "animate-spin" : ""}`} />
+                <span>刷新</span>
+              </button>
             </div>
-          )}
+          </div>
+          <p className={`text-[11px] leading-relaxed ${subtleText}`}>
+            可见范围：普通成员仅可查看本人的链路记录，租户所有者/管理员可审计查看本租户记录，跨租户不可见。记录含提问原文与答案摘要，默认保留 30 天后自动清理（管理员可在系统配置调整保留天数）。
+          </p>
+          <p className={`text-[11px] leading-relaxed ${subtleText}`}>
+            Token 总量包含模型输入（系统提示词 + 多轮历史上下文 + 工具 Schema 定义 + 引用文档全文）与输出，因此短问题也可能消耗数千至上万 Token。
+          </p>
 
-          {traces.length === 0 && !tracesLoading ? (
-            <p className={`text-xs py-4 text-center ${subtleText}`}>
-              暂无 RAG Trace 记录。Traces 仅记录问答链路，检索调试不会写入；可去问答页提问后刷新查看。
-            </p>
-          ) : (
-            <>
+          <AsyncListState
+            loading={tracesLoading}
+            error={tracesError}
+            hasData={traces.length > 0}
+            isEmpty={traces.length === 0}
+            onRetry={loadTraces}
+            emptyNode={
+              <p className={`text-xs py-4 text-center ${subtleText}`}>
+                暂无 RAG Trace 记录。Traces 仅记录问答链路，检索调试不会写入；可去问答页提问后刷新查看。
+              </p>
+            }
+          >
             <p className={`text-[11px] lg:hidden ${subtleText}`}>
               提示：表格可左右滑动查看「耗时 / Token / 命中分块 / 时间」等更多列
             </p>
@@ -935,7 +1147,7 @@ export default function DebugPage() {
                     <th className="py-2.5 pr-4 font-medium" title="由模型供应商返回的 Token 统计；未上报时显示 -">Token 用量</th>
                     <th className="py-2.5 pr-4 font-medium">命中 Chunk IDs</th>
                     <th className="py-2.5 pr-4 font-medium">时间</th>
-                    <th className="py-2.5 font-medium">沉淀</th>
+                    <th className="py-2.5 font-medium">评测草稿 / 操作</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-inherit">
@@ -952,12 +1164,16 @@ export default function DebugPage() {
                           >
                             {t.query}
                           </button>
+                          {t.userId != null && (tenantRole === "OWNER" || tenantRole === "ADMIN") && (
+                            <div className={`text-[10px] ${subtleText}`}>{`用户 #${t.userId}`}</div>
+                          )}
                         </td>
                         <td className="py-2.5 pr-4 whitespace-nowrap tabular-nums">
                           {t.latencyMs} ms
                         </td>
-                        <td className="py-2.5 pr-4 whitespace-nowrap tabular-nums" title={tokens != null ? undefined : "模型未上报 Token 用量"}>
+                        <td className="py-2.5 pr-4 whitespace-nowrap tabular-nums" title="Token 总量包含模型输入（系统提示词 + 多轮历史上下文 + 工具 Schema 定义 + 引用文档全文）与输出（含上下文）">
                           {tokens != null ? tokens : "-"}
+                          {tokens != null && <span className={`ml-1 text-[10px] ${subtleText}`}>含上下文</span>}
                         </td>
                         <td className={`py-2.5 pr-4 tabular-nums ${subtleText}`}>
                           {t.chunkIds && t.chunkIds.length > 0
@@ -978,17 +1194,28 @@ export default function DebugPage() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => handleSaveEvalFromTrace(t)}
-                              disabled={savingTraceId === t.id || !t.chunkIds || t.chunkIds.length === 0}
+                              onClick={() => handleTraceToDraft(t)}
+                              disabled={t.kbId == null || !(t.chunkIds && t.chunkIds.length > 0)}
                               className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] hover:text-[#2563EB] disabled:opacity-40 text-[11px] inline-flex items-center gap-1 whitespace-nowrap"
                               title={
-                                t.chunkIds && t.chunkIds.length > 0
-                                  ? "一键将该条问答沉淀为评估用例（命中分块默认标注为相关，可在评估历史中复核）"
-                                  : "该 Trace 未命中任何分块，无法沉淀为评估用例"
+                                t.kbId == null
+                                  ? "该 Trace 关联的知识库已删除或未绑定，请先在上方手动选择有效知识库后再转草稿"
+                                  : t.chunkIds && t.chunkIds.length > 0
+                                  ? "将问题与候选分块载入未标注评测草稿，手动标注后再保存（不自动写满分）"
+                                  : "该 Trace 未命中任何分块，无法生成评测草稿"
                               }
                             >
                               <Save className="w-3 h-3" />
-                              {savingTraceId === t.id ? "沉淀中..." : "沉淀"}
+                              转评测草稿
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setTraceDeleteTarget(t)}
+                              className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-rose-500/10 hover:text-rose-500 text-slate-400"
+                              title="删除此条链路记录"
+                              aria-label={`删除链路记录 ${t.id}`}
+                            >
+                              <Trash2 className="w-3 h-3" />
                             </button>
                           </div>
                         </td>
@@ -998,8 +1225,7 @@ export default function DebugPage() {
                 </tbody>
               </table>
             </div>
-            </>
-          )}
+          </AsyncListState>
         </section>
         {traceDetail && (
         <div
@@ -1044,8 +1270,9 @@ export default function DebugPage() {
                 </div>
                 <div className={`grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] tabular-nums ${subtleText}`}>
                   <div>耗时：{traceDetail.latencyMs} ms</div>
-                  <div title={traceTokenTotal(traceDetail) == null ? "模型未上报 Token 用量，无法统计" : undefined}>
+                  <div className="col-span-2" title="Token 总量包含模型输入（系统提示词 + 多轮历史上下文 + 工具 Schema 定义 + 引用文档全文）与输出，因此短问题也可能消耗数千至上万 Token。">
                     Token：{traceTokenTotal(traceDetail) ?? "-"}
+                    {traceTokenTotal(traceDetail) != null && `（含上下文${traceDetail.promptTokens != null ? ` · 输入 ${traceDetail.promptTokens}` : ""}${traceDetail.completionTokens != null ? ` · 输出 ${traceDetail.completionTokens}` : ""}）`}
                   </div>
                   <div className="truncate" title={traceDetail.conversationTitle ?? undefined}>
                     会话：{traceDetail.conversationTitle || (traceDetail.conversationId != null ? `会话 #${traceDetail.conversationId}` : "无")}
@@ -1118,6 +1345,66 @@ export default function DebugPage() {
                     </div>
                   </div>
                 )}
+                {(() => {
+                  const toolCalls: Array<Record<string, unknown>> | null =
+                    traceDetail.toolCalls ??
+                    (() => {
+                      if (!traceDetail.toolCallsJson) return null;
+                      try {
+                        const parsed = JSON.parse(traceDetail.toolCallsJson);
+                        return Array.isArray(parsed) ? parsed : null;
+                      } catch {
+                        return null;
+                      }
+                    })();
+                  return (
+                    <div className="space-y-3 text-xs">
+                      <div className="p-3 rounded-xl border border-inherit space-y-1">
+                        <div className="font-semibold mb-1">耗时拆分 / 时间线</div>
+                        <div className={`tabular-nums ${subtleText}`}>
+                          总耗时：{traceDetail.latencyMs} ms · 检索耗时：{traceDetail.retrievalMs != null ? `${traceDetail.retrievalMs} ms` : "未采集（历史记录）"} · 首字延迟：{traceDetail.ttftMs != null ? `${traceDetail.ttftMs} ms` : "未采集（历史记录）"}
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-xl border border-inherit space-y-1">
+                        <div className="font-semibold">答案摘要</div>
+                        <p className={`leading-relaxed whitespace-pre-wrap ${traceDetail.answerPreview ? "" : subtleText}`}>
+                          {traceDetail.answerPreview || "未采集（历史记录）"}
+                        </p>
+                      </div>
+                      <div className="p-3 rounded-xl border border-inherit space-y-1.5">
+                        <div className="font-semibold">工具调用记录（{toolCalls?.length ?? 0}）</div>
+                        {toolCalls && toolCalls.length > 0 ? (
+                          toolCalls.map((tc, i) => (
+                            <div key={i} className={`p-2 rounded-lg border text-[11px] font-mono break-all ${darkMode ? "border-slate-800" : "border-slate-200"}`}>
+                              <div className="font-semibold">{String(tc.name ?? tc.toolName ?? "工具")}</div>
+                              {tc.arguments != null && <div className={subtleText}>入参：{String(tc.arguments)}</div>}
+                              {tc.result != null && <div className={subtleText}>返回：{String(tc.result).slice(0, 400)}</div>}
+                            </div>
+                          ))
+                        ) : (
+                          <p className={`text-[11px] ${subtleText}`}>未采集（历史记录）</p>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleExportTraceJson(traceDetail)}
+                          className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-500/10 text-xs inline-flex items-center gap-1.5"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          导出此条 JSON
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setTraceDeleteTarget(traceDetail)}
+                          className="px-3 py-1.5 rounded-lg border border-rose-500/30 text-rose-500 hover:bg-rose-500/10 text-xs"
+                        >
+                          删除链路记录
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
               </>
             )}
           </div>
@@ -1179,12 +1466,72 @@ export default function DebugPage() {
         </div>
       )}
 
+      {draft && (() => {
+        const k = Math.max(1, Math.min(20, draft.topK || 5));
+        const labeledCount = draft.orderedIds.slice(0, k).filter((id) => draft.labels[id] === true || draft.labels[id] === false).length;
+        const relevantIds = draft.orderedIds.filter((id) => draft.labels[id] === true);
+        const m = computeEvalMetrics(k, draft.orderedIds, relevantIds);
+        const unlabeledSlots = Math.max(0, Math.min(k, draft.orderedIds.length) - labeledCount);
+        return (
+          <section id="eval-draft-card" className={`p-5 rounded-2xl border-2 border-[#2563EB]/40 space-y-3 ${cardBg}`}>
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-semibold">评测草稿（未保存 · 不自动标满分）</h2>
+              <button type="button" onClick={() => setDraft(null)} className={`text-xs ${subtleText} hover:text-[#2563EB]`}>关闭</button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-end">
+              <label className="sm:col-span-3 text-xs space-y-1">
+                <span className={subtleText}>问题</span>
+                <input value={draft.query} onChange={(e) => setDraft({ ...draft, query: e.target.value })} className="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent" />
+              </label>
+              <label className="text-xs space-y-1">
+                <span className={subtleText}>TopK (1–20)</span>
+                <input type="number" min={1} max={20} value={draft.topK} onChange={(e) => setDraft({ ...draft, topK: Math.max(1, Math.min(20, Number(e.target.value) || 5)) })} className="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent" />
+              </label>
+            </div>
+            <div className="space-y-1.5 max-h-64 overflow-y-auto">
+              {draft.orderedIds.map((id, idx) => (
+                <div key={id} className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border border-inherit text-xs">
+                  <span className="font-mono tabular-nums">第 {idx + 1} 位 · 分块 ID #{id}{idx >= k ? "（超出 TopK）" : ""}</span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setDraft({ ...draft, labels: { ...draft.labels, [id]: draft.labels[id] === true ? null : true } })}
+                      className={`px-2 py-0.5 rounded text-[11px] border ${draft.labels[id] === true ? "bg-emerald-600 text-white border-emerald-600" : "border-slate-300 dark:border-slate-700"}`}
+                    >相关</button>
+                    <button
+                      type="button"
+                      onClick={() => setDraft({ ...draft, labels: { ...draft.labels, [id]: draft.labels[id] === false ? null : false } })}
+                      className={`px-2 py-0.5 rounded text-[11px] border ${draft.labels[id] === false ? "bg-rose-600 text-white border-rose-600" : "border-slate-300 dark:border-slate-700"}`}
+                    >不相关</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="text-xs tabular-nums flex flex-wrap items-center gap-x-4 gap-y-1">
+              <span className="font-medium">Precision@{k}: {labeledCount > 0 ? `${(m.precisionK * 100).toFixed(1)}%` : "--"}</span>
+              <span>MRR: {labeledCount > 0 ? m.mrr.toFixed(2) : "--"}</span>
+              <span className={subtleText}>已标注 {labeledCount} 项</span>
+            </div>
+            {unlabeledSlots > 0 && (
+              <p className="text-[11px] text-amber-600 dark:text-amber-400">尚有槽位未标注，未标注槽位在 Precision@K 中按未命中计入</p>
+            )}
+            <p className={`text-[10px] ${subtleText}`}>统一口径：每题 Precision@K = 前 K 条命中中的期望分块数 ÷ K（分母固定为 TopK，不按期望条数或实返条数缩减）；MRR = 首个命中期望分块的名次倒数。批次取各题平均。</p>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setDraft(null)} className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs">取消</button>
+              <button type="button" onClick={handleSaveDraft} disabled={isViewer || savingDraft || labeledCount === 0} title={isViewer ? "只读成员（VIEWER）不能修改团队共享评估数据" : undefined} className="px-3.5 py-1.5 rounded-lg bg-[#2563EB] text-white text-xs font-medium disabled:opacity-40">
+                {savingDraft ? "保存中…" : "手动保存评估"}
+              </button>
+            </div>
+          </section>
+        );
+      })()}
+
       {/* M-10：评估历史记录 */}
         <section className={`p-5 rounded-2xl border space-y-4 ${cardBg}`}>
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold flex items-center gap-2">
               <Save className="w-4 h-4 text-[#2563EB]" />
-              <span>评估历史（已沉淀 {evals.length} 条）</span>
+              <span>{evalsLoading && evals.length === 0 ? "评估历史（加载中…）" : `评估历史（已沉淀 ${evals.length} 条）`}</span>
             </h2>
             <div className="flex items-center gap-2">
               <button
@@ -1205,13 +1552,22 @@ export default function DebugPage() {
               </button>
             </div>
           </div>
-          {evalsLoading ? (
-            <p className={`text-xs py-3 text-center ${subtleText}`}>加载评估历史...</p>
-          ) : evals.length === 0 ? (
-            <p className={`text-xs py-3 text-center ${subtleText}`}>
-              暂无评估记录。执行检索并标注相关性后，点击「保存评估」即可沉淀结果。
-            </p>
-          ) : (
+          <p className={`text-[11px] leading-relaxed ${subtleText}`}>
+            统一口径：每题 Precision@K = 前 K 条命中中的期望分块数 ÷ K（分母固定为 TopK，不按期望条数或实返条数缩减）；MRR = 首个命中期望分块的名次倒数。批次取各题平均。
+          </p>
+          <AsyncListState
+            loading={evalsLoading}
+            error={evalsError}
+            hasData={evals.length > 0}
+            isEmpty={evals.length === 0}
+            onRetry={loadEvals}
+            compact
+            emptyNode={
+              <p className={`text-xs py-3 text-center ${subtleText}`}>
+                暂无评估记录。执行检索并标注相关性后，点击「保存评估」即可沉淀结果。
+              </p>
+            }
+          >
             <div className="space-y-2">
               {evals.map((e) => (
                 <div
@@ -1223,27 +1579,30 @@ export default function DebugPage() {
                   <div className="min-w-0">
                     <div className="font-medium truncate">{e.query}</div>
                     <div className={`text-[11px] tabular-nums mt-0.5 ${subtleText}`}>
-                      Top-{e.topK} · Precision {(e.precisionK != null ? (e.precisionK * 100).toFixed(0) : "--")}%
+                      Top-{e.topK} · Precision@K {(e.precisionK != null ? (e.precisionK * 100).toFixed(1) : "--")}%
                       · MRR {e.mrr != null ? e.mrr.toFixed(2) : "--"} ·{" "}
-                      {e.annotations?.length ?? 0} 条标注 · {formatDateTime(e.createdAt)}
+                      {e.annotatedCount ?? e.annotations?.filter((a) => a.relevant != null).length ?? e.annotations?.length ?? 0} 条标注
+                      {e.annotatedPrecision != null ? ` · 已标注项准确率 ${(e.annotatedPrecision * 100).toFixed(0)}%（前K命中÷标注条数，参考）` : ""} · {formatDateTime(e.createdAt)}
                     </div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
                       onClick={() => openEvalEdit(e)}
-                      className="p-1.5 rounded-lg hover:bg-[#2563EB]/15 text-slate-400 hover:text-[#2563EB] transition-colors"
+                      disabled={isViewer}
+                      className="p-1.5 rounded-lg hover:bg-[#2563EB]/15 text-slate-400 hover:text-[#2563EB] transition-colors disabled:opacity-40"
                       aria-label="查看与编辑评估用例"
-                      title="查看详情 / 复核并调整标注"
+                      title={isViewer ? "只读成员（VIEWER）不能修改团队共享评估数据" : "查看详情 / 复核并调整标注"}
                     >
                       <Pencil className="w-3.5 h-3.5" />
                     </button>
                     <button
                       type="button"
                       onClick={() => setEvalDeleteTarget(e)}
-                      className="p-1.5 rounded-lg hover:bg-[#DC2626]/15 text-slate-400 hover:text-[#DC2626] transition-colors"
+                      disabled={isViewer}
+                      className="p-1.5 rounded-lg hover:bg-[#DC2626]/15 text-slate-400 hover:text-[#DC2626] transition-colors disabled:opacity-40"
                       aria-label="删除评估记录"
-                      title="删除评估记录"
+                      title={isViewer ? "只读成员（VIEWER）不能修改团队共享评估数据" : "删除评估记录"}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -1251,8 +1610,13 @@ export default function DebugPage() {
                 </div>
               ))}
             </div>
-          )}
+          </AsyncListState>
         </section>
+        {isViewer && (
+          <p role="status" className="text-xs rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-amber-800 dark:text-amber-300">
+            只读成员（VIEWER）不能修改团队共享评估数据（可正常检索调试与查看评估，标注草稿仅本地预览不提交）。
+          </p>
+        )}
         {/* 批量回归评测 */}
         <section className={`p-5 rounded-2xl border space-y-4 ${cardBg}`}>
           <div className="flex items-center justify-between">
@@ -1271,7 +1635,7 @@ export default function DebugPage() {
           </div>
           <p className={`text-[11px] ${subtleText}`}>
             每行一条问题，格式：<code className="font-mono">问题|期望分块ID</code>（分块 ID 用逗号分隔，可留空）。
-            系统会按所选 Top-K 逐题执行检索并计算 Precision@K（命中期望分块数 / 期望分块数）与 MRR，用于版本间回归对比。
+            系统会按所选 Top-K 逐题执行检索并计算统一口径 Precision@K 与 MRR（分母固定为 TopK，不按期望条数缩减），用于版本间回归对比。请先从上方检索结果勾选分块，点击「用勾选的 ID 生成回归用例」自动填入，不要照抄虚构 ID。
           </p>
           {!selectedKbId && (
             <p className="text-[11px] text-amber-600 dark:text-amber-400">
@@ -1284,7 +1648,7 @@ export default function DebugPage() {
                 value={batchInput}
                 onChange={(e) => setBatchInput(e.target.value)}
                 rows={6}
-                placeholder={"差旅报销标准是多少？|101,102\n入职满一年有几天年假？|205\n总结知识库核心内容|"}
+                placeholder={"在此输入问题一|填入真实分块ID（用逗号分隔，可从上方勾选自动填入）\n在此输入问题二|"}
                 className="w-full px-3 py-2 text-xs rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB] font-mono leading-relaxed"
               />
               <div className="flex flex-wrap items-center gap-2">
@@ -1309,7 +1673,8 @@ export default function DebugPage() {
                 <button
                   type="button"
                   onClick={handleRunBatch}
-                  disabled={batchRunning}
+                  disabled={isViewer || batchRunning}
+                  title={isViewer ? "只读成员（VIEWER）不能修改团队共享评估数据（含批量回归）" : undefined}
                   className="px-3.5 py-1.5 rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white text-xs font-medium disabled:opacity-50 inline-flex items-center gap-1.5"
                 >
                   <Play className="w-3.5 h-3.5" />
@@ -1435,9 +1800,15 @@ export default function DebugPage() {
             </div>
           </div>
 
-          {batches.length === 0 ? (
-            <p className={`text-xs py-3 text-center ${subtleText}`}>暂无回归批次，运行一次后在此查看趋势。</p>
-          ) : (
+          <AsyncListState
+            loading={batchesLoading}
+            error={batchesError}
+            hasData={batches.length > 0}
+            isEmpty={batches.length === 0}
+            onRetry={loadBatches}
+            compact
+            emptyNode={<p className={`text-xs py-3 text-center ${subtleText}`}>暂无回归批次，运行一次后在此查看趋势。</p>}
+          >
             <div className="space-y-2">
               <div className="flex items-end gap-1 h-20">
                 {batches
@@ -1482,7 +1853,9 @@ export default function DebugPage() {
                       <button
                         type="button"
                         onClick={() => setBatchDeleteTarget(b)}
-                        className="p-1.5 rounded-lg hover:bg-[#DC2626]/15 text-slate-400 hover:text-[#DC2626] shrink-0"
+                        disabled={isViewer}
+                        title={isViewer ? "只读成员（VIEWER）不能修改团队共享评估数据" : "删除批次"}
+                        className="p-1.5 rounded-lg hover:bg-[#DC2626]/15 text-slate-400 hover:text-[#DC2626] shrink-0 disabled:opacity-40"
                         aria-label={`删除批次 ${b.name}`}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -1492,7 +1865,7 @@ export default function DebugPage() {
                 ))}
               </div>
             </div>
-          )}
+          </AsyncListState>
         </section>
       </div>
       {evalEdit && (
@@ -1600,8 +1973,21 @@ export default function DebugPage() {
                   ))}
                 </div>
               )}
+              {(() => {
+                const orderedIds =
+                  evalEdit.retrievedChunkIds && evalEdit.retrievedChunkIds.length > 0
+                    ? evalEdit.retrievedChunkIds
+                    : evalEditAnns.map((a) => a.chunkId);
+                const relevantIds = evalEditAnns.filter((a) => a.relevant).map((a) => a.chunkId);
+                const m = computeEvalMetrics(Math.max(1, Math.min(20, evalEditTopK || 5)), orderedIds, relevantIds);
+                return (
+                  <p className={`text-[11px] mt-2 tabular-nums ${subtleText}`}>
+                    实时预览：Precision@{Math.max(1, Math.min(20, evalEditTopK || 5))} = {(m.precisionK * 100).toFixed(1)}% · MRR = {m.mrr.toFixed(2)}（按统一口径分母 K 实时重算）
+                  </p>
+                );
+              })()}
               <p className={`text-[11px] mt-2 ${subtleText}`}>
-                保存时将按当前标注重新计算 Precision@K 与 MRR。
+                统一口径：每题 Precision@K = 前 K 条命中中的期望分块数 ÷ K（分母固定为 TopK，不按期望条数或实返条数缩减）；MRR = 首个命中期望分块的名次倒数。批次取各题平均。
               </p>
             </div>
             <div className="flex items-center justify-end gap-2">
@@ -1615,7 +2001,8 @@ export default function DebugPage() {
               </button>
               <button
                 type="button"
-                disabled={evalEditBusy}
+                disabled={isViewer || evalEditBusy}
+                title={isViewer ? "只读成员（VIEWER）不能修改团队共享评估数据" : undefined}
                 onClick={handleSaveEvalEdit}
                 className="px-3 py-1.5 rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white text-xs font-medium disabled:opacity-50 inline-flex items-center gap-1.5"
               >
@@ -1642,6 +2029,39 @@ export default function DebugPage() {
           if (evalDeleteTarget) void handleDeleteEval(evalDeleteTarget.id);
         }}
       />
+      <ConfirmDialog
+        open={!!traceDeleteTarget}
+        title="删除链路记录"
+        description={traceDeleteTarget ? `确定删除 Trace #${traceDeleteTarget.id}（「${traceDeleteTarget.query.slice(0, 30)}${traceDeleteTarget.query.length > 30 ? "…" : ""}」）吗？删除后无法恢复，该操作会写入审计日志。` : ""}
+        confirmLabel="删除链路记录"
+        danger
+        busy={traceDeleteBusy}
+        busyLabel="删除中…"
+        onConfirm={handleConfirmDeleteTrace}
+        onCancel={() => {
+          if (!traceDeleteBusy) setTraceDeleteTarget(null);
+        }}
+      />
+      <ConfirmDialog
+        open={clearTracesOpen}
+        title="清空我的链路记录"
+        description={clearAllTenant ? "将清空本租户全部成员的链路记录（仅租户所有者/管理员可用），此操作不可恢复。" : "将清空本人名下的链路调试记录（Traces），不影响聊天记录，此操作不可恢复。"}
+        confirmLabel="清空链路记录"
+        danger
+        busy={clearTracesBusy}
+        busyLabel="删除中…"
+        onConfirm={handleConfirmClearTraces}
+        onCancel={() => {
+          if (!clearTracesBusy) setClearTracesOpen(false);
+        }}
+      >
+        {(tenantRole === "OWNER" || tenantRole === "ADMIN") && (
+          <label className="flex items-center gap-2 text-xs cursor-pointer">
+            <input type="checkbox" checked={clearAllTenant} onChange={(e) => setClearAllTenant(e.target.checked)} className="accent-[#DC2626]" />
+            同时清空本租户全部成员的链路记录（管理员/所有者审计权限）
+          </label>
+        )}
+      </ConfirmDialog>
       <ConfirmDialog
         open={!!batchDeleteTarget}
         title="删除评测批次"

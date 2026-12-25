@@ -26,7 +26,7 @@ const CAPABILITIES = [
   {
     icon: FileSearch,
     title: "混合检索",
-    desc: "向量检索 + 全文检索 + 重排三路融合，内置相关性阈值，未命中时不会硬塞无关引用。",
+    desc: "向量 + 全文混合检索，支持外接语义重排模型；内置相关性阈值，未命中时不会硬塞无关引用。",
   },
   {
     icon: MessageSquare,
@@ -132,8 +132,8 @@ export default function HomePage() {
             企业级多租户 RAG 知识库问答平台
           </div>
           <h1 className="mt-5 text-3xl sm:text-5xl font-bold tracking-tight leading-tight">
-            让企业知识
-            <span className="bg-gradient-to-r from-blue-400 to-sky-300 bg-clip-text text-transparent"> 可检索、可追溯、可评测</span>
+            <span className="inline-block whitespace-nowrap">让企业知识</span>
+            <span className="bg-gradient-to-r from-blue-400 to-sky-300 bg-clip-text text-transparent"><span className="inline-block whitespace-nowrap"> 可检索、</span><span className="inline-block whitespace-nowrap">可追溯、</span><span className="inline-block whitespace-nowrap">可评测</span></span>
           </h1>
           <p className="mt-5 text-sm sm:text-base text-slate-400 max-w-2xl mx-auto leading-relaxed">
             从文档解析、混合检索到带引用的流式问答，NexusRAG 提供一条可验证的 RAG 全链路，

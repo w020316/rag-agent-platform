@@ -166,6 +166,26 @@ public class HybridSearchService {
             );
         }
 
+        // 2.5 精确代号补充候选：在 RRF topK 截断之前，把包含精确代号的分块并入候选池，防混合问题被稀释截掉
+        List<String> exactCodes = extractExactCodes(query);
+        LinkedHashSet<Long> codeHitIds = new LinkedHashSet<>();
+        for (String code : exactCodes) {
+            if (codeHitIds.size() >= 20) break;
+            try {
+                List<Long> matched = jdbcTemplate.query(
+                        "SELECT id FROM kb_chunk WHERE kb_id = ? AND tenant_id = ? "
+                                + "AND POSITION(LOWER(?) IN LOWER(content)) > 0 LIMIT 20",
+                        (rs, rowNum) -> rs.getLong("id"), kbId, tenantId, code);
+                if (matched != null) {
+                    for (Long id : matched) {
+                        if (id != null && codeHitIds.size() < 20) codeHitIds.add(id);
+                    }
+                }
+            } catch (Exception e) {
+                log.warn("Exact code candidate query failed for code {}: {}", code, e.getMessage());
+            }
+        }
+
         // 3. RRF 融合排序
         Map<Long, Double> rrfScores = new HashMap<>();
         Map<Long, Double> vectorRankScores = new HashMap<>();
@@ -177,11 +197,13 @@ public class HybridSearchService {
             vectorRankScores.putIfAbsent(id, hit.similarity());
         }
 
-        List<Long> topIds = rrfScores.entrySet().stream()
+        LinkedHashSet<Long> mergedIds = new LinkedHashSet<>(codeHitIds);
+        rrfScores.entrySet().stream()
                 .sorted(Map.Entry.<Long, Double>comparingByValue().reversed())
                 .limit(topK)
                 .map(Map.Entry::getKey)
-                .toList();
+                .forEach(mergedIds::add);
+        List<Long> topIds = new ArrayList<>(mergedIds);
 
         if (topIds.isEmpty()) {
             return List.of();
@@ -198,12 +220,14 @@ public class HybridSearchService {
             String content = rs.getString("content");
             // 全文通道得分：查询词元在原文中的覆盖率（0~1），仅对全文命中的分块计算
             Double fulltextScore = ftsHitIds.contains(id) ? termCoverage(ftsTerms, content) : 0.0;
+            // 仅通过代号补充召回的分块没有向量相似度记录时保留 null，由代号豁免规则判断（不伪造 0 分）
+            Double vectorScore = vectorRankScores.get(id);
             RetrievedChunk chunk = new RetrievedChunk(
                     id,
                     rs.getLong("doc_id"),
                     content,
                     rrfScores.getOrDefault(id, 0.0),
-                    vectorRankScores.getOrDefault(id, 0.0),
+                    vectorScore,
                     fulltextScore
             );
             chunk.setChunkIndex(rs.getInt("chunk_index"));
@@ -309,6 +333,34 @@ public class HybridSearchService {
         String lower = content.toLowerCase(Locale.ROOT);
         long matched = terms.stream().filter(lower::contains).count();
         return (double) matched / terms.size();
+    }
+
+    /**
+     * 提取高置信精确代号（型号/编号/代号）：带连字符或下划线的字母数字组合，或同时含字母和数字、长度 ≥4 的独立词元。
+     * 长度限制 4~40，去重，最多返回前 5 个；普通中文词与纯英文单词不提取。
+     */
+    public static List<String> extractExactCodes(String query) {
+        if (query == null || query.isBlank()) return List.of();
+        LinkedHashSet<String> codes = new LinkedHashSet<>();
+        java.util.regex.Matcher hyphenMatcher = java.util.regex.Pattern
+                .compile("(?<![A-Za-z0-9])[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)+(?![A-Za-z0-9])")
+                .matcher(query);
+        while (hyphenMatcher.find() && codes.size() < 5) {
+            String token = hyphenMatcher.group();
+            if (token.length() >= 4 && token.length() <= 40) codes.add(token);
+        }
+        if (codes.size() < 5) {
+            java.util.regex.Matcher tokenMatcher = java.util.regex.Pattern
+                    .compile("(?<![A-Za-z0-9])[A-Za-z0-9]{4,40}(?![A-Za-z0-9])")
+                    .matcher(query);
+            while (tokenMatcher.find() && codes.size() < 5) {
+                String token = tokenMatcher.group();
+                boolean hasLetter = token.chars().anyMatch(Character::isLetter);
+                boolean hasDigit = token.chars().anyMatch(Character::isDigit);
+                if (hasLetter && hasDigit) codes.add(token);
+            }
+        }
+        return new ArrayList<>(codes).subList(0, Math.min(codes.size(), 5));
     }
 
     private String toPgVectorLiteral(float[] vector) {

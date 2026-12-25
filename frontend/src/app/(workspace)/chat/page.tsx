@@ -28,6 +28,7 @@ import type { McpTool, SharedConversationInfo, ShareListItem } from "../../../li
 import { formatDateTime, formatExportTime, localDateStamp, localTimezoneLabel, toLocalIso } from "../../../lib/time";
 import { MarkdownView } from "../../../components/MarkdownView";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
+import { AsyncListState } from "../../../components/AsyncListState";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
 
 interface ChatMessage {
@@ -45,6 +46,10 @@ interface ChatMessage {
   feedback?: string | null;
   /** ISO 时间戳：JSON 导出审计用（缺失内容 #17） */
   createdAt?: string;
+  /** 停止生成后的服务端落库同步状态 */
+  persistState?: "syncing" | "saved" | "unsaved";
+  /** 本次提问生效的阈值（0 表示本轮关闭了阈值过滤） */
+  thresholdUsed?: number | null;
 }
 
 const SENSITIVE_HEADER_KEYS = new Set([
@@ -205,6 +210,7 @@ export default function ChatPage() {
     language,
     tenantRole,
     knowledgeBases,
+    knowledgeBasesLoading,
     knowledgeBasesError,
     selectedKbId,
     setSelectedKbId,
@@ -223,6 +229,8 @@ export default function ChatPage() {
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(true);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [historyRetryTick, setHistoryRetryTick] = useState(0);
   const [input, setInput] = useState("");
   const [topK, setTopK] = useState(4);
   const [carryHistory, setCarryHistory] = useState(true);
@@ -262,12 +270,19 @@ export default function ChatPage() {
   /** 引用阈值：0 表示展示全部引用；勾选「仅展示达标引用」时使用服务端阈值 */
   const [citationThreshold, setCitationThreshold] = useState(0);
   const [citationOnlyQualified, setCitationOnlyQualified] = useState(false);
-  const [retrievalMeta, setRetrievalMeta] = useState<{ minScore: number; mode: string; citedCount: number } | null>(null);
+  /** 按阈值过滤召回：开启时传自定义阈值或服务端默认；关闭时本轮真实传 minScore=0 */
+  const [filterRecallByThreshold, setFilterRecallByThreshold] = useState(true);
+  const [retrievalMeta, setRetrievalMeta] = useState<{ minScore: number; effectiveMinScore?: number; mode: string; citedCount: number; lexicalFallback?: boolean; nearMissCount?: number } | null>(null);
+  const [reshareBusyId, setReshareBusyId] = useState<number | null>(null);
+  const [cleanExpiredOpen, setCleanExpiredOpen] = useState(false);
+  const [cleanExpiredBusy, setCleanExpiredBusy] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [kbDocCount, setKbDocCount] = useState<number | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
   const composerInputRef = useRef<HTMLTextAreaElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const stopRequestedRef = useRef(false);
   // 新建会话时跳过一次 history 拉取，避免空数组覆盖乐观插入的消息
   const skipHistoryLoadRef = useRef(false);
   // 同步提交锁（P0-1）：setState 异步生效，事件双触发时 streaming 判断挡不住；
@@ -304,6 +319,7 @@ export default function ChatPage() {
     let cancelled = false;
     async function loadHistory() {
       setLoadingHistory(true);
+      setHistoryError(null);
       if (skipHistoryLoadRef.current) {
         skipHistoryLoadRef.current = false;
         setLoadingHistory(false);
@@ -332,13 +348,16 @@ export default function ChatPage() {
         }
       } catch (err) {
         if (!cancelled) {
-          setMessages([]);
           // P1-3：本地缓存的会话已失效（被删除或无权限）时自动重置，避免首次提问就报错
           const message = err instanceof Error ? err.message : "";
           if (/对话不存在|无权限|404/.test(message)) {
+            setMessages([]);
             skipHistoryLoadRef.current = true;
             setActiveConversationId(null);
             showToast("上次的会话已失效，已为你切换到新会话", "info");
+          } else {
+            // P2-02：历史消息加载失败显示错误与重试，不伪装成空白新会话
+            setHistoryError(message || "加载失败");
           }
         }
       } finally {
@@ -349,7 +368,7 @@ export default function ChatPage() {
     return () => {
       cancelled = true;
     };
-  }, [activeConversationId]);
+  }, [activeConversationId, historyRetryTick]);
 
   // 空知识库引导（C-9）：检测当前所选知识库的文档数量
   useEffect(() => {
@@ -422,8 +441,11 @@ export default function ChatPage() {
   }, [previewCitation, shareOpen, shareBusy, toolDialogOpen]);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
+    // P2-11：只滚动消息容器自身，禁止 scrollIntoView 带动 window / 外层滚动容器
+    const el = messagesContainerRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: streaming ? "auto" : "smooth" });
+  }, [messages, streaming]);
 
   // Agent 能力可见化：加载当前租户已启用的 MCP 工具名（缺失功能 #1）
   useEffect(() => {
@@ -473,7 +495,7 @@ export default function ChatPage() {
 
   async function submitQuestion(
     questionText: string,
-    opts?: { truncateFrom?: number; isRetry?: boolean; allowRecover?: boolean }
+    opts?: { truncateFrom?: number; isRetry?: boolean; allowRecover?: boolean; disableThresholdForQuestion?: boolean }
   ) {
     if (!questionText) return;
     if (knowledgeBasesError) {
@@ -505,7 +527,7 @@ export default function ChatPage() {
 
   async function doSubmitQuestion(
     questionText: string,
-    opts?: { truncateFrom?: number; isRetry?: boolean; allowRecover?: boolean }
+    opts?: { truncateFrom?: number; isRetry?: boolean; allowRecover?: boolean; disableThresholdForQuestion?: boolean }
   ) {
     if (streaming) return;
     // 记录提问前是否复用了已有会话：用于识别「会话已失效」并自动重建
@@ -539,6 +561,8 @@ export default function ChatPage() {
       createdAt: new Date().toISOString(),
     };
     const assistantId = (Date.now() + 1).toString();
+    // P1-07：「按阈值过滤召回」关闭或临时重试时，真实传 minScore=0 给后端而非仅前端过滤
+    const effectiveMinScore = opts?.disableThresholdForQuestion || !filterRecallByThreshold ? 0 : minScore;
     const assistantMsg: ChatMessage = {
       id: assistantId,
       role: "assistant",
@@ -546,6 +570,7 @@ export default function ChatPage() {
       citations: [],
       kbUsed: requestKbId != null,
       createdAt: new Date().toISOString(),
+      thresholdUsed: effectiveMinScore,
     };
 
     // B-10：重新生成时截断旧回答（truncateFrom），替换而非追加；用户消息已存在，不再重复追加
@@ -557,6 +582,7 @@ export default function ChatPage() {
     });
     setInput("");
     setStreaming(true);
+    stopRequestedRef.current = false;
     setColdStartHint(false);
     setStreamElapsed(0);
     streamTimeoutRef.current = false;
@@ -611,6 +637,15 @@ export default function ChatPage() {
             clearTimeout(coldTimer);
             setColdStartHint(false);
             setStreaming(false);
+            if (stopRequestedRef.current) {
+              // 取消触发的流结束不覆盖停止标记，仅补充服务端消息 ID
+              if (payload?.messageId && payload.messageId > 0) {
+                setMessages((prev) =>
+                  prev.map((m) => (m.id === assistantId ? { ...m, serverId: payload.messageId, persistState: "saved" } : m))
+                );
+              }
+              return;
+            }
             regenerateBackupRef.current = null;
             // 回填落库消息 ID，供点赞/点踩反馈定位（无会话或空回答时为 -1）
             if (payload?.messageId && payload.messageId > 0) {
@@ -647,15 +682,22 @@ export default function ChatPage() {
         carryHistory,
         // 重试/重新生成时不再重复落库用户消息（严重 #4）
         opts?.isRetry ? false : undefined,
-        // 高级参数：本次请求的相关性阈值（缺失内容 #10），未设置时跟随服务端默认
-        minScore,
+        // 高级参数：本次请求的相关性阈值；0 原样传给后端关闭召回阈值过滤
+        effectiveMinScore,
         disabledTools
       );
     } catch {
       clearTimeout(coldTimer);
       setColdStartHint(false);
+      if (stopRequestedRef.current) {
+        // 主动停止由 handleStop 统一处理状态与落库同步，避免重复恢复/覆盖
+        stopRequestedRef.current = false;
+        setStreaming(false);
+        return;
+      }
       const backup = regenerateBackupRef.current;
       if (streamTimeoutRef.current) {
+        if (convId) void api.cancelChat(convId).catch(() => undefined);
         if (backup && opts?.truncateFrom === backup.index) {
           setMessages((prev) => {
             const next = [...prev];
@@ -707,13 +749,43 @@ export default function ChatPage() {
     }
   }
 
+  async function syncMessagesFromServer(convId: number) {
+    try {
+      const list = await api.getMessages(convId);
+      if (useWorkspaceStore.getState().activeConversationId !== convId) return;
+      if (useWorkspaceStore.getState().streaming) return;
+      setMessages((prev) => {
+        const prevAssistants = prev.filter((m) => m.role === "assistant");
+        return list.map((m) => {
+          const match = prevAssistants.find((pm) => pm.serverId === m.id || pm.content === m.content);
+          return {
+            id: String(m.id),
+            serverId: m.id,
+            role: m.role,
+            content: m.content,
+            citations: m.citations,
+            toolCalls: m.toolCalls,
+            feedback: m.feedback ?? null,
+            createdAt: m.createdAt,
+            stopped: match?.stopped,
+          };
+        });
+      });
+    } catch {
+      // 同步失败时保留本地已输出内容，不覆盖清空
+    }
+  }
+
   function handleStop() {
+    if (!streaming) return;
     const backup = regenerateBackupRef.current;
-    abortRef.current?.abort();
+    const convId = activeConversationId;
+    stopRequestedRef.current = true;
     setColdStartHint(false);
     if (backup) {
-      // 重新生成过程中点击停止：立即恢复原回答，避免出现仅有“根据”等半截内容（A-1）
+      // 重新生成中停止：后端对 isRetry 不落库半截内容，恢复原回答即与服务端一致
       regenerateBackupRef.current = null;
+      abortRef.current?.abort();
       setMessages((prev) => {
         const next = [...prev];
         if (backup.index < next.length) next[backup.index] = backup.message;
@@ -723,12 +795,52 @@ export default function ChatPage() {
       showToast("已停止本次重新生成，已保留原回答", "info");
       return;
     }
+    setStreaming(false);
     setMessages((prev) =>
       prev.map((m, idx) =>
-        idx === prev.length - 1 && m.role === "assistant" ? { ...m, stopped: true } : m
+        idx === prev.length - 1 && m.role === "assistant"
+          ? { ...m, stopped: true, persistState: "syncing" }
+          : m
       )
     );
-    setStreaming(false);
+    // P1-09：先调后端取消接口同步落库已输出 token，超时兜底再 abort 连接；随后拉取服务端消息核对
+    const abortTimer = window.setTimeout(() => abortRef.current?.abort(), 6000);
+    api
+      .cancelChat(convId)
+      .then((res) => {
+        window.clearTimeout(abortTimer);
+        abortRef.current?.abort();
+        const saved = !!res?.persisted;
+        const mid = res?.messageId && res.messageId > 0 ? res.messageId : undefined;
+        setMessages((prev) =>
+          prev.map((m, idx) =>
+            idx === prev.length - 1 && m.role === "assistant"
+              ? { ...m, stopped: true, persistState: saved ? "saved" : "unsaved", ...(mid ? { serverId: mid } : {}) }
+              : m
+          )
+        );
+        showToast(
+          saved
+            ? language === "en" ? "Stopped. Output saved to conversation." : "已停止生成，已输出的内容已保存到会话"
+            : language === "en" ? "Stopped. Nothing new was saved on the server." : "已停止生成，服务端未保存本次回答",
+          saved ? "success" : "info"
+        );
+        if (convId) {
+          window.setTimeout(() => void syncMessagesFromServer(convId), 900);
+        }
+      })
+      .catch(() => {
+        window.clearTimeout(abortTimer);
+        abortRef.current?.abort();
+        setMessages((prev) =>
+          prev.map((m, idx) =>
+            idx === prev.length - 1 && m.role === "assistant" ? { ...m, stopped: true, persistState: undefined } : m
+          )
+        );
+        if (convId) {
+          window.setTimeout(() => void syncMessagesFromServer(convId), 1200);
+        }
+      });
   }
 
   /** 按引用阈值过滤参考来源（0 表示展示全部） */
@@ -747,7 +859,7 @@ export default function ChatPage() {
 
   function handleExport(format: "md" | "json") {
     if (messages.length === 0) return;
-    const filename = `nexusrag-chat-${activeConversationId ?? "session"}.${format}`;
+    const filename = `${exportFileBase}.${format}`;
     let content = "";
     let mime = "text/plain;charset=utf-8";
     if (format === "json") {
@@ -764,6 +876,7 @@ export default function ChatPage() {
       content = JSON.stringify(
         {
           conversationId: activeConversationId,
+          title: exportTitle,
           kbName: currentKbName,
           exportedAt: toLocalIso(new Date()),
           exportedTimezone: localTimezoneLabel(),
@@ -774,7 +887,7 @@ export default function ChatPage() {
       );
       mime = "application/json;charset=utf-8";
     } else {
-      content = `# ${currentKbName}\n\n` + messages.map((m) => {
+      content = `# ${exportTitle}\n\n` + messages.map((m) => {
         const roleLabel = m.role === "user" ? "## 用户" : "## 助手";
         const cites = m.citations && m.citations.length > 0
           ? "\n\n**引用溯源：**\n" + m.citations.map((c, i) => `- [${i + 1}] ${c.fileName || `文档 #${c.docId}`} · 分块 #${c.chunkIndex != null ? c.chunkIndex + 1 : c.chunkId} (Score: ${c.score.toFixed(4)}): ${c.content}`).join("\n")
@@ -813,7 +926,7 @@ export default function ChatPage() {
       })
       .join("");
     const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/>
-<title>${escapeHtml(currentKbName)} - NexusRAG 对话导出</title>
+<title>${escapeHtml(exportTitle)} - NexusRAG 对话导出</title>
 <style>
 body{font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;color:#111827;margin:32px;line-height:1.6}
 h1{font-size:18px;margin:0 0 4px}.meta{font-size:11px;color:#6b7280;margin-bottom:20px}
@@ -823,14 +936,14 @@ h1{font-size:18px;margin:0 0 4px}.meta{font-size:11px;color:#6b7280;margin-botto
 .cites ol{margin:4px 0 0 16px;padding:0}.cites li{margin-bottom:4px}
 @media print{body{margin:12mm}.msg{border-color:#ddd}}
 </style></head><body>
-<h1>${escapeHtml(currentKbName)}</h1>
+<h1>${escapeHtml(exportTitle)}</h1>
 <div class="meta">导出时间：${new Date().toLocaleString("zh-CN", { hour12: false })}（${localTimezoneLabel()}） · 对话 ${messages.length} 条消息 · NexusRAG</div>
 ${rows}
 </body></html>`;
     const win = window.open("", "_blank", "width=900,height=760");
     if (!win) {
       // 弹窗被拦截时的兜底：下载可直接打开打印的 HTML 文件，不依赖弹窗权限
-      const filename = `nexusrag-chat-${activeConversationId ?? "session"}-print-${localDateStamp()}.html`;
+      const filename = `${exportFileBase}-print.html`;
       const blob = new Blob([html], { type: "text/html;charset=utf-8" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -854,7 +967,7 @@ ${rows}
   /** 开启会话分享：生成/复用只读链接并复制到剪贴板 */
   async function handleCreateShare() {
     if (isViewer) {
-      showToast("只读成员模式无法创建分享链接", "error");
+      showToast("只读成员无法开启分享链接", "error");
       return;
     }
     if (!activeConversationId) {
@@ -865,6 +978,12 @@ ${rows}
     const password = sharePassword.trim();
     if (password && (password.length < 4 || password.length > 32)) {
       const message = "访问密码需为 4-32 位字符";
+      setShareError(message);
+      showToast(message, "error");
+      return;
+    }
+    if (shareExpiryTouched && (!Number.isInteger(shareExpiry) || (shareExpiry !== 0 && (shareExpiry < 1 || shareExpiry > 8760)))) {
+      const message = "有效期小时数须为整数 0（永久）或 1–8760";
       setShareError(message);
       showToast(message, "error");
       return;
@@ -1025,8 +1144,55 @@ ${rows}
     }
   }
 
+  async function handleReshareItem(item: ShareListItem) {
+    if (isViewer || reshareBusyId != null) return;
+    setReshareBusyId(item.id);
+    try {
+      const info = await api.shareConversation(item.id, {
+        expiresInHours: shareExpiry > 0 ? shareExpiry : 720,
+      });
+      const url = `${window.location.origin}/share?token=${info.token}`;
+      try {
+        await navigator.clipboard.writeText(url);
+        showToast("已重新生成有效分享链接并复制", "success");
+      } catch {
+        showToast("已重新生成有效分享链接", "success");
+      }
+      await loadShareList();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "重新分享失败", "error");
+    } finally {
+      setReshareBusyId(null);
+    }
+  }
+
+  const expiredShareItems = shareList.filter(
+    (s) => s.shareExpiresAt != null && new Date(s.shareExpiresAt).getTime() <= Date.now()
+  );
+
+  async function handleCleanExpiredShares() {
+    if (cleanExpiredBusy || isViewer) return;
+    setCleanExpiredBusy(true);
+    try {
+      for (const item of expiredShareItems) {
+        await api.unshareConversation(item.id);
+      }
+      setShareList((prev) => prev.filter((s) => !expiredShareItems.some((e) => e.id === s.id)));
+      if (activeConversationId && expiredShareItems.some((e) => e.id === activeConversationId)) {
+        setShareToken(null);
+        setShareInfo(null);
+      }
+      setCleanExpiredOpen(false);
+      showToast(`已清理 ${expiredShareItems.length} 个过期分享链接`, "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "清理过期分享失败", "error");
+    } finally {
+      setCleanExpiredBusy(false);
+    }
+  }
+
   async function handleCopyShareLink() {
-    if (!shareToken) return;
+    if (!shareToken || currentShareExpired) return;
     const url = `${window.location.origin}/share?token=${shareToken}`;
     try {
       await navigator.clipboard.writeText(url);
@@ -1049,10 +1215,6 @@ ${rows}
 
   /** 回答反馈闭环：对助手消息点赞/点踩（再次点击同一按钮可撤销） */
   async function handleFeedback(msg: ChatMessage, value: "like" | "dislike") {
-    if (isViewer) {
-      showToast("只读成员模式无法提交反馈", "error");
-      return;
-    }
     if (!activeConversationId) {
       showToast("未保存的临时会话暂不支持反馈，请先创建会话", "info");
       return;
@@ -1096,6 +1258,23 @@ ${rows}
     }
   }
 
+  function handleRetryWithoutThreshold(assistantIdx: number) {
+    if (streaming || submitLockRef.current) return;
+    for (let i = assistantIdx - 1; i >= 0; i--) {
+      if (messages[i].role === "user") {
+        setFilterRecallByThreshold(false);
+        setCitationOnlyQualified(false);
+        setCitationThreshold(0);
+        void submitQuestion(messages[i].content, {
+          truncateFrom: assistantIdx,
+          isRetry: true,
+          disableThresholdForQuestion: true,
+        });
+        break;
+      }
+    }
+  }
+
   function toggleToolDisabled(name: string) {
     setDisabledTools((prev) =>
       prev.includes(name) ? prev.filter((t) => t !== name) : [...prev, name]
@@ -1120,10 +1299,16 @@ ${rows}
     ? currentConversation?.title || "新对话"
     : "新对话";
   const selectedKbEmpty = boundKbId != null && kbDocCount === 0;
+  const exportTitle = (currentConversation?.title || headerTitle || "新对话").trim() || "新对话";
+  const safeExportTitle =
+    exportTitle.replace(/[\\/:*?"<>|\r\n]+/g, "-").replace(/\s+/g, " ").trim().slice(0, 80) || "nexusrag-chat";
+  const exportFileBase = `${safeExportTitle}-${localDateStamp()}`;
+  const currentShareExpired =
+    shareCurrentExpiresAt != null && new Date(shareCurrentExpiresAt).getTime() <= Date.now();
 
   return (
     <div
-      className={`flex-1 flex flex-col min-h-0 ${
+      className={`flex-1 h-full flex flex-col min-h-0 overflow-hidden ${
         darkMode ? "bg-[#0F172A] text-slate-100" : "bg-[#F8FAFC] text-slate-900"
       }`}
     >
@@ -1151,7 +1336,7 @@ ${rows}
               type="button"
               onClick={() => handleExport("md")}
               className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-xs flex items-center gap-1 transition-colors"
-              title="导出 Markdown"
+              title={`导出 Markdown · 命名规则：会话标题-日期（${exportFileBase}.md）`}
             >
               <Download className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">MD</span>
@@ -1160,7 +1345,7 @@ ${rows}
               type="button"
               onClick={() => handleExport("json")}
               className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-xs flex items-center gap-1 transition-colors"
-              title="导出 JSON"
+              title={`导出 JSON · 命名规则：会话标题-日期（${exportFileBase}.json）`}
             >
               <Download className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">JSON</span>
@@ -1169,7 +1354,7 @@ ${rows}
               type="button"
               onClick={handleExportPdf}
               className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-xs flex items-center gap-1 transition-colors"
-              title="导出 PDF（打印视图）"
+              title="导出 PDF（打印） · PDF 将打开浏览器打印视图，请选择「另存为 PDF」；若弹窗被浏览器拦截会自动降级下载同名 .html 文件。"
             >
               <Printer className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">PDF</span>
@@ -1179,7 +1364,7 @@ ${rows}
               onClick={openSharePanel}
               disabled={shareBusy}
               className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-xs flex items-center gap-1 transition-colors disabled:opacity-50"
-              title="分享会话（有效期 / 访问密码）"
+              title={isViewer ? "只读成员无法开启分享链接（可查看已有链接）" : "分享会话（有效期 / 访问密码）"}
             >
               <Share2 className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">分享</span>
@@ -1189,7 +1374,7 @@ ${rows}
       </header>
 
       {/* 768px centered reading column */}
-      <div className="flex-1 overflow-y-auto px-4 py-6 md:py-8">
+      <div ref={messagesContainerRef} className="flex-1 min-h-0 overflow-y-auto px-4 py-6 md:py-8">
         <div className="max-w-3xl w-full mx-auto space-y-6">
           {/* 空知识库引导（C-9） */}
           {/* 知识库列表加载失败：显式错误态 + 重试，不静默当作「没有知识库」 */}
@@ -1207,7 +1392,7 @@ ${rows}
               <button
                 type="button"
                 onClick={() => {
-                  void loadKnowledgeBases();
+                  void loadKnowledgeBases(true);
                 }}
                 className="px-3 py-1.5 rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white text-xs font-medium shrink-0"
               >
@@ -1224,6 +1409,18 @@ ${rows}
                 空知识库无法命中检索内容，请先前往「知识库管理」页上传文档（支持 .pdf / .docx / .md / .txt / .csv / .json），
                 等文档状态变为「已就绪」后再提问；或在本页切换到其他知识库。
               </p>
+            </div>
+          )}
+          {historyError && (
+            <div role="alert" className="p-3.5 rounded-2xl border border-[#DC2626]/40 bg-[#DC2626]/10 text-xs flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[#DC2626]">历史消息加载失败：{historyError}</span>
+              <button
+                type="button"
+                onClick={() => setHistoryRetryTick((n) => n + 1)}
+                className="px-2.5 py-1 rounded-lg bg-[#2563EB] text-white text-[11px] font-medium"
+              >
+                重试
+              </button>
             </div>
           )}
           {loadingHistory && messages.length === 0 ? (
@@ -1297,7 +1494,7 @@ ${rows}
                       ) : streaming ? (
                         <div className="space-y-2">
                           <span className={subtleText}>
-                            {coldStartHint ? "正在唤醒后端服务（首次冷启动约需 30–60 秒）..." : "思考中..."}
+                            {coldStartHint ? "正在唤醒云端服务（免费实例冷启动约需 2–4 分钟）..." : "正在生成回答…"}
                             {streamElapsed > 0 ? `（已等待 ${streamElapsed} 秒）` : ""}
                           </span>
                           {coldStartHint && (
@@ -1319,11 +1516,17 @@ ${rows}
                           <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-400 text-[11px] font-medium">
                             <span>已停止生成</span>
                           </span>
-                          {!msg.content && (
-                            <span className={`text-[11px] ${subtleText}`}>
-                              本次未输出内容，可重新生成
-                            </span>
-                          )}
+                          <span className={`text-[11px] ${subtleText}`}>
+                            {msg.persistState === "syncing"
+                              ? "正在同步服务端保存状态…"
+                              : msg.persistState === "saved"
+                              ? "已保存到会话记录"
+                              : msg.persistState === "unsaved"
+                              ? "未保存（已停止）"
+                              : msg.content
+                              ? "已保留当前输出"
+                              : "未保存（已停止）"}
+                          </span>
                           <button
                             type="button"
                             onClick={() => handleRegenerate(msgIdx)}
@@ -1372,13 +1575,22 @@ ${rows}
                         msg.content &&
                         (!msg.toolCalls || msg.toolCalls.length === 0) &&
                         (!msg.citations || msg.citations.length === 0) && (
-                          <div className={`mt-2 text-[11px] ${subtleText} space-y-1`}>
-                            <div>本次回答未引用知识库内容，仅供参考。可能的原因与建议：</div>
+                          <div className={`mt-2 text-[11px] ${subtleText} space-y-1.5`}>
+                            <div>本次回答未引用知识库内容，仅供参考。可能的原因与建议（可能是阈值过滤导致的假阴性）：</div>
                             <ul className="list-disc list-inside opacity-90">
                               <li>文档仍在索引中（「知识库管理」页确认状态为「已就绪」）</li>
                               <li>问题与文档内容相关性不足——尝试换用文档中的关键词提问</li>
                               <li>可在「检索调试」页用相同问题验证命中情况与相关性得分</li>
                             </ul>
+                            {msg.thresholdUsed !== 0 && (
+                              <button
+                                type="button"
+                                onClick={() => handleRetryWithoutThreshold(msgIdx)}
+                                className="mt-1 px-2.5 py-1 rounded-lg border border-[#2563EB]/40 text-[#2563EB] hover:bg-[#2563EB]/10 text-[11px] font-medium"
+                              >
+                                临时关闭阈值重试本题
+                              </button>
+                            )}
                           </div>
                         )}
                     </div>
@@ -1416,13 +1628,12 @@ ${rows}
                         <button
                           type="button"
                           onClick={() => handleFeedback(msg, "like")}
-                          disabled={isViewer}
                           className={`px-2 py-1 rounded-lg text-[11px] inline-flex items-center gap-1 transition-colors hover:bg-slate-500/10 disabled:opacity-40 disabled:cursor-not-allowed ${
                             msg.feedback === "like" ? "text-[#059669]" : subtleText
                           }`}
                           aria-label="点赞该回答"
                           aria-pressed={msg.feedback === "like"}
-                          title={isViewer ? "只读成员模式无法提交反馈" : "回答有帮助，点个赞"}
+                          title="回答有帮助，点个赞"
                         >
                           <ThumbsUp className="w-3.5 h-3.5" />
                           <span>{msg.feedback === "like" ? "已赞" : "赞"}</span>
@@ -1430,13 +1641,12 @@ ${rows}
                         <button
                           type="button"
                           onClick={() => handleFeedback(msg, "dislike")}
-                          disabled={isViewer}
                           className={`px-2 py-1 rounded-lg text-[11px] inline-flex items-center gap-1 transition-colors hover:bg-slate-500/10 disabled:opacity-40 disabled:cursor-not-allowed ${
                             msg.feedback === "dislike" ? "text-[#DC2626]" : subtleText
                           }`}
                           aria-label="点踩该回答"
                           aria-pressed={msg.feedback === "dislike"}
-                          title={isViewer ? "只读成员模式无法提交反馈" : "回答不准确或没用，点个踩"}
+                          title="回答不准确或没用，点个踩"
                         >
                           <ThumbsDown className="w-3.5 h-3.5" />
                           <span>{msg.feedback === "dislike" ? "已踩" : "踩"}</span>
@@ -1571,11 +1781,6 @@ ${rows}
               : "bg-white/85 border-slate-200"
           }`}
         >
-          {isViewer && (
-            <div role="status" className="px-3 py-2 rounded-xl bg-[#D97706]/10 border border-[#D97706]/30 text-[11px] text-[#B45309] dark:text-[#FBBF24]">
-              只读成员（VIEWER）：可正常提问、检索与查看引用，但无法提交反馈、修改知识库/成员或分享设置。
-            </div>
-          )}
           <div className="flex items-center gap-2 min-w-0 flex-wrap">
             <textarea
               ref={composerInputRef}
@@ -1650,7 +1855,10 @@ ${rows}
                     当前知识库暂无文档，请先到「知识库」页上传
                   </span>
                 )}
-                {!knowledgeBasesError && !selectedKbId && knowledgeBases.length === 0 && (
+                {!knowledgeBasesError && knowledgeBasesLoading && knowledgeBases.length === 0 && (
+                  <span className={`text-[11px] ${subtleText}`}>正在加载知识库…</span>
+                )}
+                {!knowledgeBasesError && !knowledgeBasesLoading && !selectedKbId && knowledgeBases.length === 0 && (
                   <a
                     href="/kb"
                     className="text-[11px] text-[#D97706] hover:underline"
@@ -1679,6 +1887,13 @@ ${rows}
                   </option>
                 ))}
               </select>
+              {isViewer && (
+                <span className="basis-full text-[10px] leading-snug text-slate-500 dark:text-slate-400" data-viewer-policy="true">
+                  {language === "en"
+                    ? "VIEWER: You can ask questions, rate answers and manage your own conversations, but cannot modify shared knowledge bases, share links, members, shared evaluations, tool configs or API keys."
+                    : "只读成员（VIEWER）：可正常提问、对自己消息点赞点踩并管理本人会话（重命名/置顶/文件夹/标签/删除），但不能修改知识库/文档、分享链接、团队成员、共享评估、工具配置或 API Key。"}
+                </span>
+              )}
               {/* 缺失内容 #10：高级参数折叠区——相关性阈值与 TopK 档位说明 */}
               <button
                 type="button"
@@ -1704,21 +1919,47 @@ ${rows}
               </label>
               <label
                 className={`flex items-center gap-1.5 text-xs cursor-pointer select-none ${subtleText}`}
-                title="开启后按本次提问的相关性阈值过滤引用来源：优先使用「高级」中自定义的阈值，否则使用服务端默认阈值（当前约 0.50）"
+                title="开启时把当前相关性阈值（默认 0.5）传给后端控制召回范围；关闭时真实传 minScore=0 给后端召回（后端仍执行绝对向量安全下限），并非仅前端隐藏引用"
               >
                 <input
                   type="checkbox"
-                  checked={citationOnlyQualified}
+                  checked={filterRecallByThreshold}
                   onChange={(e) => {
                     const checked = e.target.checked;
-                    setCitationOnlyQualified(checked);
-                    setCitationThreshold(checked ? (minScore ?? retrievalMeta?.minScore ?? 0.5) : 0);
+                    setFilterRecallByThreshold(checked);
+                    if (!checked) {
+                      setCitationOnlyQualified(false);
+                      setCitationThreshold(0);
+                    }
                   }}
                   className="accent-[#2563EB]"
                 />
-                仅展示达标引用
+                按相关性阈值过滤
               </label>
-              {citationOnlyQualified && (
+              {!filterRecallByThreshold && (
+                <span className="text-[11px] text-[#D97706]" title="当前已关闭相关性阈值召回过滤，本轮请求后端参数为 minScore=0（非仅前端隐藏引用）">
+                  minScore=0
+                </span>
+              )}
+              {filterRecallByThreshold && (
+                <label
+                  className={`flex items-center gap-1.5 text-xs cursor-pointer select-none ${subtleText}`}
+                  title="开启后在前端仅展示得分达标的引用来源（后端仍按上方召回阈值检索）"
+                >
+                  <input
+                    type="checkbox"
+                    checked={citationOnlyQualified}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setCitationOnlyQualified(checked);
+                      setCitationThreshold(checked ? (minScore ?? retrievalMeta?.minScore ?? 0.5) : 0);
+                    }}
+                    className="accent-[#2563EB]"
+                  />
+                  仅展示达标引用
+                </label>
+              )}
+              {filterRecallByThreshold && citationOnlyQualified && (
                 <span
                   className={`text-[11px] tabular-nums ${subtleText}`}
                   title="过滤依据：优先使用本次提问自定义的相关性阈值，未自定义时使用服务端默认阈值"
@@ -1733,6 +1974,7 @@ ${rows}
                   {retrievalMeta.minScore.toFixed(2)}
                   {" · 命中 "}
                   {retrievalMeta.citedCount}
+                  {retrievalMeta.lexicalFallback ? " · 重排模式：词法兜底" : ""}
                 </span>
               )}
               {/* Agent 工具调用可见入口：可点击查看工具清单并按会话临时启停（A-6） */}
@@ -1976,11 +2218,17 @@ ${rows}
               </button>
             </div>
 
+            {isViewer && (
+              <p role="status" className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-700 dark:text-amber-300">
+                只读成员无法开启分享链接；下方可查看本人已有分享记录。
+              </p>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="text-xs space-y-1 block">
                 <span className={subtleText}>有效期</span>
                 <select
                   value={shareExpiry}
+                  disabled={isViewer}
                   aria-label="分享有效期"
                   onChange={(e) => {
                     setShareExpiry(Number(e.target.value));
@@ -1993,6 +2241,7 @@ ${rows}
                   <option value={168}>7 天</option>
                   <option value={720}>30 天</option>
                 </select>
+                <span className={`block text-[10px] ${subtleText}`}>0 表示永久有效，1–8760 小时为限时有效</span>
                 {shareToken && (
                   <span className={`block text-[10px] ${subtleText}`}>
                     {shareCurrentExpiresAt
@@ -2005,6 +2254,7 @@ ${rows}
                 <span className={subtleText}>访问密码（可选，4-32 位）</span>
                 <input
                   value={sharePassword}
+                  disabled={isViewer}
                   aria-label="访问密码（留空表示不修改）"
                   onChange={(e) => setSharePassword(e.target.value)}
                   maxLength={32}
@@ -2022,7 +2272,7 @@ ${rows}
               <button
                 type="button"
                 onClick={handleCreateShare}
-                disabled={shareBusy || !activeConversationId || (shareListLoading && !shareToken)}
+                disabled={isViewer || shareBusy || !activeConversationId || (shareListLoading && !shareToken)}
                 title={shareListLoading && !shareToken ? "正在确认当前分享状态，避免重复生成链接" : undefined}
                 className="px-4 py-1.5 text-xs font-medium rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white disabled:opacity-50"
               >
@@ -2074,18 +2324,24 @@ ${rows}
                         }`}
                   </span>
                   <span>{shareInfo?.hasPassword ? "已设置访问密码" : "无访问密码"}</span>
+                  {currentShareExpired && (
+                    <span className="px-1.5 py-0.5 rounded bg-slate-500/20 text-slate-500 font-medium">已过期</span>
+                  )}
                 </div>
                 <div className="flex flex-wrap justify-end gap-2">
                   <button
                     type="button"
                     onClick={handleCopyShareLink}
-                    className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-500/10 inline-flex items-center gap-1.5"
+                    disabled={currentShareExpired}
+                    title={currentShareExpired ? "链接已过期，请修改有效期或点击「重新分享」" : undefined}
+                    className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-500/10 disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1.5"
                   >
                     <Copy className="w-3.5 h-3.5" />
                     复制链接
                   </button>
                   <a
-                    href={`/share?token=${shareToken}`}
+                    href={currentShareExpired ? undefined : `/share?token=${shareToken}`}
+                    aria-disabled={currentShareExpired}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-500/10 inline-flex items-center gap-1.5"
@@ -2096,7 +2352,7 @@ ${rows}
                   <button
                     type="button"
                     onClick={handleRevokeShare}
-                    disabled={shareBusy}
+                    disabled={shareBusy || isViewer}
                     className="px-3 py-1.5 text-xs rounded-lg bg-[#DC2626] hover:bg-red-500 text-white disabled:opacity-50"
                   >
                     取消分享
@@ -2126,44 +2382,60 @@ ${rows}
                 <h4 className="text-xs font-semibold">
                   我的分享{shareListLoading ? "（加载中…）" : `（${shareList.length}）`}
                 </h4>
-                <button
-                  type="button"
-                  onClick={loadShareList}
-                  disabled={shareListLoading}
-                  className={`text-[11px] ${subtleText} hover:text-[#2563EB] disabled:opacity-50`}
-                >
-                  {shareListLoading ? "加载中..." : "刷新"}
-                </button>
-              </div>
-              {shareListLoading && shareList.length === 0 ? (
-                <div className="space-y-1.5" aria-busy="true">
-                  <div className="h-12 rounded-xl bg-slate-500/10 animate-pulse" />
-                  <div className="h-12 rounded-xl bg-slate-500/10 animate-pulse" />
-                </div>
-              ) : shareListError ? (
-                <div role="alert" className="flex flex-wrap items-center gap-2 p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 text-[11px]">
-                  <span className="flex-1 min-w-0">分享列表加载失败：{shareListError}</span>
+                <div className="flex items-center gap-2">
+                  {!isViewer && expiredShareItems.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setCleanExpiredOpen(true)}
+                      className="text-[11px] text-amber-600 hover:underline"
+                    >
+                      清理过期分享
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={loadShareList}
-                    className="px-2 py-1 rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white shrink-0"
+                    disabled={shareListLoading}
+                    className={`text-[11px] ${subtleText} hover:text-[#2563EB] disabled:opacity-50`}
                   >
-                    重试
+                    {shareListLoading ? "加载中..." : "刷新"}
                   </button>
                 </div>
-              ) : shareList.length === 0 ? (
-                <p className={`text-[11px] ${subtleText}`}>暂无已开启分享的会话。</p>
-              ) : (
+              </div>
+              <AsyncListState
+                loading={shareListLoading}
+                error={shareListError}
+                hasData={shareList.length > 0}
+                isEmpty={shareList.length === 0}
+                onRetry={loadShareList}
+                compact
+                loadingNode={
+                  <div className="space-y-1.5" aria-busy="true">
+                    <div className="h-12 rounded-xl bg-slate-500/10 animate-pulse" />
+                    <div className="h-12 rounded-xl bg-slate-500/10 animate-pulse" />
+                  </div>
+                }
+                emptyNode={<p className={`text-[11px] ${subtleText}`}>暂无已开启分享的会话。</p>}
+              >
                 <div className="space-y-1.5">
-                  {shareList.map((item) => (
+                  {shareList.map((item) => {
+                    const itemExpired = item.shareExpiresAt != null && new Date(item.shareExpiresAt).getTime() <= Date.now();
+                    return (
                     <div
                       key={item.id}
                       className={`p-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+                        itemExpired ? "opacity-65" : ""
+                      } ${
                         darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"
                       }`}
                     >
                       <div className="min-w-0">
-                        <div className="font-medium truncate">{item.title || `对话 #${item.id}`}</div>
+                        <div className="font-medium truncate flex items-center gap-1.5">
+                          <span className="truncate">{item.title || `对话 #${item.id}`}</span>
+                          {itemExpired && (
+                            <span className="px-1.5 py-0.5 rounded bg-slate-500/20 text-slate-500 text-[10px] shrink-0">已过期</span>
+                          )}
+                        </div>
                         <div className={`text-[10px] mt-0.5 ${subtleText}`}>
                           {language === "en"
                             ? `Viewed ${item.shareViewCount ?? 0} times · last viewed ${
@@ -2181,33 +2453,47 @@ ${rows}
                         </div>
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const url = `${window.location.origin}/share?token=${item.shareToken}`;
-                            navigator.clipboard.writeText(url).then(
-                              () => showToast("分享链接已复制", "success"),
-                              () => showToast("复制失败，请手动复制", "error")
-                            );
-                          }}
-                          className={`px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[10px] ${subtleText} hover:text-[#2563EB]`}
-                        >
-                          复制
-                        </button>
+                        {itemExpired ? (
+                          <button
+                            type="button"
+                            onClick={() => handleReshareItem(item)}
+                            disabled={isViewer || reshareBusyId === item.id}
+                            title={isViewer ? "只读成员无法开启分享链接" : "重新分享该会话并生成有效链接"}
+                            className="px-2 py-1 rounded-lg bg-[#2563EB] text-white text-[10px] disabled:opacity-50"
+                          >
+                            {reshareBusyId === item.id ? "处理中…" : "重新分享"}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const url = `${window.location.origin}/share?token=${item.shareToken}`;
+                              navigator.clipboard.writeText(url).then(
+                                () => showToast("分享链接已复制", "success"),
+                                () => showToast("复制失败，请手动复制", "error")
+                              );
+                            }}
+                            className={`px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[10px] ${subtleText} hover:text-[#2563EB]`}
+                          >
+                            复制
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => handleRevokeShareItem(item.id)}
-                          className="p-1.5 rounded-lg hover:bg-[#DC2626]/15 text-slate-400 hover:text-[#DC2626]"
+                          disabled={isViewer}
+                          className="p-1.5 rounded-lg hover:bg-[#DC2626]/15 text-slate-400 hover:text-[#DC2626] disabled:opacity-40"
                           aria-label={`取消分享 ${item.title}`}
-                          title="取消分享"
+                          title={isViewer ? "只读成员无法开启分享链接" : "取消分享"}
                         >
                           <Trash2 className="w-3 h-3" />
                         </button>
                       </div>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
-              )}
+              </AsyncListState>
             </div>
           </div>
         </div>
@@ -2224,6 +2510,18 @@ ${rows}
         danger
         onConfirm={handleConfirmRevokeShare}
         onCancel={() => setShareRevokeTarget(null)}
+      />
+      <ConfirmDialog
+        open={cleanExpiredOpen}
+        title="清理过期分享链接"
+        description={`将关闭当前 ${expiredShareItems.length} 个已过期的分享链接。此操作只关闭过期会话的分享链接，不会删除任何聊天记录。`}
+        confirmLabel="清理过期分享"
+        danger
+        busy={cleanExpiredBusy}
+        onConfirm={handleCleanExpiredShares}
+        onCancel={() => {
+          if (!cleanExpiredBusy) setCleanExpiredOpen(false);
+        }}
       />
     </div>
   );

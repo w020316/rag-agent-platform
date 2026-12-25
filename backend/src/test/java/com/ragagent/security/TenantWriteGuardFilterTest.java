@@ -72,9 +72,42 @@ class TenantWriteGuardFilterTest {
         assertEquals(403, invoke("DELETE", "/api/kb/5"));
         assertEquals(403, invoke("POST", "/api/kb/5/documents/batch-delete"));
         assertEquals(403, invoke("POST", "/api/conversations/12/share"));
-        assertEquals(403, invoke("PATCH", "/api/conversations/12"));
+        assertEquals(403, invoke("DELETE", "/api/conversations/12/share"));
+        assertEquals(403, invoke("DELETE", "/api/conversations/governance/12"));
         assertEquals(403, invoke("DELETE", "/api/keys/1"));
         assertEquals(403, invoke("POST", "/api/evaluations"));
+    }
+
+    @Test
+    void viewer_shouldManageOwnConversationsAndFeedbackPerLatestPolicy() throws Exception {
+        assertEquals(200, invoke("POST", "/api/chat/cancel"));
+        assertEquals(200, invoke("PATCH", "/api/conversations/12"));
+        assertEquals(200, invoke("DELETE", "/api/conversations/12"));
+        assertEquals(200, invoke("DELETE", "/api/conversations"));
+        assertEquals(200, invoke("PATCH", "/api/conversations/12/pin"));
+        assertEquals(200, invoke("PATCH", "/api/conversations/12/tag"));
+        assertEquals(200, invoke("POST", "/api/conversations/12/messages/34/feedback"));
+        assertEquals(200, invoke("POST", "/api/conversations/folders"));
+        assertEquals(200, invoke("PATCH", "/api/conversations/folders/3"));
+        assertEquals(200, invoke("DELETE", "/api/conversations/folders/3"));
+        assertEquals(200, invoke("POST", "/api/kbs/5/search-debug"));
+
+        // 错误方法或未映射的会话子路径不放行
+        assertEquals(403, invoke("PUT", "/api/conversations/12"));
+        assertEquals(403, invoke("PUT", "/api/conversations"));
+        assertEquals(403, invoke("POST", "/api/conversations/12"));
+    }
+
+    @Test
+    void viewer_encodedOrMalformedPathsMustNotBypassGuard() throws Exception {
+        // %6b = k，解码后命中受保护知识库路径，必须 403
+        assertEquals(403, invoke("DELETE", "/api/%6bb/5"));
+        assertEquals(403, invoke("POST", "/api/kb/5/documents/%2e%2e/batch"));
+        // %73 = s，share 被编码也不能放行
+        assertEquals(403, invoke("POST", "/api/conversations/12/%73hare"));
+        // 分号矩阵参数、反斜杠、编码斜杠直接 400
+        assertEquals(400, invoke("PATCH", "/api/conversations/12;foo=1"));
+        assertEquals(400, invoke("DELETE", "/api/conversations/12%2f..%2f13"));
     }
 
     @Test

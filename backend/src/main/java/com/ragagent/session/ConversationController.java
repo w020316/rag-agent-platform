@@ -25,6 +25,9 @@ public class ConversationController {
     private final ObjectMapper objectMapper;
     private final org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.ragagent.observability.AuditService auditService;
+
     @Data
     public static class CreateConversationReq {
         private Long kbId;
@@ -178,20 +181,80 @@ public class ConversationController {
                 throw new com.ragagent.common.BizException(404, "知识库不存在或无权限");
             }
         }
-        jdbcTemplate.update("UPDATE conversation SET kb_id = ? WHERE id = ? AND user_id = ?",
-                kbId, id, TenantContext.getUserId());
+        jdbcTemplate.update("UPDATE conversation SET kb_id = ? WHERE id = ? AND tenant_id = ? AND user_id = ?",
+                kbId, id, TenantContext.getTenantId(), TenantContext.getUserId());
         conversation.setKbId(kbId);
         return ApiResponse.ok(conversation);
     }
 
     @DeleteMapping("/{id}")
-    public ApiResponse<Void> delete(@PathVariable Long id) {
+    public ApiResponse<Void> delete(@PathVariable Long id,
+                                    @RequestParam(required = false, defaultValue = "false") boolean deleteTraces) {
         conversationService.deleteConversation(
                 id,
                 TenantContext.getTenantId(),
-                TenantContext.getUserId()
+                TenantContext.getUserId(),
+                deleteTraces
         );
         return ApiResponse.ok(null);
+    }
+
+    /* ---------------- 团队会话合规治理（仅元数据，不开放正文） ---------------- */
+
+    private TenantContext.UserPrincipal requireTenantManager() {
+        TenantContext.UserPrincipal principal = TenantContext.get();
+        if (principal == null || !principal.isTenantManager()) {
+            throw new com.ragagent.common.BizException(403, "需要团队所有者或管理员权限");
+        }
+        return principal;
+    }
+
+    @GetMapping("/governance/list")
+    public ApiResponse<List<Map<String, Object>>> governanceList(
+            @RequestParam(required = false) Long userId,
+            @RequestParam(required = false, defaultValue = "100") int limit) {
+        requireTenantManager();
+        Long tenantId = TenantContext.getTenantId();
+        int safeLimit = Math.min(Math.max(limit, 1), 500);
+        String where = "c.tenant_id = ?" + (userId != null ? " AND c.user_id = ?" : "");
+        List<Object> args = new java.util.ArrayList<>();
+        args.add(tenantId);
+        if (userId != null) args.add(userId);
+        args.add(safeLimit);
+        List<Map<String, Object>> rows = jdbcTemplate.query(
+                "SELECT c.id, c.user_id, u.username, c.title, c.kb_id, c.created_at, "
+                        + "(SELECT COUNT(*) FROM message m WHERE m.conversation_id = c.id) AS msg_count "
+                        + "FROM conversation c LEFT JOIN sys_user u ON u.id = c.user_id "
+                        + "WHERE " + where + " ORDER BY c.id DESC LIMIT ?",
+                (rs, rowNum) -> {
+                    Map<String, Object> m = new java.util.LinkedHashMap<>();
+                    m.put("id", rs.getLong("id"));
+                    m.put("userId", rs.getObject("user_id"));
+                    m.put("username", rs.getString("username"));
+                    m.put("title", rs.getString("title"));
+                    m.put("kbId", rs.getObject("kb_id"));
+                    m.put("messageCount", rs.getLong("msg_count"));
+                    String created = rs.getTimestamp("created_at") != null
+                            ? rs.getTimestamp("created_at").toLocalDateTime().toString() : null;
+                    m.put("createdAt", created);
+                    m.put("updatedAt", created);
+                    return m;
+                }, args.toArray());
+        return ApiResponse.ok(rows);
+    }
+
+    @DeleteMapping("/governance/{id}")
+    public ApiResponse<Map<String, Object>> governanceDelete(
+            @PathVariable Long id,
+            @RequestParam(required = false, defaultValue = "false") boolean deleteTraces) {
+        TenantContext.UserPrincipal manager = requireTenantManager();
+        Conversation deleted = conversationService.adminDeleteConversation(
+                id, manager.getTenantId(), deleteTraces);
+        if (auditService != null) {
+            auditService.log("CONVERSATION_ADMIN_DELETE", "CONVERSATION", id,
+                    "管理员删除会话「" + deleted.getTitle() + "」（归属用户ID：" + deleted.getUserId() + "）");
+        }
+        return ApiResponse.ok(Map.of("deleted", true, "id", id));
     }
 
     @Data
@@ -212,17 +275,18 @@ public class ConversationController {
 
     /** 清空全部历史对话（M-9） */
     @DeleteMapping
-    public ApiResponse<Void> deleteAll() {
+    public ApiResponse<Void> deleteAll(@RequestParam(required = false, defaultValue = "false") boolean deleteTraces) {
         conversationService.deleteAllConversations(
                 TenantContext.getTenantId(),
-                TenantContext.getUserId()
+                TenantContext.getUserId(),
+                deleteTraces
         );
         return ApiResponse.ok(null);
     }
 
     @Data
     public static class ShareReq {
-        /** 有效期（小时），为空表示永久有效 */
+        /** 有效期（小时）：null 保持原有效期不变，0 表示永久有效，1~8760 为小时数 */
         private Integer expiresInHours;
         /** 访问密码（4-32 位），为空表示不设密码 */
         private String password;
@@ -310,9 +374,7 @@ public class ConversationController {
     @PostMapping("/folders")
     public ApiResponse<Map<String, Object>> createFolder(@RequestBody FolderReq req) {
         String name = req != null && req.getName() != null ? req.getName().trim() : "";
-        if (name.isEmpty() || name.length() > 32) {
-            throw new com.ragagent.common.BizException(400, "文件夹名称需为 1-32 个字符");
-        }
+        validateFolderName(name);
         Long exists = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM conversation_folder WHERE tenant_id = ? AND user_id = ? AND LOWER(name) = LOWER(?)",
                 Long.class, TenantContext.getTenantId(), TenantContext.getUserId(), name);
@@ -328,9 +390,7 @@ public class ConversationController {
     @PatchMapping("/folders/{id}")
     public ApiResponse<Map<String, Object>> renameFolder(@PathVariable Long id, @RequestBody FolderReq req) {
         String name = req != null && req.getName() != null ? req.getName().trim() : "";
-        if (name.isEmpty() || name.length() > 32) {
-            throw new com.ragagent.common.BizException(400, "文件夹名称需为 1-32 个字符");
-        }
+        validateFolderName(name);
         int updated = jdbcTemplate.update(
                 "UPDATE conversation_folder SET name = ? WHERE id = ? AND tenant_id = ? AND user_id = ?",
                 name, id, TenantContext.getTenantId(), TenantContext.getUserId());
@@ -348,8 +408,8 @@ public class ConversationController {
         if (deleted == 0) {
             throw new com.ragagent.common.BizException(404, "文件夹不存在");
         }
-        jdbcTemplate.update("UPDATE conversation SET folder_id = NULL WHERE folder_id = ? AND user_id = ?",
-                id, TenantContext.getUserId());
+        jdbcTemplate.update("UPDATE conversation SET folder_id = NULL WHERE folder_id = ? AND tenant_id = ? AND user_id = ?",
+                id, TenantContext.getTenantId(), TenantContext.getUserId());
         return ApiResponse.ok(null);
     }
 
@@ -372,8 +432,8 @@ public class ConversationController {
                 throw new com.ragagent.common.BizException(404, "文件夹不存在");
             }
         }
-        jdbcTemplate.update("UPDATE conversation SET folder_id = ? WHERE id = ? AND user_id = ?",
-                folderId, id, TenantContext.getUserId());
+        jdbcTemplate.update("UPDATE conversation SET folder_id = ? WHERE id = ? AND tenant_id = ? AND user_id = ?",
+                folderId, id, TenantContext.getTenantId(), TenantContext.getUserId());
         conversation.setFolderId(folderId);
         return ApiResponse.ok(conversation);
     }
@@ -392,8 +452,11 @@ public class ConversationController {
         if (tag.length() > 16) {
             throw new com.ragagent.common.BizException(400, "标签不能超过 16 个字符");
         }
-        jdbcTemplate.update("UPDATE conversation SET tag = ? WHERE id = ? AND user_id = ?",
-                tag.isEmpty() ? null : tag, id, TenantContext.getUserId());
+        if (tag.contains("<") || tag.contains(">")) {
+            throw new com.ragagent.common.BizException(400, "标签不能包含 < 或 > 尖括号");
+        }
+        jdbcTemplate.update("UPDATE conversation SET tag = ? WHERE id = ? AND tenant_id = ? AND user_id = ?",
+                tag.isEmpty() ? null : tag, id, TenantContext.getTenantId(), TenantContext.getUserId());
         conversation.setTag(tag.isEmpty() ? null : tag);
         return ApiResponse.ok(conversation);
     }
@@ -421,6 +484,15 @@ public class ConversationController {
                     return m;
                 }, TenantContext.getTenantId(), TenantContext.getUserId(), "%" + keyword + "%");
         return ApiResponse.ok(rows);
+    }
+
+    private void validateFolderName(String name) {
+        if (name.isEmpty() || name.length() > 64) {
+            throw new com.ragagent.common.BizException(400, "文件夹名称需为 1-64 个字符");
+        }
+        if (name.contains("<") || name.contains(">")) {
+            throw new com.ragagent.common.BizException(400, "名称不能包含 < 或 > 尖括号");
+        }
     }
 
     private String snippet(String content, String keyword) {

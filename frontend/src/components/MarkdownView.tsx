@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { useWorkspaceStore } from "../stores/useWorkspaceStore";
 
 /* ---------------- 轻量语法高亮（P2-8）：纯 React 节点，无 dangerouslySetInnerHTML ---------------- */
 
@@ -100,6 +101,8 @@ function highlightCode(code: string, lang: string): React.ReactNode {
 }
 
 function CodeBlock({ code, lang }: { code: string; lang: string }) {
+  const language = useWorkspaceStore((s) => s.language);
+  const isEn = language === "en";
   const [copyState, setCopyState] = React.useState<"idle" | "copied" | "failed">("idle");
   const timerRef = React.useRef<number | null>(null);
 
@@ -154,11 +157,11 @@ function CodeBlock({ code, lang }: { code: string; lang: string }) {
           className={`text-[10px] px-2 py-0.5 rounded-md hover:bg-slate-500/20 transition-colors ${
             copyState === "failed" ? "text-red-500" : copyState === "copied" ? "text-emerald-500" : ""
           }`}
-          aria-label={copyState === "copied" ? "已复制代码块" : copyState === "failed" ? "复制失败" : "复制代码块"}
+          aria-label={copyState === "copied" ? (isEn ? "Code copied" : "已复制代码块") : copyState === "failed" ? (isEn ? "Copy failed" : "复制失败") : (isEn ? "Copy code block" : "复制代码块")}
           aria-live="polite"
-          title={copyState === "failed" ? "复制失败，请手动选中代码复制" : "复制代码块内容"}
+          title={copyState === "failed" ? (isEn ? "Copy failed, select and copy manually" : "复制失败，请手动选中代码复制") : (isEn ? "Copy code block" : "复制代码块内容")}
         >
-          {copyState === "copied" ? "已复制 ✓" : copyState === "failed" ? "复制失败" : "复制"}
+          {copyState === "copied" ? (isEn ? "Copied ✓" : "已复制 ✓") : copyState === "failed" ? (isEn ? "Failed" : "复制失败") : (isEn ? "Copy" : "复制")}
         </button>
       </div>
       <pre className="p-3 overflow-x-auto text-xs font-mono leading-relaxed">

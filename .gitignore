@@ -27,3 +27,8 @@ Thumbs.db
 .claude/
 .qoder-credits/
 frontend/tsconfig.tsbuildinfo
+
+# WorkBuddy workspace internals & local QA deliverables
+.workbuddy/
+.workbuddy-ai/
+deliverables/

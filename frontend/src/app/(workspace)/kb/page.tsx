@@ -5,6 +5,7 @@ import {
   ArrowRightLeft,
   BookOpen,
   Check,
+  Copy,
   Download,
   ExternalLink,
   Eye,
@@ -18,8 +19,9 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { api, DocumentChunk, fetchDocumentBlob, KbDocument, KnowledgeBase } from "../../../lib/api";
+import { api, DeletionImpact, DocumentChunk, fetchDocumentBlob, KbDocument, KnowledgeBase } from "../../../lib/api";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
+import { AsyncListState } from "../../../components/AsyncListState";
 import { MarkdownView } from "../../../components/MarkdownView";
 import { formatExportTime, localDateStamp, localTimezoneLabel } from "../../../lib/time";
 import { csvLine } from "../../../lib/csv";
@@ -39,10 +41,12 @@ export default function KnowledgeBasePage() {
     setSidebarOpen,
     showToast,
     loadKnowledgeBases,
+    patchConversationKb,
   } = useWorkspaceStore();
   const isViewer = tenantRole === "VIEWER";
 
   const [docs, setDocs] = useState<KbDocument[]>([]);
+  const [docsError, setDocsError] = useState<string | null>(null);
 
   const [newKbName, setNewKbName] = useState("");
   const [newKbDesc, setNewKbDesc] = useState("");
@@ -81,6 +85,10 @@ export default function KnowledgeBasePage() {
 
   // B-12：删除确认
   const [deleteKbTarget, setDeleteKbTarget] = useState<{ id: number; name: string } | null>(null);
+  const [kbImpact, setKbImpact] = useState<DeletionImpact | null>(null);
+  const [kbImpactLoading, setKbImpactLoading] = useState(false);
+  const [kbImpactFailed, setKbImpactFailed] = useState(false);
+  const [copiedChunkId, setCopiedChunkId] = useState<number | null>(null);
   const [deleteDocTarget, setDeleteDocTarget] = useState<{ id: number; name: string } | null>(null);
 
   // 文档筛选与批量操作（运维治理）
@@ -180,15 +188,17 @@ export default function KnowledgeBasePage() {
     try {
       const list = await api.listDocs(kbId);
       docsLoadFailedRef.current = false;
+      setDocsError(null);
       setDocs(list);
       setDocsLoaded(true);
       setDocsKbId(kbId);
     } catch (err) {
-      setDocs([]);
-      // L-9：加载失败给出统一可见提示；轮询期间只提示一次，避免 toast 刷屏
+      // P2-02：加载失败保留旧列表与统计，绝不把 12 篇文档变成「暂无文档」
+      const msg = err instanceof Error ? err.message : "加载文档列表失败";
+      setDocsError(msg);
       if (!docsLoadFailedRef.current) {
         docsLoadFailedRef.current = true;
-        showToast(err instanceof Error ? err.message : "加载文档列表失败");
+        showToast(msg, "error");
       }
     } finally {
       setDocsLoading(false);
@@ -198,6 +208,7 @@ export default function KnowledgeBasePage() {
   useEffect(() => {
     setDocsLoaded(false);
     setDocsKbId(null);
+    setDocsError(null);
     // B12：切换知识库时立即清空旧文档列表，避免新库统计/列表短暂显示上一个库的内容
     setDocs([]);
     setSelectedDocIds([]);
@@ -668,24 +679,52 @@ export default function KnowledgeBasePage() {
     await processFiles(files);
   }
 
+  function openDeleteKbConfirm(kb: { id: number; name: string }) {
+    setDeleteKbTarget(kb);
+    setKbImpact(null);
+    setKbImpactFailed(false);
+    setKbImpactLoading(true);
+    api
+      .getKbDeletionImpact(kb.id)
+      .then((impact) => {
+        setKbImpact(impact);
+        setKbImpactLoading(false);
+      })
+      .catch(() => {
+        setKbImpactFailed(true);
+        setKbImpactLoading(false);
+      });
+  }
+
   async function handleConfirmDeleteKb() {
     if (!deleteKbTarget || deleteKbBusy) return;
     const { id, name } = deleteKbTarget;
     setDeleteKbBusy(true);
     const controller = new AbortController();
     try {
-      // 删除超时 15 秒：避免慢网络下无响应一直停留在禁用状态（B-4）
-      await api.deleteKnowledgeBase(id, { signal: controller.signal, timeoutMs: 15000 });
+      // 删除超时 60 秒（默认）：后端需要解绑会话与清理本库评估，15s 容易误超时
+      const res = await api.deleteKnowledgeBase(id, { signal: controller.signal, timeoutMs: 60_000 });
       const remaining = knowledgeBases.filter((k) => k.id !== id);
       setKnowledgeBases(remaining);
+      // 同步 store 中绑定到该库的会话（后端解绑保留会话），避免侧边栏仍显示已删除知识库
+      const state = useWorkspaceStore.getState();
+      state.conversations
+        .filter((c) => c.kbId === id)
+        .forEach((c) => patchConversationKb(c.id, null));
       if (selectedKbId === id) {
         setSelectedKbId(remaining.length > 0 ? remaining[0].id : null);
         setDocs([]);
       }
       setDeleteKbTarget(null);
-      showToast(`知识库「${name}」已删除`, "success");
+      const unbound = res && typeof res.unboundConversations === "number" ? res.unboundConversations : null;
+      const deletedEvals = res && typeof res.deletedEvaluations === "number" ? res.deletedEvaluations : null;
+      const extra =
+        unbound !== null || deletedEvals !== null
+          ? `（已解绑 ${unbound ?? kbImpact?.conversations ?? 0} 个会话，清理 ${deletedEvals ?? kbImpact?.evaluations ?? 0} 条本库评估）`
+          : "";
+      showToast(`知识库「${name}」已删除${extra}`, "success");
     } catch (err) {
-      setDeleteKbTarget(null);
+      // 删除失败保留确认弹窗，便于用户看到原因后重试
       showToast(err instanceof Error ? err.message : "删除知识库失败，请稍后重试", "error");
     } finally {
       setDeleteKbBusy(false);
@@ -748,8 +787,17 @@ export default function KnowledgeBasePage() {
   }
 
   async function handleSaveDocRename(docId: number) {
-    const trimmed = editingDocName.trim();
-    if (!trimmed) {
+    const targetDoc = docs.find((d) => d.id === docId);
+    const oldName = targetDoc?.fileName ?? "";
+    const lockedExt = oldName.includes(".") ? oldName.slice(oldName.lastIndexOf(".") + 1).toLowerCase() : "";
+    const rawInput = editingDocName.trim();
+    // 扩展名锁定：输入框只编辑主文件名，后缀由系统自动拼接，避免误改格式导致 400
+    const baseName =
+      lockedExt && rawInput.toLowerCase().endsWith(`.${lockedExt}`)
+        ? rawInput.slice(0, rawInput.length - lockedExt.length - 1)
+        : rawInput;
+    const trimmed = lockedExt ? `${baseName}.${lockedExt}` : baseName;
+    if (!baseName) {
       setDocRenameError("文档名称不能为空");
       showToast("文档名称不能为空", "error");
       return;
@@ -759,10 +807,9 @@ export default function KnowledgeBasePage() {
       showToast("文档名称不能包含路径字符（/、\\、..）", "error");
       return;
     }
-    const ext = trimmed.includes(".") ? trimmed.slice(trimmed.lastIndexOf(".") + 1).toLowerCase() : "";
-    if (!ALLOWED_EXTS.includes(ext)) {
-      setDocRenameError("文档名称需保留支持的文件扩展名（pdf/docx/txt/md/csv/json）");
-      showToast("文档名称需保留支持的文件扩展名（pdf/docx/txt/md/csv/json）", "error");
+    if (trimmed.includes("<") || trimmed.includes(">")) {
+      setDocRenameError("文档名称不能包含 < 或 > 尖括号");
+      showToast("文档名称不能包含 < 或 > 尖括号", "error");
       return;
     }
     if (!selectedKbId) return;
@@ -1275,7 +1322,7 @@ export default function KnowledgeBasePage() {
                           type="button"
                           onClick={() => {
                             if (isViewer) return;
-                            setDeleteKbTarget({ id: kb.id, name: kb.name });
+                            openDeleteKbConfirm(kb);
                           }}
                           disabled={isViewer}
                           className="p-1 rounded-lg hover:bg-[#DC2626]/15 text-slate-400 hover:text-[#DC2626] transition-all disabled:opacity-30 disabled:cursor-not-allowed"
@@ -1465,23 +1512,33 @@ export default function KnowledgeBasePage() {
               <div className={`p-6 rounded-2xl border text-xs text-center ${cardBg} ${subtleText}`}>
                 请先在左侧选择或创建一个知识库
               </div>
-            ) : docsLoading && !docsLoaded && docs.length === 0 ? (
-              <div className="space-y-2" aria-busy="true" aria-label="加载文档列表">
-                {[0, 1, 2].map((i) => (
-                  <div key={i} className={`h-16 rounded-xl border animate-pulse ${cardBg}`} />
-                ))}
-              </div>
-            ) : docs.length === 0 ? (
-              <div className={`p-6 rounded-2xl border text-xs text-center ${cardBg} ${subtleText}`}>
-                暂无文档，上传后将自动分块并构建向量索引
-              </div>
-            ) : filteredDocs.length === 0 ? (
-              <div className={`p-6 rounded-2xl border text-xs text-center ${cardBg} ${subtleText}`}>
-                {docKeyword.trim()
-                  ? `没有匹配「${docKeyword.trim()}」的文档`
-                  : `「${docFilter === "PROCESSING" ? "处理中" : docFilter === "READY" ? "已就绪" : "失败"}」状态下暂无文档`}
-              </div>
             ) : (
+              <AsyncListState
+                loading={docsLoading}
+                error={docsError}
+                hasData={docs.length > 0}
+                isEmpty={docs.length === 0}
+                onRetry={() => selectedKbId && loadDocs(selectedKbId)}
+                loadingNode={
+                  <div className="space-y-2" aria-busy="true" aria-label="加载文档列表">
+                    {[0, 1, 2].map((i) => (
+                      <div key={i} className={`h-16 rounded-xl border animate-pulse ${cardBg}`} />
+                    ))}
+                  </div>
+                }
+                emptyNode={
+                  <div className={`p-6 rounded-2xl border text-xs text-center ${cardBg} ${subtleText}`}>
+                    暂无文档，上传后将自动分块并构建向量索引
+                  </div>
+                }
+              >
+              {filteredDocs.length === 0 ? (
+                <div className={`p-6 rounded-2xl border text-xs text-center ${cardBg} ${subtleText}`}>
+                  {docKeyword.trim()
+                    ? `没有匹配「${docKeyword.trim()}」的文档`
+                    : `「${docFilter === "PROCESSING" ? "处理中" : docFilter === "READY" ? "已就绪" : "失败"}」状态下暂无文档`}
+                </div>
+              ) : (
               <div className="space-y-2">
                 {filteredDocs.map((doc) => {
                   const isEditingDoc = editingDocId === doc.id;
@@ -1511,26 +1568,37 @@ export default function KnowledgeBasePage() {
                         <div className="min-w-0 flex-1">
                           {isEditingDoc ? (
                             <div className="space-y-1">
-                              <input
-                                autoFocus
-                                value={editingDocName}
-                                onChange={(e) => {
-                                  setEditingDocName(e.target.value);
-                                  if (docRenameError) setDocRenameError("");
-                                }}
-                                onClick={(e) => e.stopPropagation()}
-                                onKeyDown={(e) => {
-                                  if (e.key === "Enter") handleSaveDocRename(doc.id);
-                                  if (e.key === "Escape") {
-                                    setEditingDocId(null);
-                                    setDocRenameError("");
-                                  }
-                                }}
-                                placeholder="文档名称（需保留扩展名）"
-                                className={`w-full bg-transparent outline-none text-xs border-b ${
-                                  docRenameError ? "border-[#DC2626]" : "border-[#2563EB]"
-                                }`}
-                              />
+                              <div className="flex items-center">
+                                <input
+                                  autoFocus
+                                  value={editingDocName}
+                                  onChange={(e) => {
+                                    setEditingDocName(e.target.value);
+                                    if (docRenameError) setDocRenameError("");
+                                  }}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter") handleSaveDocRename(doc.id);
+                                    if (e.key === "Escape") {
+                                      setEditingDocId(null);
+                                      setDocRenameError("");
+                                    }
+                                  }}
+                                  placeholder="文档名称"
+                                  aria-label="文档名称（扩展名不可修改）"
+                                  className={`flex-1 min-w-0 bg-transparent outline-none text-xs border-b ${
+                                    docRenameError ? "border-[#DC2626]" : "border-[#2563EB]"
+                                  }`}
+                                />
+                                {doc.fileName.includes(".") && (
+                                  <span className={`text-xs font-mono px-1 border-b border-slate-400/60 ${subtleText}`}>
+                                    {doc.fileName.slice(doc.fileName.lastIndexOf("."))}
+                                  </span>
+                                )}
+                              </div>
+                              <p className={`text-[10px] ${subtleText}`}>
+                                文件扩展名已锁定，不可修改格式
+                              </p>
                               {docRenameError && (
                                 <p role="alert" className="text-[10px] text-[#DC2626]">
                                   {docRenameError}
@@ -1691,7 +1759,11 @@ export default function KnowledgeBasePage() {
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setEditingDocId(doc.id);
-                                  setEditingDocName(doc.fileName);
+                                  setEditingDocName(
+                                    doc.fileName.includes(".")
+                                      ? doc.fileName.slice(0, doc.fileName.lastIndexOf("."))
+                                      : doc.fileName
+                                  );
                                   setDocRenameError("");
                                 }}
                                 className="p-1.5 rounded-lg hover:bg-slate-500/15 text-slate-400 hover:text-[#2563EB] transition-colors"
@@ -1720,6 +1792,8 @@ export default function KnowledgeBasePage() {
                   );
                 })}
               </div>
+              )}
+              </AsyncListState>
             )}
           </div>
         </div>
@@ -1786,8 +1860,28 @@ export default function KnowledgeBasePage() {
                     darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"
                   }`}
                 >
-                  <div className="flex items-center justify-between font-medium text-[#2563EB] tabular-nums">
-                    <span>{`第 ${(chunk.chunkIndex ?? idx) + 1} 块`}</span>
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-medium text-[#2563EB] tabular-nums">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span>{`第 ${(chunk.chunkIndex ?? idx) + 1} 块`}</span>
+                      <code className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${darkMode ? "bg-slate-800 text-slate-300" : "bg-slate-100 text-slate-600"}`} data-no-i18n>
+                        {`ID #${chunk.id}`}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(String(chunk.id)).then(() => {
+                            setCopiedChunkId(chunk.id);
+                            setTimeout(() => setCopiedChunkId((cur) => (cur === chunk.id ? null : cur)), 1500);
+                          }).catch(() => showToast("复制失败，请手动选中复制", "error"));
+                        }}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] border border-blue-500/30 hover:bg-blue-500/10"
+                        aria-label={`复制分块全局 ID ${chunk.id}`}
+                        title="全局分块 ID，可用于评估标注与回归用例"
+                      >
+                        {copiedChunkId === chunk.id ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                        <span>{copiedChunkId === chunk.id ? "已复制" : "复制 ID"}</span>
+                      </button>
+                    </div>
                     <span className={`text-[10px] font-normal ${subtleText}`}>
                       {`${chunk.content.length} 字符 · 约 ${Math.ceil(chunk.content.length / 2)} tokens`}
                     </span>
@@ -2009,16 +2103,35 @@ export default function KnowledgeBasePage() {
       <ConfirmDialog
         open={deleteKbTarget != null}
         title="删除知识库"
-        description={`将删除知识库「${deleteKbTarget?.name ?? ""}」及其全部文档、分块与向量索引，此操作不可恢复。`}
+        description={`将永久删除知识库「${deleteKbTarget?.name ?? ""}」及其全部文档、分块与向量索引，此操作不可恢复。`}
         confirmLabel="永久删除"
         danger
         requireText={deleteKbTarget?.name}
         busy={deleteKbBusy}
+        busyLabel="删除中…"
         onConfirm={handleConfirmDeleteKb}
         onCancel={() => {
           if (!deleteKbBusy) setDeleteKbTarget(null);
         }}
-      />
+      >
+        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs space-y-1.5 text-left">
+          <p className="font-medium">关联数据去向说明：</p>
+          <ul className="list-disc pl-4 space-y-0.5 text-slate-600 dark:text-slate-300">
+            <li>关联会话不会被删除，将自动解除与本知识库的绑定并保留聊天记录，删除后可继续提问。</li>
+            <li>本知识库专属的评估用例与评估批次记录将一并清理。</li>
+            <li>历史链路记录（Traces）会保留并自动解绑本知识库，按保留期策略到期清理。</li>
+          </ul>
+          {kbImpactLoading ? (
+            <p className="text-slate-500 dark:text-slate-400">正在统计关联数据…</p>
+          ) : kbImpact ? (
+            <p className="font-medium text-amber-800 dark:text-amber-200 tabular-nums">
+              {`当前关联：${kbImpact.conversations ?? 0} 个会话 · ${kbImpact.evaluations ?? 0} 条评估 · ${kbImpact.batches ?? 0} 个评估批次 · ${kbImpact.traces ?? 0} 条链路记录`}
+            </p>
+          ) : kbImpactFailed ? (
+            <p className="text-slate-500 dark:text-slate-400">关联统计加载失败，不影响删除确认</p>
+          ) : null}
+        </div>
+      </ConfirmDialog>
       <ConfirmDialog
         open={deleteDocTarget != null}
         title="删除文档"

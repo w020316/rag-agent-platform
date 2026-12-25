@@ -4,6 +4,8 @@ import React, { useEffect, useState } from "react";
 import { Check, Copy, Crown, KeyRound, LogOut, Menu, Plus, ShieldCheck, Trash2, UserPlus, Users } from "lucide-react";
 import { api, TenantInvite, TenantMember, UserProfile } from "../../../lib/api";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
+import { AsyncListState } from "../../../components/AsyncListState";
+import { passwordStrengthError, PASSWORD_RULE_MESSAGE } from "../../../lib/validation";
 import { AVATAR_EMOJI, useWorkspaceStore } from "../../../stores/useWorkspaceStore";
 
 const ROLE_LABELS: Record<string, string> = {
@@ -41,6 +43,8 @@ export default function TeamPage() {
   const [invites, setInvites] = useState<TenantInvite[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [invitesLoading, setInvitesLoading] = useState(false);
+  const [invitesError, setInvitesError] = useState<string | null>(null);
 
   const [showInviteForm, setShowInviteForm] = useState(false);
   const [inviteRole, setInviteRole] = useState("MEMBER");
@@ -92,29 +96,49 @@ export default function TeamPage() {
   async function loadAll() {
     setLoading(true);
     setError(null);
+    setInvitesError(null);
     try {
-      const [profile, memberPageRes, inviteList] = await Promise.all([
-        api.me(),
+      const profile = await api.me();
+      setMe(profile);
+      const canMgr = profile != null && (profile.role === "admin" || ["OWNER", "ADMIN"].includes(profile.tenantRole ?? ""));
+      if (canMgr) setInvitesLoading(true);
+      const [memberPageRes, inviteList] = await Promise.all([
         api.tenantMembers({
           q: appliedMemberQuery || undefined,
           page: memberPage,
           size: memberPageSize,
         }),
-        api.tenantInvites().catch(() => []),
+        canMgr ? api.tenantInvites() : Promise.resolve([]),
       ]);
-      setMe(profile);
       setMembers(Array.isArray(memberPageRes?.items) ? memberPageRes.items : []);
       setMemberTotal(memberPageRes?.total ?? 0);
-      setInvites(Array.isArray(inviteList) ? inviteList : []);
+      if (canMgr) {
+        setInvites(Array.isArray(inviteList) ? inviteList : []);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "加载团队成员失败");
     } finally {
       setLoading(false);
+      setInvitesLoading(false);
+    }
+  }
+
+  async function loadInvitesOnly() {
+    if (!canManage) return;
+    setInvitesLoading(true);
+    setInvitesError(null);
+    try {
+      const list = await api.tenantInvites();
+      setInvites(Array.isArray(list) ? list : []);
+    } catch (err) {
+      setInvitesError(err instanceof Error ? err.message : "加载失败");
+    } finally {
+      setInvitesLoading(false);
     }
   }
 
   useEffect(() => {
-    loadAll();
+    void loadAll();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [appliedMemberQuery, memberPage]);
 
@@ -181,9 +205,13 @@ export default function TeamPage() {
       }
       const emailNotice = res.emailSent
         ? `邀请邮件已发送至 ${res.email ?? email}`
+        : res.emailQueued
+        ? (res.emailNotice ?? "邀请邮件已提交异步投递，请复制邀请链接备用")
         : (res.emailError ?? (email ? "邮件服务未配置或发送失败，请复制链接发给对方" : null));
       if (res.emailSent) {
         showToast(`邀请邮件已发送至 ${res.email ?? email}`, "success");
+      } else if (res.emailQueued) {
+        showToast(res.emailNotice ?? "邀请邮件已提交异步投递，请复制邀请链接备用", "info");
       } else if (email) {
         showToast(`邀请码已生成：${res.code}（${emailNotice ?? "请复制链接发给对方"}）`, res.mailAvailable === false ? "info" : res.emailError ? "error" : "success");
       } else {
@@ -259,12 +287,9 @@ export default function TeamPage() {
       setResetError("请输入新密码");
       return;
     }
-    if (resetPassword.length < 6) {
-      setResetError("新密码至少需要 6 个字符");
-      return;
-    }
-    if (!/[a-zA-Z]/.test(resetPassword) || !/\d/.test(resetPassword)) {
-      setResetError("新密码需同时包含字母和数字");
+    const pwdErr = passwordStrengthError(resetPassword);
+    if (pwdErr) {
+      setResetError(pwdErr);
       return;
     }
     setResetBusy(true);
@@ -516,6 +541,7 @@ export default function TeamPage() {
                   <option value={72} className="bg-slate-900 text-slate-100">3 天</option>
                   <option value={168} className="bg-slate-900 text-slate-100">7 天</option>
                 </select>
+                <span className={`block text-[10px] ${subtleText}`}>团队邀请有效期 1–168 小时（不支持永久）</span>
               </label>
               <label className="text-[11px] space-y-1 block">
                 <span className={subtleText}>备注（可选）</span>
@@ -661,10 +687,27 @@ export default function TeamPage() {
               </button>
             </form>
           </div>
-          {loading ? (
-            <p className={`text-xs py-4 text-center ${subtleText}`}>加载中...</p>
-          ) : (
-            <>
+          <AsyncListState
+            loading={loading}
+            error={error}
+            hasData={members.length > 0}
+            isEmpty={members.length === 0}
+            onRetry={() => void loadAll()}
+            emptyNode={
+              <div className={`py-6 text-center text-xs ${subtleText}`}>
+                <div>{appliedMemberQuery ? `未找到与「${appliedMemberQuery}」匹配的成员` : "暂无成员"}</div>
+                {appliedMemberQuery && (
+                  <button
+                    type="button"
+                    onClick={() => { setMemberQuery(""); setAppliedMemberQuery(""); setMemberPage(1); }}
+                    className="mt-2 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] hover:border-[#2563EB]"
+                  >
+                    清除搜索
+                  </button>
+                )}
+              </div>
+            }
+          >
             <p className={`sm:hidden text-[11px] ${subtleText}`}>左右滑动表格查看完整列</p>
             <div className="overflow-x-auto -mx-1 px-1">
               <table className="w-full min-w-[720px] text-left text-xs">
@@ -820,9 +863,8 @@ export default function TeamPage() {
                 </tbody>
               </table>
             </div>
-            </>
-          )}
-          {!loading && memberTotal > memberPageSize && (
+            </AsyncListState>
+          {memberTotal > memberPageSize && members.length > 0 && (
             <div className="flex items-center justify-between text-[11px]">
               <span className={subtleText}>
                 {`第 ${memberPage} / ${Math.max(1, Math.ceil(memberTotal / memberPageSize))} 页 · 共 ${memberTotal} 人`}
@@ -869,9 +911,15 @@ export default function TeamPage() {
             <p className={`text-[11px] ${subtleText}`}>
               复制邀请链接发给同事，对方通过链接注册后自动加入当前租户；邀请码一次性使用。
             </p>
-            {invites.length === 0 ? (
-              <p className={`text-xs py-3 text-center ${subtleText}`}>暂无有效邀请码</p>
-            ) : (
+            <AsyncListState
+              loading={invitesLoading}
+              error={invitesError}
+              hasData={invites.length > 0}
+              isEmpty={invites.length === 0}
+              onRetry={() => void loadInvitesOnly()}
+              compact
+              emptyNode={<p className={`text-xs py-3 text-center ${subtleText}`}>暂无有效邀请码</p>}
+            >
               <div className="space-y-2">
                 {invites.map((inv) => (
                   <div
@@ -920,7 +968,7 @@ export default function TeamPage() {
                   </div>
                 ))}
               </div>
-            )}
+            </AsyncListState>
           </section>
         )}
       </div>
@@ -931,7 +979,7 @@ export default function TeamPage() {
         description={`确定将「${roleTarget?.member.username ?? ""}」的团队角色从「${
           ROLE_LABELS[roleTarget?.member.tenantRole ?? ""] ?? roleTarget?.member.tenantRole ?? ""
         }」调整为「${ROLE_LABELS[roleTarget?.nextRole ?? ""] ?? roleTarget?.nextRole ?? ""}」吗？${
-          roleTarget?.nextRole === "VIEWER" ? "只读成员将无法创建或修改知识库、对话与工具。" : ""
+          roleTarget?.nextRole === "VIEWER" ? "只读成员无法修改知识库、文档、分享链接、团队成员、共享评估、工具配置或 API Key，但可正常提问并管理本人会话。" : ""
         }`}
         confirmLabel="确认调整"
         onConfirm={handleConfirmRoleChange}
@@ -994,7 +1042,7 @@ export default function TeamPage() {
               重置后该成员现有登录会话将全部失效，请通过安全渠道将新密码告知对方；对方登录后可在设置中自行修改。
             </p>
             <label className="text-[11px] space-y-1 block">
-              <span className={subtleText}>新密码（至少 6 位，需包含字母与数字）</span>
+              <span className={subtleText}>{PASSWORD_RULE_MESSAGE}</span>
               <input
                 type="password"
                 autoFocus
@@ -1004,8 +1052,8 @@ export default function TeamPage() {
                   setResetPassword(e.target.value);
                   if (resetError) setResetError(null);
                 }}
-                maxLength={64}
-                placeholder="输入新密码（至少 6 位，含字母和数字）"
+                maxLength={128}
+                placeholder={PASSWORD_RULE_MESSAGE}
                 className={`w-full px-3 py-2 text-sm rounded-xl bg-transparent border focus:outline-none ${
                   resetError
                     ? "border-[#DC2626] focus:border-[#DC2626]"

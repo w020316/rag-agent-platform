@@ -36,6 +36,9 @@ public class TenantController {
     private final org.springframework.beans.factory.ObjectProvider<org.springframework.mail.javamail.JavaMailSender> mailSenderProvider;
     private final org.springframework.security.crypto.password.PasswordEncoder passwordEncoder;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.ragagent.auth.PasswordResetMailer passwordResetMailer;
+
     @org.springframework.beans.factory.annotation.Value("${spring.mail.host:}")
     private String mailHost;
 
@@ -162,47 +165,37 @@ public class TenantController {
         auditService.log("TENANT_INVITE_CREATE", "TENANT_INVITE", id,
                 "生成邀请码（角色 " + role + "，有效期 " + hours + " 小时）");
 
-        // 缺失功能 #1：邮箱直发邀请。邮件未配置或发送失败时优雅回退到链接分享（emailSent=false）
+        // 邀请邮件改走有界线程池异步投递：接口立即返回邀请码与链接，不阻塞等待 SMTP 超时
         boolean emailSent = false;
+        boolean emailQueued = false;
         String emailError = null;
-        boolean mailConfigured = false;
-        boolean mailAvailable = false;
+        String emailNotice = null;
+        var mailSender = mailSenderProvider.getIfAvailable();
+        boolean mailConfigured = mailSender != null && mailHost != null && !mailHost.isBlank();
+        boolean mailAvailable = com.ragagent.auth.MailAvailability.isUsable(mailConfigured);
         if (email != null) {
-            var mailSender = mailSenderProvider.getIfAvailable();
-            mailConfigured = mailSender != null && mailHost != null && !mailHost.isBlank();
-            mailAvailable = com.ragagent.auth.MailAvailability.isUsable(mailConfigured);
-            if (mailConfigured && mailAvailable) {
+            if (mailConfigured && mailAvailable && passwordResetMailer != null) {
                 String inviteLink = publicUrl + "/register?invite=" + code;
+                String subject = "邀请加入 NexusRAG 团队";
+                String body = "你好！\n\n"
+                        + (note != null && !note.isEmpty() ? "备注：" + note + "\n" : "")
+                        + "请通过以下链接注册并加入团队（邀请码 " + code + "，"
+                        + role + " 角色，" + hours + " 小时内有效，一次性使用）：\n"
+                        + inviteLink + "\n\n"
+                        + "打开链接后邀请码会自动带入注册页，设置用户名密码即完成加入。";
                 try {
-                    org.springframework.mail.SimpleMailMessage mail = new org.springframework.mail.SimpleMailMessage();
-                    mail.setTo(email);
-                    mail.setSubject("邀请加入 NexusRAG 团队");
-                    mail.setText("你好！\n\n"
-                            + (note != null && !note.isEmpty() ? "备注：" + note + "\n" : "")
-                            + "请通过以下链接注册并加入团队（邀请码 " + code + "，"
-                            + role + " 角色，" + hours + " 小时内有效，一次性使用）：\n"
-                            + inviteLink + "\n\n"
-                            + "打开链接后邀请码会自动带入注册页，设置用户名密码即完成加入。");
-                    mailSender.send(mail);
-                    emailSent = true;
-                    com.ragagent.auth.MailAvailability.markSuccess();
+                    passwordResetMailer.sendSimpleMailAsync(email, subject, body);
+                    emailQueued = true;
+                    emailNotice = "邀请邮件已提交异步投递，若未收到请复制邀请链接发送给成员";
                 } catch (Exception e) {
-                    // 发送失败不阻断邀请创建，前端提示改走链接分享；记录原因便于诊断 SMTP 配置
-                    log.warn("邀请邮件发送失败 email={} code={} err={}", email, code, e.getMessage());
-                    com.ragagent.auth.MailAvailability.markFailure();
-                    emailError = "邮件发送失败（SMTP 不可用或超时），请复制邀请链接发送给成员";
+                    log.warn("邀请邮件异步提交失败: {}", e.getMessage());
+                    emailError = "邀请邮件提交失败，已生成邀请码，请复制邀请链接发送给成员";
                 }
             } else if (mailConfigured) {
-                // 近期已确认 SMTP 不可用：直接快速回退，避免每次生成邀请都阻塞等待超时
                 emailError = "邮件服务当前暂不可用，已生成邀请码，请复制邀请链接发送给成员";
             } else {
                 emailError = "当前未配置邮件服务，已生成邀请码，请复制邀请链接发送给成员";
             }
-        }
-        if (!mailConfigured) {
-            var mailSender = mailSenderProvider.getIfAvailable();
-            mailConfigured = mailSender != null && mailHost != null && !mailHost.isBlank();
-            mailAvailable = com.ragagent.auth.MailAvailability.isUsable(mailConfigured);
         }
 
         Map<String, Object> data = new LinkedHashMap<>();
@@ -214,7 +207,9 @@ public class TenantController {
         data.put("department", department);
         data.put("email", email);
         data.put("emailSent", emailSent);
+        data.put("emailQueued", emailQueued);
         data.put("emailError", emailError);
+        data.put("emailNotice", emailNotice);
         data.put("mailConfigured", mailConfigured);
         data.put("mailAvailable", mailAvailable);
         return ApiResponse.ok(data);
@@ -223,6 +218,7 @@ public class TenantController {
     /** 邮件服务状态：前端在邀请前即可提示是否支持邮件直发，默认引导复制邀请链接 */
     @GetMapping("/mail-status")
     public ApiResponse<Map<String, Object>> mailStatus() {
+        requireManager();
         var mailSender = mailSenderProvider.getIfAvailable();
         boolean configured = mailSender != null && mailHost != null && !mailHost.isBlank();
         boolean available = com.ragagent.auth.MailAvailability.isUsable(configured);
@@ -328,6 +324,9 @@ public class TenantController {
         SysUser target = userMapper.selectById(id);
         if (target == null || !TenantContext.getTenantId().equals(target.getTenantId())) {
             throw new BizException(404, "成员不存在或不属于当前租户");
+        }
+        if ("admin".equalsIgnoreCase(target.getRole()) && !principal.isAdmin()) {
+            throw new BizException(403, "仅平台超级管理员可以重置管理员账号密码");
         }
         if ("OWNER".equalsIgnoreCase(target.getTenantRole()) && !principal.isTenantOwner()) {
             throw new BizException(403, "只有租户所有者可以重置所有者密码");
