@@ -58,6 +58,8 @@ interface WorkspaceState {
   clearToast: () => void;
 
   setConversations: (conversations: Conversation[]) => void;
+  /** 新建/更新会话后乐观插入到列表顶部（去重），不触发 active 变更；与在途列表请求做版本保护 */
+  upsertConversation: (conversation: Conversation) => void;
   patchConversationKb: (id: number, kbId: number | null) => void;
   setActiveConversationId: (id: number | null) => void;
   loadConversations: (force?: boolean) => Promise<void>;
@@ -109,6 +111,11 @@ export const AVATAR_EMOJI: Record<string, string> = {
 };
 
 let conversationsInFlight: Promise<void> | null = null;
+let conversationsForceInFlight: Promise<void> | null = null;
+let conversationsRequestSeq = 0;
+let conversationsAppliedSeq = 0;
+/** 本地会话结构变更版本：在途请求期间若发生过新建/本地增删，响应不得直接覆盖掉新会话 */
+let conversationsLocalVersion = 0;
 let knowledgeBasesInFlight: Promise<void> | null = null;
 const META_TTL_MS = 20_000;
 
@@ -178,7 +185,18 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
   clearToast: () => set({ toast: null }),
 
-  setConversations: (conversations) => set({ conversations }),
+  setConversations: (conversations) => {
+    conversationsLocalVersion += 1;
+    set({ conversations });
+  },
+  upsertConversation: (conversation) => {
+    if (!conversation || conversation.id == null) return;
+    conversationsLocalVersion += 1;
+    set((state) => {
+      const rest = state.conversations.filter((c) => c.id !== conversation.id);
+      return { conversations: [conversation, ...rest] };
+    });
+  },
   patchConversationKb: (id, kbId) =>
     set((state) => ({
       conversations: state.conversations.map((c) => (c.id === id ? { ...c, kbId } : c)),
@@ -201,29 +219,64 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     if (!force && get().conversationsLoaded && Date.now() - get().conversationsLastLoadedAt < META_TTL_MS) {
       return Promise.resolve();
     }
-    if (conversationsInFlight) return conversationsInFlight;
+    if (conversationsInFlight) {
+      if (!force) return conversationsInFlight;
+      // force=true 不复用旧快照的在途 Promise：等待其结束后重新拉取（合并排队，避免重复并发）
+      if (conversationsForceInFlight) return conversationsForceInFlight;
+      const run = async () => {
+        try {
+          await conversationsInFlight;
+        } catch {
+          // 旧请求失败不阻塞强制刷新
+        }
+        await get().loadConversations(true);
+      };
+      const task = run();
+      conversationsForceInFlight = task;
+      void task.finally(() => {
+        if (conversationsForceInFlight === task) conversationsForceInFlight = null;
+      });
+      return task;
+    }
     if (force) invalidateApiCache("/api/conversations");
+    const requestId = ++conversationsRequestSeq;
+    const localVersionAtStart = conversationsLocalVersion;
     set({ conversationsLoading: true, conversationsError: null });
-    conversationsInFlight = api
+    const promise = api
       .listConversations()
       .then((list) => {
-        set({
-          conversations: Array.isArray(list) ? list : [],
-          conversationsLoading: false,
-          conversationsLoaded: true,
-          conversationsError: null,
-          conversationsLastLoadedAt: Date.now(),
+        // 最新请求优先：迟到的旧响应不覆盖已写入的新数据；已登出时不回填
+        if (requestId < conversationsAppliedSeq) return;
+        if (typeof window !== "undefined" && !get().username && !localStorage.getItem("nexusrag_user")) return;
+        conversationsAppliedSeq = requestId;
+        const serverList = Array.isArray(list) ? list : [];
+        set((state) => {
+          const serverIds = new Set(serverList.map((c) => c.id));
+          // 请求发起后本地新增（如刚创建并乐观插入的会话）在快照中尚未包含时保留在列表顶部
+          const preservedLocal =
+            localVersionAtStart !== conversationsLocalVersion
+              ? state.conversations.filter((c) => !serverIds.has(c.id))
+              : [];
+          return {
+            conversations: [...preservedLocal, ...serverList],
+            conversationsLoading: false,
+            conversationsLoaded: true,
+            conversationsError: null,
+            conversationsLastLoadedAt: Date.now(),
+          };
         });
       })
       .catch((err) => {
+        if (requestId < conversationsAppliedSeq) return;
         const message = err instanceof Error && err.message ? err.message : "加载对话列表失败";
         set({ conversationsLoading: false, conversationsError: message });
         get().showToast(message);
       })
       .finally(() => {
-        conversationsInFlight = null;
+        if (conversationsInFlight === promise) conversationsInFlight = null;
       });
-    return conversationsInFlight;
+    conversationsInFlight = promise;
+    return promise;
   },
 
   setKnowledgeBases: (knowledgeBases) => set({ knowledgeBases }),
@@ -276,6 +329,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   setStreaming: (streaming) => set({ streaming }),
   logout: async () => {
+    conversationsLocalVersion += 1;
+    conversationsAppliedSeq = conversationsRequestSeq;
     // 先同步清理本地凭证：登录页会读取这些键判断是否已登录，必须先于路由跳转完成
     if (typeof window !== "undefined") {
       localStorage.removeItem("nexusrag_token");

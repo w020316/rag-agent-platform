@@ -1,20 +1,24 @@
 "use client";
 
 import React from "react";
-import { SUPPORT_EMAIL, FEEDBACK_ISSUES_URL } from "../lib/support";
+import { SUPPORT_EMAIL, FEEDBACK_ISSUES_URL, SUPPORT_EMAIL_FALLBACK } from "../lib/support";
 
-/** 统一官方支持/反馈渠道：优先真实配置的邮箱 + GitHub Issues + 站内管理员通道，不展示未注册域名邮箱 */
+/** 统一官方支持/反馈渠道：配置了真实邮箱则优先展示 mailto，未配置时如实给出友好替代渠道，绝不虚构邮箱 */
 export function SupportLinks({ isEn = false, compact = false }: { isEn?: boolean; compact?: boolean }) {
   const textCls = "text-xs leading-relaxed space-y-1.5";
   return (
     <div className={textCls}>
       <ul className="list-disc list-inside space-y-1">
-        {SUPPORT_EMAIL && (
+        {SUPPORT_EMAIL ? (
           <li>
             {isEn ? "Email support: " : "邮件支持："}
             <a href={`mailto:${SUPPORT_EMAIL}`} className="text-[#2563EB] hover:underline ml-1">
               {SUPPORT_EMAIL}
             </a>
+          </li>
+        ) : (
+          <li className="text-slate-600 dark:text-slate-300">
+            {isEn ? SUPPORT_EMAIL_FALLBACK.en : SUPPORT_EMAIL_FALLBACK.zh}
           </li>
         )}
         <li>
@@ -31,8 +35,8 @@ export function SupportLinks({ isEn = false, compact = false }: { isEn?: boolean
         {!SUPPORT_EMAIL && !compact && (
           <li className="text-slate-500 dark:text-slate-400">
             {isEn
-              ? "Dedicated support email is not configured for this deployment. You can also contact your team owner/administrator inside the workspace."
-              : "当前部署未单独配置支持邮箱，你也可以直接联系站内团队所有者/管理员协助处理。"}
+              ? "You can also contact your team owner/administrator in Team page (workspace member management) for account or password help."
+              : "账号或密码协助也可直接联系「团队成员」页的团队所有者/管理员处理。"}
           </li>
         )}
       </ul>

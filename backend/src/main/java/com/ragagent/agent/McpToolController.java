@@ -33,12 +33,20 @@ public class McpToolController {
         @NotBlank(message = "工具端点 URL 不能为空")
         private String endpointUrl;
         private String method = "POST";
-        /** 自定义请求头（含鉴权头，如 Authorization），键值对形式（M-11） */
+        /** 自定义请求头（含鉴权头，如 Authorization），键值对形式（M-11）；回显时敏感值已掩码 */
         private Map<String, String> headers;
         /** 调用超时时间（毫秒），1000~60000，默认 10000 */
         private Integer timeoutMs;
         /** 参数 Schema（JSON Schema 格式 JSON 对象文本），描述工具入参定义 */
         private String inputSchema;
+        /** 传输方式（MF-3）：http / streamable_http / sse / stdio，默认 http */
+        private String transport;
+        /** 远端 MCP 工具真实名称（多工具端点） */
+        private String remoteToolName;
+        /** stdio 启动命令（仅 transport=stdio） */
+        private String command;
+        /** stdio 启动参数（仅 transport=stdio） */
+        private List<String> args;
     }
 
     @Data
@@ -55,21 +63,18 @@ public class McpToolController {
 
     @GetMapping
     public ApiResponse<List<McpToolRegistry.McpToolDefinition>> list() {
-        // C-13：工具列表按租户隔离
-        return ApiResponse.ok(mcpToolRegistry.listTools(TenantContext.getTenantId()));
+        // C-13：工具列表按租户隔离；敏感鉴权头掩码后回显
+        return ApiResponse.ok(mcpToolRegistry.listToolsPublic(TenantContext.getTenantId()));
     }
 
     @PostMapping
     public ApiResponse<McpToolRegistry.McpToolDefinition> register(@Valid @RequestBody RegisterMcpToolReq req) {
         Long tenantId = TenantContext.getTenantId();
-        mcpToolRegistry.registerTool(tenantId, req.getName(), req.getDescription(), req.getEndpointUrl(),
-                req.getMethod(), req.getHeaders(), req.getTimeoutMs(), req.getInputSchema());
-        McpToolRegistry.McpToolDefinition created = mcpToolRegistry.getTool(tenantId, req.getName());
-        if (created == null) {
-            throw new BizException(500, "注册成功但读取工具信息失败，请刷新列表");
-        }
-        audit("MCP_TOOL_CREATE", created.getName(), "注册 MCP 工具「" + created.getName() + "」");
-        return ApiResponse.ok(created);
+        McpToolRegistry.McpToolDefinition saved = mcpToolRegistry.registerTool(tenantId, req.getName(),
+                req.getDescription(), req.getEndpointUrl(), req.getMethod(), req.getHeaders(), req.getTimeoutMs(),
+                req.getInputSchema(), req.getTransport(), req.getRemoteToolName(), req.getCommand(), req.getArgs());
+        audit("MCP_TOOL_CREATE", saved.getName(), "注册 MCP 工具「" + saved.getName() + "」");
+        return ApiResponse.ok(mcpToolRegistry.toPublicView(saved));
     }
 
     /** 编辑已注册工具（P2-7）：名称不可变，其余字段原地更新，避免注销重建 */
@@ -77,17 +82,19 @@ public class McpToolController {
     public ApiResponse<McpToolRegistry.McpToolDefinition> update(@PathVariable String name,
                                                                  @Valid @RequestBody RegisterMcpToolReq req) {
         Long tenantId = TenantContext.getTenantId();
-        if (mcpToolRegistry.getTool(tenantId, name) == null) {
+        McpToolRegistry.McpToolDefinition existing = mcpToolRegistry.getTool(tenantId, name);
+        if (existing == null) {
             throw new BizException(404, "MCP 工具不存在或无权限");
         }
         if (org.springframework.util.StringUtils.hasText(req.getName())
                 && !req.getName().trim().equalsIgnoreCase(name.trim())) {
             throw new BizException(400, "工具名称不支持修改，请保持原名称或注销后重新注册");
         }
-        mcpToolRegistry.registerTool(tenantId, name.trim(), req.getDescription(), req.getEndpointUrl(),
-                req.getMethod(), req.getHeaders(), req.getTimeoutMs(), req.getInputSchema());
+        McpToolRegistry.McpToolDefinition saved = mcpToolRegistry.registerTool(tenantId, name.trim(),
+                req.getDescription(), req.getEndpointUrl(), req.getMethod(), req.getHeaders(), req.getTimeoutMs(),
+                req.getInputSchema(), req.getTransport(), req.getRemoteToolName(), req.getCommand(), req.getArgs());
         audit("MCP_TOOL_UPDATE", name.trim(), "更新 MCP 工具「" + name.trim() + "」");
-        return ApiResponse.ok(mcpToolRegistry.getTool(tenantId, name));
+        return ApiResponse.ok(mcpToolRegistry.toPublicView(saved));
     }
 
     /** 启用/禁用工具（P2-7）：禁用后 Agent 不再加载或调用该工具 */
@@ -101,7 +108,7 @@ public class McpToolController {
         mcpToolRegistry.setEnabled(tenantId, name, req.getEnabled());
         String label = req.getEnabled() ? "启用" : "停用";
         audit("MCP_TOOL_TOGGLE", name.trim(), label + " MCP 工具「" + name.trim() + "」");
-        return ApiResponse.ok(mcpToolRegistry.getTool(tenantId, name));
+        return ApiResponse.ok(mcpToolRegistry.toPublicView(mcpToolRegistry.getTool(tenantId, name)));
     }
 
     @PostMapping("/{name}/test")

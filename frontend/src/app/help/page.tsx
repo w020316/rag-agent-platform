@@ -6,6 +6,7 @@ import { BookOpen, CircleHelp, Code2, MessageSquare, Rocket, Search, ThumbsDown,
 import { loadStoredTheme, resolveDark, useWorkspaceStore, loadStoredLanguage } from "../../stores/useWorkspaceStore";
 import { MarkdownView } from "../../components/MarkdownView";
 import { SupportLinks } from "../../components/SupportLinks";
+import { OpenApiDocs } from "../../components/OpenApiDocs";
 import { SUPPORT_EMAIL } from "../../lib/support";
 
 interface FaqItem {
@@ -142,6 +143,26 @@ const FAQ: FaqItem[] = [
     en: {
       q: "What does \"upstream model rate-limited\" mean?",
       a: "The model service has a per-minute (RPM) quota, more likely hit during large-document indexing. The system retries with backoff and fails over to backup providers; retry later, and if it persists ask an admin to check the model quota.",
+    },
+  },
+  {
+    zh: {
+      q: "语义重排（Reranker）是否默认开启？词法兜底有什么区别？",
+      a: "当前部署默认未配置外部语义重排模型，检索调试与问答会使用「词法重叠兜底（lexicalFallback）」对候选分块做重排——它依据查询与分块的词项重叠度而非神经网络语义相似度，属于降级模式。管理员可在部署环境配置外部语义重排服务后启用；未配置时界面与首页均会如实标注，不会将词法兜底描述为神经语义重排。向量 + 全文两路混合检索与短编号完整词边界精确召回始终生效。",
+    },
+    en: {
+      q: "Is semantic reranking enabled by default? How does lexical fallback differ?",
+      a: "This deployment has no external semantic reranker configured by default, so retrieval debug and chat use lexical overlap fallback (lexicalFallback) to rerank candidates. It scores term overlap rather than neural semantic similarity and is a degraded mode. Admins can enable an external reranker via deployment configuration; until then the UI and landing page label it honestly as lexical fallback, not neural reranking. Two-way vector + full-text hybrid retrieval and exact word-boundary short-code recall remain active.",
+    },
+  },
+  {
+    zh: {
+      q: "页面提示「云端服务器正在唤醒」或加载较慢是什么原因？",
+      a: "托管免费实例在空闲后可能休眠，冷启动唤醒通常约需 2–4 分钟（最长等待约 5 分钟）。登录/找回密码页会自动探测并恢复；请勿重复提交或频繁刷新。当前未配置外部保活，因此不承诺 SLA 或常驻可用性；对可用性有要求时请升级实例或配置保活，并以业务侧健康检查为准。",
+    },
+    en: {
+      q: "Why do I see \"cloud server is waking up\" or slow first loads?",
+      a: "Free hosted instances may sleep when idle; a cold start usually takes about 2–4 minutes (up to ~5 minutes). Sign-in and password-recovery pages probe and resume automatically—avoid duplicate submissions or repeated refreshes. No external keep-alive is configured, so no SLA or always-on guarantee is offered; for production availability, upgrade the instance or configure keep-alive and monitor with health checks.",
     },
   },
 ];
@@ -510,6 +531,10 @@ export default function PublicHelpPage() {
               : "第三方系统可使用 API Key 调用平台能力。密钥在「个人中心 → API Key」创建，明文仅展示一次。"}
           </p>
           <MarkdownView content={isEn ? API_DOC_EN : API_DOC_ZH} />
+          {/* MF-8 / 4.5：完整开放 API 文档（Scope 映射、SSE 协议、限流/分页、OpenAPI/Postman、只读在线调试） */}
+          <div className="pt-2 border-t border-slate-700/40">
+            <OpenApiDocs isEn={isEn} darkMode={darkMode} />
+          </div>
         </section>
 
         {/* 管理控制台与检索评估方法 */}

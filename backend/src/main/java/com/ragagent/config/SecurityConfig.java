@@ -52,6 +52,8 @@ public class SecurityConfig {
                 )
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers("/api/health", "/api/health/live", "/actuator/health", "/actuator/health/**", "/api/share/**").permitAll()
+                        // 开放 API 文档（OpenAPI JSON 与 Swagger UI）匿名只读可访问，不含密钥或内部配置
+                        .requestMatchers("/v3/api-docs", "/v3/api-docs/**", "/swagger-ui.html", "/swagger-ui/**").permitAll()
                         .requestMatchers(org.springframework.http.HttpMethod.POST,
                                 "/api/auth/login", "/api/auth/register", "/api/auth/forgot",
                                 "/api/auth/reset-password", "/api/auth/logout").permitAll()
@@ -133,5 +135,26 @@ public class SecurityConfig {
     @Bean
     public PasswordEncoder passwordEncoder() {
         return new BCryptPasswordEncoder();
+    }
+
+    @Bean
+    public io.swagger.v3.oas.models.OpenAPI nexusRagOpenAPI() {
+        return new io.swagger.v3.oas.models.OpenAPI()
+                .info(new io.swagger.v3.oas.models.info.Info()
+                        .title("NexusRAG API")
+                        .version("2.9.1")
+                        .description("NexusRAG 接口文档。开放接口支持 X-API-Key 鉴权，权限范围："
+                                + "kb:read（知识库/文档只读）、kb:search（检索调试）、chat:stream（流式问答）。"
+                                + "超过 monthlyQuota 月度配额返回 429。"))
+                .components(new io.swagger.v3.oas.models.Components()
+                        .addSecuritySchemes("ApiKeyAuth", new io.swagger.v3.oas.models.security.SecurityScheme()
+                                .type(io.swagger.v3.oas.models.security.SecurityScheme.Type.APIKEY)
+                                .in(io.swagger.v3.oas.models.security.SecurityScheme.In.HEADER)
+                                .name("X-API-Key")
+                                .description("开放 API Key（nxr_ 前缀）。scopes: kb:read, kb:search, chat:stream"))
+                        .addSecuritySchemes("BearerAuth", new io.swagger.v3.oas.models.security.SecurityScheme()
+                                .type(io.swagger.v3.oas.models.security.SecurityScheme.Type.HTTP)
+                                .scheme("bearer")
+                                .bearerFormat("JWT")));
     }
 }

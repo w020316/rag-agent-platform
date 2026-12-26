@@ -115,6 +115,8 @@ public class JwtAuthFilter extends OncePerRequestFilter {
         return uri.equals("/api/share") || uri.startsWith("/api/share/")
                 || uri.equals("/api/health") || uri.equals("/api/health/live")
                 || uri.startsWith("/actuator/health")
+                || uri.equals("/v3/api-docs") || uri.startsWith("/v3/api-docs/")
+                || uri.equals("/swagger-ui.html") || uri.equals("/swagger-ui") || uri.startsWith("/swagger-ui/")
                 || uri.equals("/api/auth/login") || uri.equals("/api/auth/register")
                 || uri.equals("/api/auth/forgot") || uri.equals("/api/auth/reset-password")
                 || uri.equals("/api/auth/logout") || uri.equals("/api/auth/reset-password/validate");

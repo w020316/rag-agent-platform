@@ -28,5 +28,13 @@ public class ApiKey {
     /** 过期时间，NULL 表示永不过期 */
     private LocalDateTime expiresAt;
     private LocalDateTime lastUsedAt;
+    /** 累计调用次数（MF-6） */
+    private Long callCount;
+    /** 每月调用配额，NULL 表示不限 */
+    private Integer monthlyQuota;
+    /** 当月已调用次数（按 quota_month 归属月份） */
+    private Integer monthlyUsed;
+    /** 月度用量归属月份，格式 yyyy-MM */
+    private String quotaMonth;
     private LocalDateTime createdAt;
 }

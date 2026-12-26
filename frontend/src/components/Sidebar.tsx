@@ -799,24 +799,34 @@ export function Sidebar() {
                     <button
                       type="button"
                       onClick={() => handleSelectConversation(conv.id)}
-                      className="flex-1 min-w-0 text-left px-2.5 py-2 flex items-center gap-2"
+                      title={conv.title || `对话 #${conv.id}`}
+                      className="flex-1 min-w-0 max-w-full text-left px-2.5 py-2 flex items-center gap-2"
                     >
                       {conv.pinned ? (
                         <Pin className="w-3.5 h-3.5 shrink-0 text-[#2563EB]" />
                       ) : (
                         <MessageSquare className="w-3.5 h-3.5 shrink-0 opacity-70" />
                       )}
-                      <span className="truncate min-w-0 flex-1">{conv.title || `对话 #${conv.id}`}</span>
-                      {conv.pinned && (
-                        <span className="shrink-0 px-1 py-0.5 rounded text-[9px] font-semibold bg-[#2563EB]/15 text-[#2563EB]">
-                          置顶
+                      <span className="min-w-0 max-w-full flex-1 flex flex-col gap-0.5">
+                        <span className="flex items-center gap-1.5 min-w-0 max-w-full">
+                          <span className="truncate min-w-0 flex-1">{conv.title || `对话 #${conv.id}`}</span>
+                          {conv.pinned && (
+                            <span className="shrink-0 px-1 py-0.5 rounded text-[9px] font-semibold bg-[#2563EB]/15 text-[#2563EB]">
+                              置顶
+                            </span>
+                          )}
                         </span>
-                      )}
-                      {conv.tag && (
-                        <span className="shrink-0 px-1 py-0.5 rounded text-[9px] bg-[#059669]/15 text-[#059669]">
-                          {conv.tag}
-                        </span>
-                      )}
+                        {conv.tag && (
+                          <span className="block min-w-0 max-w-full overflow-hidden">
+                            <span
+                              title={conv.tag}
+                              className="inline-block align-top truncate max-w-full px-1 py-0.5 rounded text-[9px] bg-[#059669]/15 text-[#059669]"
+                            >
+                              {conv.tag}
+                            </span>
+                          </span>
+                        )}
+                      </span>
                     </button>
                     <div className="flex items-center pr-1 opacity-100 md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100 transition-opacity shrink-0">
                       <button

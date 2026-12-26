@@ -30,6 +30,7 @@ import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
 export default function KnowledgeBasePage() {
   const {
     darkMode,
+    language,
     tenantRole,
     knowledgeBases,
     knowledgeBasesLoading,
@@ -44,6 +45,7 @@ export default function KnowledgeBasePage() {
     patchConversationKb,
   } = useWorkspaceStore();
   const isViewer = tenantRole === "VIEWER";
+  const isEn = language === "en";
 
   const [docs, setDocs] = useState<KbDocument[]>([]);
   const [docsError, setDocsError] = useState<string | null>(null);
@@ -257,7 +259,11 @@ export default function KnowledgeBasePage() {
     e.preventDefault();
     setCreateKbError("");
     if (!newKbName.trim()) {
-      setCreateKbError("请输入知识库名称");
+      setCreateKbError(isEn ? "Please enter a knowledge base name" : "请输入知识库名称");
+      return;
+    }
+    if (newKbName.trim().length > 128) {
+      setCreateKbError(isEn ? "Name (max 128 characters)" : "名称最长 128 字");
       return;
     }
     // P1-2：创建前即时校验同名知识库，避免请求后才发现 409
@@ -769,7 +775,11 @@ export default function KnowledgeBasePage() {
   async function handleSaveKbRename(kbId: number) {
     const trimmed = editingKbName.trim();
     if (!trimmed) {
-      setKbRenameError("知识库名称不能为空");
+      setKbRenameError(isEn ? "Knowledge base name cannot be empty" : "知识库名称不能为空");
+      return;
+    }
+    if (trimmed.length > 128) {
+      setKbRenameError(isEn ? "Name (max 128 characters)" : "名称最长 128 字");
       return;
     }
     setKbRenameError("");
@@ -1076,24 +1086,36 @@ export default function KnowledgeBasePage() {
             className={`p-4 rounded-2xl border space-y-3 ${cardBg}`}
           >
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <input
-                id="kb-name"
-                name="kbName"
-                autoFocus
-                aria-label="知识库名称"
-                value={newKbName}
-                aria-invalid={!!createKbError && !newKbName.trim()}
-                onChange={(e) => {
-                  setNewKbName(e.target.value);
-                  if (createKbError) setCreateKbError("");
-                }}
-                placeholder="知识库名称（必填）"
-                className={`px-3 py-2 text-sm rounded-xl bg-transparent border focus:outline-none focus:border-[#2563EB] ${
-                  createKbError && !newKbName.trim()
-                    ? "border-[#DC2626]"
-                    : "border-slate-300 dark:border-slate-700"
-                }`}
-              />
+              <div className="space-y-1">
+                <input
+                  id="kb-name"
+                  name="kbName"
+                  autoFocus
+                  maxLength={128}
+                  aria-label={isEn ? "Knowledge base name" : "知识库名称"}
+                  aria-describedby="kb-name-limit-hint"
+                  value={newKbName}
+                  aria-invalid={!!createKbError && !newKbName.trim()}
+                  onChange={(e) => {
+                    setNewKbName(e.target.value);
+                    if (createKbError) setCreateKbError("");
+                  }}
+                  placeholder={isEn ? "Name (max 128 characters)" : "知识库名称（必填）"}
+                  className={`w-full px-3 py-2 text-sm rounded-xl bg-transparent border focus:outline-none focus:border-[#2563EB] ${
+                    createKbError && !newKbName.trim()
+                      ? "border-[#DC2626]"
+                      : "border-slate-300 dark:border-slate-700"
+                  }`}
+                />
+                <div
+                  id="kb-name-limit-hint"
+                  data-no-i18n
+                  className={`flex items-center justify-between text-[10px] ${subtleText}`}
+                >
+                  <span>{isEn ? "Name (max 128 characters)" : "名称最长 128 字"}</span>
+                  <span className="tabular-nums">{newKbName.length}/128</span>
+                </div>
+              </div>
               <input
                 id="kb-desc"
                 name="kbDesc"
@@ -1218,8 +1240,9 @@ export default function KnowledgeBasePage() {
                             <div className="min-w-0 flex-1 space-y-1">
                               <input
                                 autoFocus
+                                maxLength={128}
                                 value={editingKbName}
-                                aria-label={`知识库名称（重命名 ${kb.name}）`}
+                                aria-label={isEn ? `Knowledge base name (rename ${kb.name})` : `知识库名称（重命名 ${kb.name}）`}
                                 onChange={(e) => {
                                   setEditingKbName(e.target.value);
                                   if (kbRenameError) setKbRenameError("");
@@ -1231,11 +1254,15 @@ export default function KnowledgeBasePage() {
                                     setKbRenameError("");
                                   }
                                 }}
-                                placeholder="知识库名称"
+                                placeholder={isEn ? "Name (max 128 characters)" : "知识库名称"}
                                 className={`w-full bg-transparent outline-none text-sm border-b ${
                                   kbRenameError ? "border-[#DC2626]" : "border-[#2563EB]"
                                 }`}
                               />
+                              <div data-no-i18n className={`flex items-center justify-between text-[10px] ${subtleText}`}>
+                                <span>{isEn ? "Name (max 128 characters)" : "名称最长 128 字"}</span>
+                                <span className="tabular-nums">{editingKbName.length}/128</span>
+                              </div>
                               {kbRenameError && (
                                 <p role="alert" className="text-[10px] text-[#DC2626]">
                                   {kbRenameError}
@@ -1275,8 +1302,10 @@ export default function KnowledgeBasePage() {
                             <BookOpen className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
                             <span className="min-w-0 block">
                               <span className="block truncate">{kb.name}</span>
-                              <span className={`block text-xs mt-0.5 ${subtleText}`}>
-                                {`${kb.documentCount != null ? `${kb.documentCount} 个文档 · ` : ""}${kb.chunkSize ? `分块 ${kb.chunkSize}/${kb.chunkOverlap}` : ""}`}
+                              <span data-no-i18n className={`block text-xs mt-0.5 ${subtleText}`}>
+                                {isEn
+                                  ? `${kb.documentCount != null ? `${kb.documentCount} ${kb.documentCount === 1 ? "document" : "documents"} · ` : ""}${kb.chunkSize ? `chunks ${kb.chunkSize}/${kb.chunkOverlap}` : ""}`
+                                  : `${kb.documentCount != null ? `${kb.documentCount} 个文档 · ` : ""}${kb.chunkSize ? `分块 ${kb.chunkSize}/${kb.chunkOverlap}` : ""}`}
                               </span>
                               {kb.description && (
                                 <span className={`block text-xs truncate mt-0.5 ${subtleText}`}>
@@ -1343,14 +1372,20 @@ export default function KnowledgeBasePage() {
           <div className="md:col-span-2 space-y-4">
             <div className="space-y-2">
               <div className="flex items-center justify-between">
-                <h2 className={`text-[11px] font-semibold uppercase tracking-wider ${subtleText}`}>
-                  {`${selectedKb ? `「${selectedKb.name}」文档列表` : "文档列表"}${
-                    docs.length > 0
+                <h2 data-no-i18n className={`text-[11px] font-semibold uppercase tracking-wider ${subtleText}`}>
+                  {isEn
+                    ? selectedKb
                       ? docFilter !== "ALL" || docKeyword.trim()
-                        ? `（筛选 ${filteredDocs.length}/${docs.length}）`
-                        : `（${docs.length}）`
-                      : ""
-                  }`}
+                        ? `Documents in "${selectedKb.name}" (${filteredDocs.length} of ${docs.length})`
+                        : `Documents in "${selectedKb.name}" (${selectedKbDocCount})`
+                      : `Documents (${selectedKbDocCount})`
+                    : `${selectedKb ? `「${selectedKb.name}」文档列表` : "文档列表"}${
+                        docs.length > 0 || docsInSync
+                          ? docFilter !== "ALL" || docKeyword.trim()
+                            ? `（筛选 ${filteredDocs.length}/${docs.length}）`
+                            : `（${docsInSync ? docs.length : selectedKbDocCount}）`
+                          : ""
+                      }`}
                 </h2>
                 {uploadingCount > 0 && (
                   <span className="text-xs text-[#2563EB] inline-flex items-center gap-2">
@@ -1633,7 +1668,13 @@ export default function KnowledgeBasePage() {
                           )}
                           <div className={`text-[11px] tabular-nums break-words ${subtleText}`}>
                             {doc.fileType} ·{" "}
-                            {doc.status === "PENDING"
+                            {isEn
+                              ? doc.status === "PENDING"
+                                ? "Waiting to parse"
+                                : isProcessingStatus(doc.status) && (doc.chunkCount ?? 0) > 0
+                                ? `${doc.chunkCount} ${doc.chunkCount === 1 ? "chunk" : "chunks"} vectorized`
+                                : `${doc.chunkCount ?? 0} ${(doc.chunkCount ?? 0) === 1 ? "chunk" : "chunks"}`
+                              : doc.status === "PENDING"
                               ? "等待解析"
                               : isProcessingStatus(doc.status) && (doc.chunkCount ?? 0) > 0
                               ? `已向量化 ${doc.chunkCount} 个分块`
@@ -1813,7 +1854,11 @@ export default function KnowledgeBasePage() {
               <div className="min-w-0">
                 <h3 className="text-sm font-semibold truncate">{previewDoc.fileName}</h3>
                 <p className={`text-xs tabular-nums ${subtleText}`}>
-                  {previewLoading ? "正在加载分块…" : `共 ${previewChunks.length} 个分块`}
+                  {previewLoading
+                    ? isEn ? "Loading chunks…" : "正在加载分块…"
+                    : isEn
+                    ? `${previewChunks.length} ${previewChunks.length === 1 ? "chunk" : "chunks"} total`
+                    : `共 ${previewChunks.length} 个分块`}
                   {" · 点击空白遮罩或按 Esc 也可关闭"}
                 </p>
               </div>

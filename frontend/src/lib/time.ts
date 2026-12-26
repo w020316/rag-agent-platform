@@ -2,9 +2,18 @@
  * 后端时间戳多为无时区的 UTC 字符串（LocalDateTime），统一按 UTC 解析后转为浏览器本地时区展示。
  * 已带 Z 或 ±HH:MM 的字符串按原样解析。
  */
-function parseBackendDate(value: string): Date {
-  const hasZone = /Z$|[+-]\d{2}:?\d{2}$/.test(value);
-  return new Date(hasZone ? value : `${value.replace(" ", "T")}Z`);
+export function parseBackendDate(value: string): Date {
+  const hasZone = /Z$|[+-]\d{2}:?\d{2}$/.test(value.trim());
+  const normalized = value.trim().replace(" ", "T");
+  return new Date(hasZone ? normalized : `${normalized}Z`);
+}
+
+/** 统一过期判定：无时区的后端 UTC 时间按 UTC 解析；空值/非法值不算过期，避免误清理 */
+export function isExpiredAt(value?: string | null, nowMs: number = Date.now()): boolean {
+  if (!value) return false;
+  const d = parseBackendDate(value);
+  if (Number.isNaN(d.getTime())) return false;
+  return d.getTime() <= nowMs;
 }
 
 function pad2(n: number): string {

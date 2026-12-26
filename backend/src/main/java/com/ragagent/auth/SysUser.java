@@ -27,5 +27,8 @@ public class SysUser {
     /** 昵称与头像（头像为内置预设标识，如 cat / robot） */
     private String nickname;
     private String avatar;
+    /** 成员在所属租户内的部门与备注档案（MF-5） */
+    private String department;
+    private String note;
     private LocalDateTime createdAt;
 }

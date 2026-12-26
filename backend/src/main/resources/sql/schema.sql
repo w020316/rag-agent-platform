@@ -19,6 +19,9 @@ ALTER TABLE sys_user ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMP;
 ALTER TABLE sys_user ADD COLUMN IF NOT EXISTS disabled BOOLEAN NOT NULL DEFAULT FALSE;
 -- 租户内角色（团队协作）：OWNER / ADMIN / MEMBER / VIEWER；存量用户默认为各自租户的所有者
 ALTER TABLE sys_user ADD COLUMN IF NOT EXISTS tenant_role VARCHAR(16) NOT NULL DEFAULT 'OWNER';
+-- 成员在租户内的档案：部门与备注（MF-5，接受邀请时从邀请带入，管理员也可维护）
+ALTER TABLE sys_user ADD COLUMN IF NOT EXISTS department VARCHAR(64);
+ALTER TABLE sys_user ADD COLUMN IF NOT EXISTS note VARCHAR(255);
 
 -- 操作审计日志（运维治理）：记录管理员与租户管理者的关键操作
 CREATE TABLE IF NOT EXISTS audit_log (
@@ -198,6 +201,10 @@ ALTER TABLE mcp_tool ADD COLUMN IF NOT EXISTS timeout_ms INT NOT NULL DEFAULT 10
 ALTER TABLE mcp_tool ADD COLUMN IF NOT EXISTS enabled BOOLEAN NOT NULL DEFAULT TRUE;
 -- MCP 工具参数 Schema（JSON Schema 文本）：Agent 据此构造调用参数，试运行可生成示例参数
 ALTER TABLE mcp_tool ADD COLUMN IF NOT EXISTS input_schema TEXT;
+-- MCP 传输与远端工具名（v2.10.0）：transport = http / streamable_http / sse / stdio
+ALTER TABLE mcp_tool ADD COLUMN IF NOT EXISTS transport VARCHAR(32) NOT NULL DEFAULT 'http';
+ALTER TABLE mcp_tool ADD COLUMN IF NOT EXISTS remote_tool_name VARCHAR(128);
+ALTER TABLE mcp_tool ADD COLUMN IF NOT EXISTS command_config TEXT;
 
 -- 清理指向保留域的示例预置工具（C-15：get_weather 等必然失败的演示工具）
 DELETE FROM mcp_tool WHERE endpoint_url LIKE '%api.example.com%';
@@ -235,6 +242,11 @@ CREATE TABLE IF NOT EXISTS api_key (
 CREATE INDEX IF NOT EXISTS idx_api_key_hash ON api_key (key_hash);
 ALTER TABLE api_key ADD COLUMN IF NOT EXISTS scopes VARCHAR(255) NOT NULL DEFAULT 'kb:read,kb:search,chat:stream';
 ALTER TABLE api_key ADD COLUMN IF NOT EXISTS expires_at TIMESTAMP;
+-- API Key 生命周期（MF-6）：累计调用次数、按月配额与当月已用量（monthly_quota NULL 表示不限）
+ALTER TABLE api_key ADD COLUMN IF NOT EXISTS call_count BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE api_key ADD COLUMN IF NOT EXISTS monthly_quota INT;
+ALTER TABLE api_key ADD COLUMN IF NOT EXISTS monthly_used INT NOT NULL DEFAULT 0;
+ALTER TABLE api_key ADD COLUMN IF NOT EXISTS quota_month VARCHAR(7);
 
 /* ========================= v1.9.0 扩展 ========================= */
 
@@ -320,6 +332,9 @@ ALTER TABLE conversation ADD COLUMN IF NOT EXISTS share_last_viewed_at TIMESTAMP
 ALTER TABLE tenant_invite ADD COLUMN IF NOT EXISTS note VARCHAR(255);
 ALTER TABLE tenant_invite ADD COLUMN IF NOT EXISTS department VARCHAR(64);
 ALTER TABLE tenant_invite ADD COLUMN IF NOT EXISTS email VARCHAR(128);
+-- 邀请软撤销（MF-5 邀请历史保留 REVOKED 记录）
+ALTER TABLE tenant_invite ADD COLUMN IF NOT EXISTS revoked BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE tenant_invite ADD COLUMN IF NOT EXISTS revoked_at TIMESTAMP;
 
 -- 批量回归评测：批次与逐题结果
 CREATE TABLE IF NOT EXISTS rag_eval_batch (

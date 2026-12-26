@@ -14,7 +14,7 @@ import { translateText } from "../../lib/i18n-text";
 import { AutoTranslate } from "../../components/AutoTranslate";
 import { RateLimitBanner } from "../../components/RateLimitBanner";
 
-const CHANGELOG_VERSION = "v2.9.0";
+const CHANGELOG_VERSION = "v2.10.0";
 const CHANGELOG_USER_ITEMS = [
   "账号与密钥更安全：API Key 仅开放知识库读取、检索与问答权限，注销账号需验证密码与用户名。",
   "只读成员（VIEWER）：可正常提问、对自己消息点赞点踩并管理本人会话（重命名/置顶/文件夹/标签/删除），但不能修改知识库/文档、分享链接、团队成员、共享评估、工具配置或 API Key。",
@@ -22,6 +22,18 @@ const CHANGELOG_USER_ITEMS = [
   "界面与隐私更清爽：修复手机聊天顶栏裁切与底部导航遮挡，分享过期一眼可见，链路记录支持单条删除。",
 ];
 const CHANGELOG_ITEMS = [
+  {
+    version: "v2.10.0",
+    date: "2026-12-26",
+    notes: [
+      "分享与时效：修复限时分享因时区误判为「已过期」及清理误关有效链接的问题；清理确认框逐条列出会话标题与准确到期时间；支持自定义 1–8760 小时有效期。",
+      "问答体验：新建会话首条消息后侧栏与页头即时同步，不再回退欢迎页；支持真正下载 PDF 文件（Markdown 渲染、页眉页脚与页码、可选水印/模板）；「查看原文」打开完整原文档并定位高亮引用分块、支持带凭证下载。",
+      "检索与评测：短编号/型号（如 P3、P5）按完整词边界精确召回；批次对比 Precision 差值按百分比正确显示（+20.0%）；新增批次趋势折线图与对比报告导出。",
+      "MCP 工具：支持 tools/list 自动发现、多工具批量导入、inputSchema 与试运行示例、Streamable HTTP / SSE 传输及受限 stdio；敏感请求头掩码回显；保存超时自动核对服务端状态。",
+      "账号与团队：修改密码后其他设备会话立即失效且禁止新旧密码相同；API Key 支持改名/权限/有效期/月度配额与调用统计；团队成员展示部门/备注并支持筛选、档案编辑与邀请历史；管理台支持新建用户、批量导入与用户详情。",
+      "界面与开放能力：英文模式补齐关键文案、单复数与标点，落地页支持中英切换；版本公告改为内联横幅不再遮挡输入区；帮助页新增完整开放 API 文档（Scope 映射、SSE 协议、限流/分页、OpenAPI/Postman 与只读试调）。",
+    ],
+  },
   {
     version: "v2.8.0",
     date: "2026-12-18",
@@ -91,7 +103,7 @@ const CHANGELOG_ITEMS = [
       "全站：英文切换改为整段精确匹配，不再出现子串误替换；邀请与个人资料同步到侧边栏头像/昵称",
       "MCP 工具：GET 参数按 UTF-8 编码并拼接查询串；失败返回 HTTP 状态与上游响应摘要；工具注册页补充 JSON-RPC / GET 调用约定说明",
       "分享与安全：分享密码改用 POST 访问；撤销分享增加二次确认；分享页工具调用默认折叠并截断长内容",
-      "帮助与首页文案对齐三路检索、上传大小限制与密码找回路径；未登录访问统一跳转并保留返回路径；API 401/403 返回 JSON 错误体；健康检查异常返回 503",
+      "帮助与首页文案对齐向量 + 全文混合检索、上传大小限制与密码找回路径；未登录访问统一跳转并保留返回路径；API 401/403 返回 JSON 错误体；健康检查异常返回 503",
     ],
   },
   {
@@ -107,7 +119,7 @@ const CHANGELOG_ITEMS = [
       "批量回归评测中，期望分块留空的题目按「--」计入，不再拉低平均 Precision",
       "团队页补充成员搜索空状态与邀请生成后的复制引导；API Key 支持删除已吊销记录",
       "登录设备默认折叠并显示可读设备名；管理台统计与趋势图增加加载骨架与 Y 轴刻度",
-      "公开页面与分享页的联系方式改为产品支持邮箱，不再展示个人邮箱",
+      "公开页面与分享页的联系方式支持通过环境变量配置产品支持邮箱；未配置时统一展示 GitHub Issues 支持渠道（不展示个人邮箱）",
     ],
   },
   {
@@ -424,14 +436,14 @@ export default function WorkspaceLayout({
               <div
                 role="status"
                 data-changelog-banner="true"
-                className={`shrink-0 mx-3 mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-3 py-2 rounded-xl border shadow-sm sm:fixed sm:bottom-5 sm:left-1/2 sm:right-auto sm:mx-0 sm:mt-0 sm:w-auto sm:max-w-lg sm:-translate-x-1/2 sm:z-40 sm:flex-nowrap sm:px-4 sm:py-2.5 sm:shadow-lg ${
+                className={`shrink-0 mx-3 mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-3 py-2 rounded-xl border ${
                   darkMode ? "bg-[#111827] border-slate-700 text-slate-100" : "bg-white border-slate-200 text-slate-900"
                 }`}
               >
-                <span className="text-xs leading-snug min-w-0 basis-full sm:basis-auto">
+                <span className="text-xs leading-snug min-w-0 flex-1">
                   {tr("已更新至 v2.9.0：API Key 最小权限保护、限流与会话体验优化")}
                 </span>
-                <div className="flex items-center gap-2 ml-auto sm:ml-0 shrink-0">
+                <div className="flex items-center gap-2 ml-auto shrink-0">
                   <button
                     type="button"
                     onClick={() => setChangelogOpen(true)}

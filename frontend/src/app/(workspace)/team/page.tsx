@@ -2,7 +2,13 @@
 
 import React, { useEffect, useState } from "react";
 import { Check, Copy, Crown, KeyRound, LogOut, Menu, Plus, ShieldCheck, Trash2, UserPlus, Users } from "lucide-react";
-import { api, TenantInvite, TenantMember, UserProfile } from "../../../lib/api";
+import { api, TenantInvite, UserProfile } from "../../../lib/api";
+import {
+  fetchTenantInviteHistory,
+  TenantInviteHistoryItem,
+  TenantMemberWithProfile,
+  updateTenantMemberProfile,
+} from "../../../lib/teamExtraApi";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { AsyncListState } from "../../../components/AsyncListState";
 import { passwordStrengthError, PASSWORD_RULE_MESSAGE } from "../../../lib/validation";
@@ -15,12 +21,29 @@ const ROLE_LABELS: Record<string, string> = {
   VIEWER: "只读成员",
 };
 
-function formatTime(value?: string | null): string {
+const ROLE_LABELS_EN: Record<string, string> = {
+  OWNER: "Owner",
+  ADMIN: "Admin",
+  MEMBER: "Member",
+  VIEWER: "Viewer",
+};
+
+function roleLabel(role?: string | null, en = false): string {
+  if (!role) return en ? "Member" : "成员";
+  return en ? ROLE_LABELS_EN[role] ?? role : ROLE_LABELS[role] ?? role;
+}
+
+function maskInviteCode(code?: string | null): string {
+  if (!code) return "-";
+  return code.length > 4 ? `****${code.slice(-4)}` : "****";
+}
+
+function formatTime(value?: string | null, en = false): string {
   if (!value) return "-";
   const hasZone = /Z$|[+-]\d{2}:?\d{2}$/.test(value);
   const d = new Date(hasZone ? value : `${value.replace(" ", "T")}Z`);
   if (Number.isNaN(d.getTime())) return value.replace("T", " ").slice(0, 19);
-  return d.toLocaleString("zh-CN", {
+  return d.toLocaleString(en ? "en-US" : "zh-CN", {
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
@@ -31,14 +54,16 @@ function formatTime(value?: string | null): string {
 }
 
 export default function TeamPage() {
-  const { darkMode, setSidebarOpen, showToast } = useWorkspaceStore();
+  const { darkMode, language, setSidebarOpen, showToast } = useWorkspaceStore();
+  const isEn = language === "en";
 
   const [me, setMe] = useState<UserProfile | null>(null);
-  const [members, setMembers] = useState<TenantMember[]>([]);
+  const [members, setMembers] = useState<TenantMemberWithProfile[]>([]);
   const [memberTotal, setMemberTotal] = useState(0);
   const [memberPage, setMemberPage] = useState(1);
   const [memberQuery, setMemberQuery] = useState("");
   const [appliedMemberQuery, setAppliedMemberQuery] = useState("");
+  const [departmentFilter, setDepartmentFilter] = useState("");
   const memberPageSize = 10;
   const [invites, setInvites] = useState<TenantInvite[]>([]);
   const [loading, setLoading] = useState(true);
@@ -62,13 +87,25 @@ export default function TeamPage() {
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
   const [roleBusyId, setRoleBusyId] = useState<number | null>(null);
-  const [roleTarget, setRoleTarget] = useState<{ member: TenantMember; nextRole: string } | null>(null);
-  const [removeTarget, setRemoveTarget] = useState<TenantMember | null>(null);
+  const [roleTarget, setRoleTarget] = useState<{ member: TenantMemberWithProfile; nextRole: string } | null>(null);
+  const [removeTarget, setRemoveTarget] = useState<TenantMemberWithProfile | null>(null);
   const [revokeTarget, setRevokeTarget] = useState<TenantInvite | null>(null);
-  const [resetTarget, setResetTarget] = useState<TenantMember | null>(null);
+  const [resetTarget, setResetTarget] = useState<TenantMemberWithProfile | null>(null);
   const [resetPassword, setResetPassword] = useState("");
   const [resetBusy, setResetBusy] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
+
+  const [profileTarget, setProfileTarget] = useState<TenantMemberWithProfile | null>(null);
+  const [profileDepartment, setProfileDepartment] = useState("");
+  const [profileNote, setProfileNote] = useState("");
+  const [profileBusy, setProfileBusy] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
+
+  const [inviteHistory, setInviteHistory] = useState<TenantInviteHistoryItem[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [historyStatusFilter, setHistoryStatusFilter] = useState("ALL");
+  const [historyOpen, setHistoryOpen] = useState(true);
 
   const canManage = me != null && (me.role === "admin" || ["OWNER", "ADMIN"].includes(me.tenantRole ?? ""));
   const isOwner = me != null && (me.role === "admin" || me.tenantRole === "OWNER");
@@ -87,7 +124,7 @@ export default function TeamPage() {
       ? "你是租户所有者，请先转让所有权后再退出团队"
       : "";
 
-  const [transferTarget, setTransferTarget] = useState<TenantMember | null>(null);
+  const [transferTarget, setTransferTarget] = useState<TenantMemberWithProfile | null>(null);
   const [transferBusy, setTransferBusy] = useState(false);
   const [transferPick, setTransferPick] = useState("");
   const [leaveOpen, setLeaveOpen] = useState(false);
@@ -101,7 +138,12 @@ export default function TeamPage() {
       const profile = await api.me();
       setMe(profile);
       const canMgr = profile != null && (profile.role === "admin" || ["OWNER", "ADMIN"].includes(profile.tenantRole ?? ""));
-      if (canMgr) setInvitesLoading(true);
+      if (canMgr) {
+        setInvitesLoading(true);
+        void loadInviteHistory(true);
+      } else {
+        setInviteHistory([]);
+      }
       const [memberPageRes, inviteList] = await Promise.all([
         api.tenantMembers({
           q: appliedMemberQuery || undefined,
@@ -110,7 +152,7 @@ export default function TeamPage() {
         }),
         canMgr ? api.tenantInvites() : Promise.resolve([]),
       ]);
-      setMembers(Array.isArray(memberPageRes?.items) ? memberPageRes.items : []);
+      setMembers(Array.isArray(memberPageRes?.items) ? (memberPageRes.items as TenantMemberWithProfile[]) : []);
       setMemberTotal(memberPageRes?.total ?? 0);
       if (canMgr) {
         setInvites(Array.isArray(inviteList) ? inviteList : []);
@@ -253,7 +295,12 @@ export default function TeamPage() {
       setMembers((prev) =>
         prev.map((m) => (m.id === member.id ? { ...m, tenantRole: nextRole } : m))
       );
-      showToast(`成员「${member.username}」角色已更新为${ROLE_LABELS[nextRole] ?? nextRole}`, "success");
+      showToast(
+        isEn
+          ? `Member "${member.username}" role updated to ${roleLabel(nextRole, true)}`
+          : `成员「${member.username}」角色已更新为${roleLabel(nextRole, false)}`,
+        "success"
+      );
     } catch (err) {
       showToast(err instanceof Error ? err.message : "更新成员角色失败");
     } finally {
@@ -306,6 +353,23 @@ export default function TeamPage() {
     }
   }
 
+  async function loadInviteHistory(canMgrFlag: boolean = canManage) {
+    if (!canMgrFlag) {
+      setInviteHistory([]);
+      return;
+    }
+    setHistoryLoading(true);
+    setHistoryError(null);
+    try {
+      const list = await fetchTenantInviteHistory();
+      setInviteHistory(Array.isArray(list) ? list : []);
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : isEn ? "Failed to load invite history" : "加载邀请历史失败");
+    } finally {
+      setHistoryLoading(false);
+    }
+  }
+
   async function handleRevokeInvite() {
     if (!revokeTarget) return;
     const target = revokeTarget;
@@ -313,9 +377,52 @@ export default function TeamPage() {
     try {
       await api.revokeTenantInvite(target.id);
       setInvites((prev) => prev.filter((i) => i.id !== target.id));
-      showToast("邀请码已撤销", "success");
+      showToast(isEn ? "Invite revoked" : "邀请码已撤销", "success");
+      void loadInvitesOnly();
+      void loadInviteHistory(true);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "撤销邀请失败");
+      showToast(err instanceof Error ? err.message : isEn ? "Failed to revoke invite" : "撤销邀请失败");
+    }
+  }
+
+  function openProfileModal(member: TenantMemberWithProfile) {
+    setProfileTarget(member);
+    setProfileDepartment(member.department ?? "");
+    setProfileNote(member.note ?? "");
+    setProfileError(null);
+  }
+
+  async function handleSaveProfile(e: React.FormEvent) {
+    e.preventDefault();
+    if (!profileTarget) return;
+    const dept = profileDepartment.trim();
+    const note = profileNote.trim();
+    if (dept.length > 64 || note.length > 255) {
+      setProfileError(isEn ? "Department must be ≤ 64 chars and note ≤ 255 chars" : "部门不超过 64 字，备注不超过 255 字");
+      return;
+    }
+    setProfileBusy(true);
+    setProfileError(null);
+    try {
+      const updated = await updateTenantMemberProfile(profileTarget.id, {
+        department: dept || null,
+        note: note || null,
+      });
+      const nextDept = updated?.department !== undefined ? updated.department : dept || null;
+      const nextNote = updated?.note !== undefined ? updated.note : note || null;
+      setMembers((prev) =>
+        prev.map((m) =>
+          m.id === profileTarget.id
+            ? { ...m, ...(updated && typeof updated === "object" ? updated : {}), department: nextDept, note: nextNote }
+            : m
+        )
+      );
+      setProfileTarget(null);
+      showToast(isEn ? "Member profile updated" : "成员档案已更新", "success");
+    } catch (err) {
+      setProfileError(err instanceof Error ? err.message : isEn ? "Failed to update member profile" : "保存成员档案失败");
+    } finally {
+      setProfileBusy(false);
     }
   }
 
@@ -357,6 +464,43 @@ export default function TeamPage() {
     ? "bg-[#1E293B] border-slate-800"
     : "bg-white border-slate-200";
   const subtleText = darkMode ? "text-slate-400" : "text-slate-500";
+
+  const departmentOptions = Array.from(
+    new Set([
+      ...members.map((m) => (m.department ?? "").trim()).filter((d): d is string => Boolean(d)),
+      ...(departmentFilter ? [departmentFilter] : []),
+    ])
+  ).sort((a, b) => a.localeCompare(b));
+  const displayedMembers = departmentFilter
+    ? members.filter((m) => (m.department ?? "").trim() === departmentFilter)
+    : members;
+  const hasMemberFilter = Boolean(appliedMemberQuery || departmentFilter);
+  const clearMemberFilters = () => {
+    setMemberQuery("");
+    setAppliedMemberQuery("");
+    setDepartmentFilter("");
+    setMemberPage(1);
+  };
+
+  const filteredInviteHistory = inviteHistory.filter((item) => {
+    if (historyStatusFilter === "ALL") return true;
+    return String(item.status || "").toUpperCase() === historyStatusFilter;
+  });
+
+  const historyStatusMeta = (status: string): { label: string; cls: string } => {
+    switch (String(status || "").toUpperCase()) {
+      case "PENDING":
+        return { label: isEn ? "Pending" : "待使用", cls: "bg-[#D97706]/15 text-[#D97706]" };
+      case "USED":
+        return { label: isEn ? "Used" : "已使用", cls: "bg-[#059669]/15 text-[#059669]" };
+      case "REVOKED":
+        return { label: isEn ? "Revoked" : "已撤销", cls: "bg-[#DC2626]/15 text-[#DC2626]" };
+      case "EXPIRED":
+        return { label: isEn ? "Expired" : "已过期", cls: "bg-slate-500/15 text-slate-500 dark:text-slate-400" };
+      default:
+        return { label: status || (isEn ? "Unknown" : "未知"), cls: "bg-slate-500/15 text-slate-500" };
+    }
+  };
 
   return (
     <div
@@ -406,7 +550,9 @@ export default function TeamPage() {
           <div className={`p-3 rounded-xl border text-xs flex items-start gap-2 ${cardBg}`}>
             <ShieldCheck className={`w-4 h-4 shrink-0 mt-0.5 ${subtleText}`} />
             <span className={subtleText}>
-              当前为{ROLE_LABELS[me.tenantRole ?? "MEMBER"] ?? "成员"}，可查看团队成员；成员与邀请管理需所有者或管理员权限。
+              {isEn
+                ? `You are a ${roleLabel(me.tenantRole ?? "MEMBER", true)} and can view team members; member and invite management requires Owner or Admin role.`
+                : `当前为${roleLabel(me.tenantRole ?? "MEMBER", false)}，可查看团队成员；成员与邀请管理需所有者或管理员权限。`}
             </span>
           </div>
         )}
@@ -418,8 +564,8 @@ export default function TeamPage() {
                 <ShieldCheck className="w-4 h-4 text-[#2563EB]" />
                 团队概况与管理入口
               </h2>
-              <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[#2563EB]/12 text-[#2563EB]">
-                {ROLE_LABELS[me.tenantRole ?? "MEMBER"] ?? me.tenantRole ?? "成员"}
+              <span data-no-i18n className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[#2563EB]/12 text-[#2563EB]">
+                {roleLabel(me.tenantRole ?? "MEMBER", isEn)}
               </span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[11px]">
@@ -514,18 +660,24 @@ export default function TeamPage() {
               <li>复制生成的邀请链接，通过任意渠道（微信 / 邮件等）发给同事；也可直接填写对方邮箱，邮件服务可用时自动直发邀请邮件；</li>
               <li>同事打开链接进入注册页，邀请码自动带入，设置用户名密码后即自动加入团队并共享知识库与工具。</li>
             </ol>
+            <p className={`text-[11px] ${subtleText}`}>
+              {isEn
+                ? "Department and note are automatically applied to the member's profile when they join via the invite, and can be adjusted anytime."
+                : "部门与备注将在成员通过邀请加入后自动带入档案，可随时调整。"}
+            </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="text-[11px] space-y-1 block">
                 <span className={subtleText}>加入后的角色</span>
                 <select
                   value={inviteRole}
+                  data-no-i18n
                   onChange={(e) => setInviteRole(e.target.value)}
                   className="w-full px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
                 >
-                  <option value="MEMBER" className="bg-slate-900 text-slate-100">成员（可读写）</option>
-                  <option value="VIEWER" className="bg-slate-900 text-slate-100">只读成员</option>
+                  <option value="MEMBER" className="bg-slate-900 text-slate-100">{isEn ? "Member (read/write)" : "成员（可读写）"}</option>
+                  <option value="VIEWER" className="bg-slate-900 text-slate-100">{isEn ? "Viewer" : "只读成员"}</option>
                   {isOwner && (
-                    <option value="ADMIN" className="bg-slate-900 text-slate-100">管理员（可管理成员）</option>
+                    <option value="ADMIN" className="bg-slate-900 text-slate-100">{isEn ? "Admin (manage members)" : "管理员（可管理成员）"}</option>
                   )}
                 </select>
               </label>
@@ -544,22 +696,22 @@ export default function TeamPage() {
                 <span className={`block text-[10px] ${subtleText}`}>团队邀请有效期 1–168 小时（不支持永久）</span>
               </label>
               <label className="text-[11px] space-y-1 block">
-                <span className={subtleText}>备注（可选）</span>
+                <span className={subtleText}>{isEn ? "Note (optional, ≤255 chars)" : "备注（可选，最长 255 字）"}</span>
                 <input
                   value={inviteNote}
                   onChange={(e) => setInviteNote(e.target.value)}
-                  maxLength={120}
-                  placeholder="如：新同事入职"
+                  maxLength={255}
+                  placeholder={isEn ? "e.g. New hire" : "如：新同事入职"}
                   className="w-full px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
                 />
               </label>
               <label className="text-[11px] space-y-1 block">
-                <span className={subtleText}>部门（可选）</span>
+                <span className={subtleText}>{isEn ? "Department (optional, ≤64 chars)" : "部门（可选，最长 64 字）"}</span>
                 <input
                   value={inviteDepartment}
                   onChange={(e) => setInviteDepartment(e.target.value)}
-                  maxLength={32}
-                  placeholder="如：产品部"
+                  maxLength={64}
+                  placeholder={isEn ? "e.g. Product" : "如：产品部"}
                   className="w-full px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
                 />
               </label>
@@ -664,88 +816,128 @@ export default function TeamPage() {
 
         <section className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold">成员（{memberTotal}）</h2>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                setMemberPage(1);
-                setAppliedMemberQuery(memberQuery.trim());
-              }}
-              className="flex items-center gap-1.5"
-            >
-              <input
-                value={memberQuery}
-                onChange={(e) => setMemberQuery(e.target.value)}
-                placeholder="搜索用户名、昵称或邮箱"
-                className="w-44 sm:w-52 px-2.5 py-1.5 rounded-lg text-xs bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
-              />
-              <button
-                type="submit"
-                className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-[11px]"
+            <h2 data-no-i18n className="text-sm font-semibold">
+              {isEn ? `Members (${memberTotal})` : `成员（${memberTotal}）`}
+            </h2>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <select
+                value={departmentFilter}
+                data-no-i18n
+                onChange={(e) => setDepartmentFilter(e.target.value)}
+                aria-label={isEn ? "Filter by department" : "按部门筛选"}
+                className="max-w-[160px] px-2 py-1.5 rounded-lg text-xs bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
               >
-                搜索
-              </button>
-            </form>
+                <option value="" className="bg-white dark:bg-slate-900">{isEn ? "All departments" : "全部部门"}</option>
+                {departmentOptions.map((dept) => (
+                  <option key={dept} value={dept} className="bg-white dark:bg-slate-900">{dept}</option>
+                ))}
+              </select>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setMemberPage(1);
+                  setAppliedMemberQuery(memberQuery.trim());
+                }}
+                className="flex items-center gap-1.5"
+              >
+                <input
+                  value={memberQuery}
+                  onChange={(e) => setMemberQuery(e.target.value)}
+                  placeholder={isEn ? "Search username, nickname or email" : "搜索用户名、昵称或邮箱"}
+                  className="w-44 sm:w-52 px-2.5 py-1.5 rounded-lg text-xs bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+                />
+                <button
+                  type="submit"
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-[11px]"
+                >
+                  {isEn ? "Search" : "搜索"}
+                </button>
+              </form>
+            </div>
           </div>
           <AsyncListState
             loading={loading}
             error={error}
-            hasData={members.length > 0}
-            isEmpty={members.length === 0}
+            hasData={displayedMembers.length > 0}
+            isEmpty={displayedMembers.length === 0}
             onRetry={() => void loadAll()}
             emptyNode={
               <div className={`py-6 text-center text-xs ${subtleText}`}>
-                <div>{appliedMemberQuery ? `未找到与「${appliedMemberQuery}」匹配的成员` : "暂无成员"}</div>
-                {appliedMemberQuery && (
+                <div>
+                  {appliedMemberQuery
+                    ? isEn
+                      ? `No members match "${appliedMemberQuery}"`
+                      : `未找到与「${appliedMemberQuery}」匹配的成员`
+                    : departmentFilter
+                    ? isEn
+                      ? "No members in this department on this page"
+                      : "当前部门下暂无匹配成员"
+                    : isEn
+                    ? "No members"
+                    : "暂无成员"}
+                </div>
+                {hasMemberFilter && (
                   <button
                     type="button"
-                    onClick={() => { setMemberQuery(""); setAppliedMemberQuery(""); setMemberPage(1); }}
+                    onClick={clearMemberFilters}
                     className="mt-2 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] hover:border-[#2563EB]"
                   >
-                    清除搜索
+                    {isEn ? "Clear filters" : "清除筛选"}
                   </button>
                 )}
               </div>
             }
           >
-            <p className={`sm:hidden text-[11px] ${subtleText}`}>左右滑动表格查看完整列</p>
+            <p className={`sm:hidden text-[11px] ${subtleText}`}>
+              {isEn ? "Scroll horizontally to view all columns" : "左右滑动表格查看完整列"}
+            </p>
             <div className="overflow-x-auto -mx-1 px-1">
-              <table className="w-full min-w-[720px] text-left text-xs">
+              <table className="w-full min-w-[980px] text-left text-xs">
                 <thead>
                   <tr className={`border-b border-inherit ${subtleText}`}>
-                    <th className="py-2.5 pr-4 font-medium">用户名</th>
-                    <th className="py-2.5 pr-4 font-medium">邮箱</th>
-                    <th className="py-2.5 pr-4 font-medium">租户角色</th>
-                    <th className="py-2.5 pr-4 font-medium">状态</th>
-                    <th className="py-2.5 pr-4 font-medium">用量</th>
-                    <th className="py-2.5 pr-4 font-medium">最后登录</th>
-                    <th className="py-2.5 font-medium">操作</th>
+                    <th className="py-2.5 pr-4 font-medium">{isEn ? "Username" : "用户名"}</th>
+                    <th className="py-2.5 pr-4 font-medium">{isEn ? "Email" : "邮箱"}</th>
+                    <th className="py-2.5 pr-4 font-medium">{isEn ? "Department" : "部门"}</th>
+                    <th className="py-2.5 pr-4 font-medium">{isEn ? "Note" : "备注"}</th>
+                    <th className="py-2.5 pr-4 font-medium">{isEn ? "Role" : "租户角色"}</th>
+                    <th className="py-2.5 pr-4 font-medium">{isEn ? "Status" : "状态"}</th>
+                    <th className="py-2.5 pr-4 font-medium">{isEn ? "Usage" : "用量"}</th>
+                    <th className="py-2.5 pr-4 font-medium">{isEn ? "Last login" : "最后登录"}</th>
+                    <th className="py-2.5 font-medium">{isEn ? "Actions" : "操作"}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-inherit">
-                  {members.length === 0 && (
+                  {displayedMembers.length === 0 && (
                     <tr>
-                      <td colSpan={7} className={`py-6 text-center ${subtleText}`}>
+                      <td colSpan={9} className={`py-6 text-center ${subtleText}`}>
                         <div className="space-y-1.5">
-                          <div>{appliedMemberQuery ? `未找到与「${appliedMemberQuery}」匹配的成员` : "暂无成员"}</div>
-                          {appliedMemberQuery && (
+                          <div>
+                            {appliedMemberQuery
+                              ? isEn
+                                ? `No members match "${appliedMemberQuery}"`
+                                : `未找到与「${appliedMemberQuery}」匹配的成员`
+                              : departmentFilter
+                              ? isEn
+                                ? "No members in this department on this page"
+                                : "当前部门下暂无匹配成员"
+                              : isEn
+                              ? "No members"
+                              : "暂无成员"}
+                          </div>
+                          {hasMemberFilter && (
                             <button
                               type="button"
-                              onClick={() => {
-                                setMemberQuery("");
-                                setAppliedMemberQuery("");
-                                setMemberPage(1);
-                              }}
+                              onClick={clearMemberFilters}
                               className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] hover:border-[#2563EB] hover:text-[#2563EB]"
                             >
-                              清除搜索
+                              {isEn ? "Clear filters" : "清除筛选"}
                             </button>
                           )}
                         </div>
                       </td>
                     </tr>
                   )}
-                  {members.map((m) => (
+                  {displayedMembers.map((m) => (
                     <tr key={m.id} className="hover:bg-slate-500/5 transition-colors">
                       <td className="py-2.5 pr-4 font-medium">
                         <div className="flex items-center gap-2">
@@ -781,25 +973,36 @@ export default function TeamPage() {
                         {m.email || (me?.username === m.username ? "未填写（可在设置补充）" : "未填写")}
                       </td>
                       <td className="py-2.5 pr-4">
+                        {m.department ? (
+                          <span className="font-medium">{m.department}</span>
+                        ) : (
+                          <span className={subtleText}>-</span>
+                        )}
+                      </td>
+                      <td className={`py-2.5 pr-4 max-w-[220px] break-words ${subtleText}`} title={m.note ?? undefined}>
+                        {m.note || "-"}
+                      </td>
+                      <td className="py-2.5 pr-4">
                         {isOwner && me?.username !== m.username && m.tenantRole !== "OWNER" ? (
                           <select
                             value={m.tenantRole}
+                            data-no-i18n
                             onChange={(e) => {
                               const nextRole = e.target.value;
                               if (nextRole === m.tenantRole) return;
                               setRoleTarget({ member: m, nextRole });
                             }}
                             disabled={roleBusyId === m.id}
-                            aria-label={`调整 ${m.username} 的租户角色`}
+                            aria-label={isEn ? `Change role for ${m.username}` : `调整 ${m.username} 的租户角色`}
                             className="px-1.5 py-1 rounded-md text-[10px] bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB] disabled:opacity-50"
                           >
-                            <option value="ADMIN" className="bg-slate-900 text-slate-100">管理员</option>
-                            <option value="MEMBER" className="bg-slate-900 text-slate-100">成员</option>
-                            <option value="VIEWER" className="bg-slate-900 text-slate-100">只读成员</option>
+                            <option value="ADMIN" className="bg-slate-900 text-slate-100">{isEn ? "Admin" : "管理员"}</option>
+                            <option value="MEMBER" className="bg-slate-900 text-slate-100">{isEn ? "Member" : "成员"}</option>
+                            <option value="VIEWER" className="bg-slate-900 text-slate-100">{isEn ? "Viewer" : "只读成员"}</option>
                           </select>
                         ) : (
-                          <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-[#2563EB]/12 text-[#2563EB]">
-                            {ROLE_LABELS[m.tenantRole] ?? m.tenantRole}
+                          <span data-no-i18n className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-[#2563EB]/12 text-[#2563EB]">
+                            {roleLabel(m.tenantRole, isEn)}
                           </span>
                         )}
                       </td>
@@ -809,16 +1012,29 @@ export default function TeamPage() {
                             m.disabled ? "bg-[#DC2626]/15 text-[#DC2626]" : "bg-[#059669]/15 text-[#059669]"
                           }`}
                         >
-                          {m.disabled ? "已禁用" : "正常"}
+                          {m.disabled ? (isEn ? "Disabled" : "已禁用") : isEn ? "Active" : "正常"}
                         </span>
                       </td>
                       <td className={`py-2.5 pr-4 whitespace-nowrap tabular-nums ${subtleText}`}>
-                        {m.conversationCount ?? 0} 会话 / {m.messageCount ?? 0} 消息
+                        {isEn
+                          ? `${m.conversationCount ?? 0} chats / ${m.messageCount ?? 0} msgs`
+                          : `${m.conversationCount ?? 0} 会话 / ${m.messageCount ?? 0} 消息`}
                       </td>
                       <td className={`py-2.5 pr-4 whitespace-nowrap tabular-nums ${subtleText}`}>
-                        {formatTime(m.lastLoginAt)}
+                        {formatTime(m.lastLoginAt, isEn)}
                       </td>
                       <td className="py-2.5">
+                        <div className="flex items-center gap-1 flex-wrap">
+                          {canManage && (
+                            <button
+                              type="button"
+                              onClick={() => openProfileModal(m)}
+                              className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] hover:text-[#2563EB] text-[10px] whitespace-nowrap transition-colors"
+                              aria-label={isEn ? `Edit profile of ${m.username}` : `编辑成员 ${m.username} 的档案`}
+                            >
+                              {isEn ? "Edit profile" : "编辑档案"}
+                            </button>
+                          )}
                         {canManage && m.tenantRole !== "OWNER" && me?.username !== m.username && (
                           <div className="flex items-center gap-0.5">
                             {isOwner && (
@@ -857,6 +1073,7 @@ export default function TeamPage() {
                             </button>
                           </div>
                         )}
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -898,18 +1115,25 @@ export default function TeamPage() {
         {canManage && (
           <section className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold">有效邀请（{invites.length}）</h2>
+              <h2 data-no-i18n className="text-sm font-semibold">
+                {isEn ? `Active invites (${invites.length})` : `有效邀请（${invites.length}）`}
+              </h2>
               <button
                 type="button"
-                onClick={() => void loadAll()}
+                onClick={() => {
+                  void loadInvitesOnly();
+                  void loadInviteHistory(true);
+                }}
                 className={`px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] inline-flex items-center gap-1 hover:border-[#2563EB] ${subtleText}`}
-                title="刷新邀请码列表"
+                title={isEn ? "Refresh invites" : "刷新邀请码列表"}
               >
-                刷新
+                {isEn ? "Refresh" : "刷新"}
               </button>
             </div>
             <p className={`text-[11px] ${subtleText}`}>
-              复制邀请链接发给同事，对方通过链接注册后自动加入当前租户；邀请码一次性使用。
+              {isEn
+                ? "Share the invite link with colleagues. Registering via the link joins them to this team automatically; each code can be used once."
+                : "复制邀请链接发给同事，对方通过链接注册后自动加入当前租户；邀请码一次性使用。"}
             </p>
             <AsyncListState
               loading={invitesLoading}
@@ -918,7 +1142,7 @@ export default function TeamPage() {
               isEmpty={invites.length === 0}
               onRetry={() => void loadInvitesOnly()}
               compact
-              emptyNode={<p className={`text-xs py-3 text-center ${subtleText}`}>暂无有效邀请码</p>}
+              emptyNode={<p className={`text-xs py-3 text-center ${subtleText}`}>{isEn ? "No active invites" : "暂无有效邀请码"}</p>}
             >
               <div className="space-y-2">
                 {invites.map((inv) => (
@@ -931,10 +1155,12 @@ export default function TeamPage() {
                     <div className="min-w-0">
                       <div className="font-mono font-medium">{inv.code}</div>
                       <div className={`text-[11px] mt-0.5 ${subtleText}`}>
-                        角色：{ROLE_LABELS[inv.role] ?? inv.role} · 过期：{formatTime(inv.expiresAt)}
-                        {inv.email ? ` · 邮箱：${inv.email}` : ""}
-                        {inv.department ? ` · 部门：${inv.department}` : ""}
-                        {inv.note ? ` · 备注：${inv.note}` : ""}
+                        {isEn
+                          ? `Role: ${roleLabel(inv.role, true)} · Expires: ${formatTime(inv.expiresAt, true)}`
+                          : `角色：${roleLabel(inv.role, false)} · 过期：${formatTime(inv.expiresAt, false)}`}
+                        {inv.email ? (isEn ? ` · Email: ${inv.email}` : ` · 邮箱：${inv.email}`) : ""}
+                        {inv.department ? (isEn ? ` · Dept: ${inv.department}` : ` · 部门：${inv.department}`) : ""}
+                        {inv.note ? (isEn ? ` · Note: ${inv.note}` : ` · 备注：${inv.note}`) : ""}
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
@@ -944,7 +1170,7 @@ export default function TeamPage() {
                         className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-[11px] inline-flex items-center gap-1"
                       >
                         {copiedCode === inv.code ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                        {copiedCode === inv.code ? "已复制" : "复制链接"}
+                        {copiedCode === inv.code ? (isEn ? "Copied" : "已复制") : isEn ? "Copy link" : "复制链接"}
                       </button>
                       <a
                         href={`mailto:${encodeURIComponent(inv.email ?? "")}?subject=${encodeURIComponent("邀请加入 NexusRAG 团队")}&body=${encodeURIComponent(
@@ -971,17 +1197,128 @@ export default function TeamPage() {
             </AsyncListState>
           </section>
         )}
+
+        {canManage && (
+          <section className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setHistoryOpen((v) => !v)}
+                aria-expanded={historyOpen}
+                className="text-sm font-semibold inline-flex items-center gap-1.5 hover:text-[#2563EB] transition-colors"
+              >
+                <span data-no-i18n>
+                  {isEn ? `Invite history (${inviteHistory.length})` : `邀请历史（${inviteHistory.length}）`}
+                </span>
+                <span className={`text-[11px] font-normal ${subtleText}`}>{historyOpen ? "▲" : "▼"}</span>
+              </button>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <select
+                  value={historyStatusFilter}
+                  data-no-i18n
+                  onChange={(e) => setHistoryStatusFilter(e.target.value)}
+                  aria-label={isEn ? "Filter invite history by status" : "按状态筛选邀请历史"}
+                  className="px-2 py-1 rounded-lg text-[11px] bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+                >
+                  <option value="ALL" className="bg-white dark:bg-slate-900">{isEn ? "All statuses" : "全部"}</option>
+                  <option value="PENDING" className="bg-white dark:bg-slate-900">{isEn ? "Pending" : "待使用"}</option>
+                  <option value="USED" className="bg-white dark:bg-slate-900">{isEn ? "Used" : "已使用"}</option>
+                  <option value="REVOKED" className="bg-white dark:bg-slate-900">{isEn ? "Revoked" : "已撤销"}</option>
+                  <option value="EXPIRED" className="bg-white dark:bg-slate-900">{isEn ? "Expired" : "已过期"}</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={historyLoading}
+                  onClick={() => void loadInviteHistory(true)}
+                  className={`px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] hover:border-[#2563EB] disabled:opacity-50 ${subtleText}`}
+                >
+                  {historyLoading ? (isEn ? "Loading..." : "刷新中...") : isEn ? "Refresh" : "刷新"}
+                </button>
+              </div>
+            </div>
+
+            {historyOpen && (
+              <>
+                {historyError && (
+                  <div className="p-3 rounded-xl bg-[#DC2626]/10 border border-[#DC2626]/30 text-xs text-[#DC2626] flex flex-wrap items-center justify-between gap-2">
+                    <span>{historyError}</span>
+                    <button
+                      type="button"
+                      onClick={() => void loadInviteHistory(true)}
+                      className="px-2 py-1 rounded-lg border border-[#DC2626]/40 text-[11px]"
+                    >
+                      {isEn ? "Retry" : "重试"}
+                    </button>
+                  </div>
+                )}
+                {!historyError && historyLoading && inviteHistory.length === 0 ? (
+                  <p className={`text-xs py-4 text-center ${subtleText}`}>{isEn ? "Loading invite history..." : "正在加载邀请历史..."}</p>
+                ) : filteredInviteHistory.length === 0 && !historyError ? (
+                  <p className={`text-xs py-3 text-center ${subtleText}`}>
+                    {inviteHistory.length === 0
+                      ? isEn ? "No invite history yet" : "暂无邀请历史记录"
+                      : isEn ? "No invites match this status filter" : "当前筛选状态下暂无邀请记录"}
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {filteredInviteHistory.map((item) => {
+                      const meta = historyStatusMeta(item.status);
+                      return (
+                        <div
+                          key={item.id}
+                          className={`p-3 rounded-xl border text-xs space-y-1.5 ${
+                            darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2 min-w-0">
+                              <code className="font-mono font-medium">{maskInviteCode(item.code)}</code>
+                              <span className="px-1.5 py-0.5 rounded text-[10px] bg-slate-500/12">
+                                {roleLabel(item.role ?? "MEMBER", isEn)}
+                              </span>
+                            </div>
+                            <span data-no-i18n className={`px-2 py-0.5 rounded text-[10px] font-semibold ${meta.cls}`}>
+                              {meta.label}
+                            </span>
+                          </div>
+                          <div className={`text-[11px] ${subtleText}`}>
+                            {item.email ? (isEn ? `Email: ${item.email} · ` : `邮箱：${item.email} · `) : ""}
+                            {isEn ? "Dept: " : "部门："}{item.department || "-"}
+                            {item.note ? (isEn ? ` · Note: ${item.note}` : ` · 备注：${item.note}`) : ""}
+                          </div>
+                          <div className={`text-[11px] flex flex-wrap gap-x-3 gap-y-0.5 tabular-nums ${subtleText}`}>
+                            <span>{isEn ? `Created: ${formatTime(item.createdAt, true)}` : `创建：${formatTime(item.createdAt, false)}`}</span>
+                            <span>{isEn ? `Expires: ${formatTime(item.expiresAt, true)}` : `到期：${formatTime(item.expiresAt, false)}`}</span>
+                            <span>{isEn ? `Used: ${formatTime(item.usedAt, true)}` : `使用：${formatTime(item.usedAt, false)}`}</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
+            )}
+          </section>
+        )}
       </div>
 
       <ConfirmDialog
         open={roleTarget != null}
-        title="调整成员角色"
-        description={`确定将「${roleTarget?.member.username ?? ""}」的团队角色从「${
-          ROLE_LABELS[roleTarget?.member.tenantRole ?? ""] ?? roleTarget?.member.tenantRole ?? ""
-        }」调整为「${ROLE_LABELS[roleTarget?.nextRole ?? ""] ?? roleTarget?.nextRole ?? ""}」吗？${
-          roleTarget?.nextRole === "VIEWER" ? "只读成员无法修改知识库、文档、分享链接、团队成员、共享评估、工具配置或 API Key，但可正常提问并管理本人会话。" : ""
-        }`}
-        confirmLabel="确认调整"
+        title={isEn ? "Change member role" : "调整成员角色"}
+        description={
+          isEn
+            ? `Change team role of "${roleTarget?.member.username ?? ""}" from "${roleLabel(roleTarget?.member.tenantRole, true)}" to "${roleLabel(roleTarget?.nextRole, true)}"? ${
+                roleTarget?.nextRole === "VIEWER"
+                  ? "Viewers can ask questions and manage their own conversations, but cannot modify knowledge bases, documents, share links, team members, shared evaluations, tool configs or API keys."
+                  : ""
+              }`
+            : `确定将「${roleTarget?.member.username ?? ""}」的团队角色从「${roleLabel(roleTarget?.member.tenantRole, false)}」调整为「${roleLabel(roleTarget?.nextRole, false)}」吗？${
+                roleTarget?.nextRole === "VIEWER"
+                  ? "只读成员无法修改知识库、文档、分享链接、团队成员、共享评估、工具配置或 API Key，但可正常提问并管理本人会话。"
+                  : ""
+              }`
+        }
+        confirmLabel={isEn ? "Confirm" : "确认调整"}
         onConfirm={handleConfirmRoleChange}
         onCancel={() => setRoleTarget(null)}
       />
@@ -1023,6 +1360,87 @@ export default function TeamPage() {
         onConfirm={handleLeaveTeam}
         onCancel={() => !leaveBusy && setLeaveOpen(false)}
       />
+
+      {profileTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]"
+          onClick={() => !profileBusy && setProfileTarget(null)}
+        >
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-label={isEn ? "Edit member profile" : "编辑成员档案"}
+            onSubmit={handleSaveProfile}
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-md rounded-2xl border p-5 space-y-3 shadow-2xl ${cardBg}`}
+          >
+            <h3 className="text-sm font-semibold">
+              {isEn ? `Edit profile · ${profileTarget.username}` : `编辑成员档案 · ${profileTarget.username}`}
+            </h3>
+            <p className={`text-[11px] leading-relaxed ${subtleText}`}>
+              {isEn
+                ? "Department and note are shown in the member directory and can be adjusted at any time."
+                : "部门与备注会展示在成员列表中，可随时调整。"}
+            </p>
+            <label className="text-[11px] space-y-1 block">
+              <span className={subtleText}>{isEn ? "Department (max 64 chars)" : "部门（最长 64 字）"}</span>
+              <input
+                autoFocus
+                value={profileDepartment}
+                onChange={(e) => {
+                  setProfileDepartment(e.target.value);
+                  if (profileError) setProfileError(null);
+                }}
+                maxLength={64}
+                placeholder={isEn ? "e.g. Product" : "如：产品部"}
+                className={`w-full px-3 py-2 text-sm rounded-xl bg-transparent border focus:outline-none ${
+                  darkMode ? "border-slate-700" : "border-slate-300"
+                } focus:border-[#2563EB]`}
+              />
+              <span data-no-i18n className={`block text-right text-[10px] tabular-nums ${subtleText}`}>
+                {profileDepartment.length}/64
+              </span>
+            </label>
+            <label className="text-[11px] space-y-1 block">
+              <span className={subtleText}>{isEn ? "Note (max 255 chars)" : "备注（最长 255 字）"}</span>
+              <textarea
+                rows={3}
+                value={profileNote}
+                onChange={(e) => {
+                  setProfileNote(e.target.value);
+                  if (profileError) setProfileError(null);
+                }}
+                maxLength={255}
+                placeholder={isEn ? "e.g. Onboarding buddy group A" : "如：新员工入职 A 组"}
+                className={`w-full px-3 py-2 text-sm rounded-xl bg-transparent border focus:outline-none resize-none ${
+                  darkMode ? "border-slate-700" : "border-slate-300"
+                } focus:border-[#2563EB]`}
+              />
+              <span data-no-i18n className={`block text-right text-[10px] tabular-nums ${subtleText}`}>
+                {profileNote.length}/255
+              </span>
+            </label>
+            {profileError && <p role="alert" className="text-[11px] text-[#DC2626]">{profileError}</p>}
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={profileBusy}
+                onClick={() => setProfileTarget(null)}
+                className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-500/10 disabled:opacity-50"
+              >
+                {isEn ? "Cancel" : "取消"}
+              </button>
+              <button
+                type="submit"
+                disabled={profileBusy}
+                className="px-4 py-1.5 text-xs font-medium rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white disabled:opacity-50"
+              >
+                {profileBusy ? (isEn ? "Saving..." : "保存中...") : isEn ? "Save" : "保存"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {resetTarget && (
         <div

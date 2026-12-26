@@ -2,7 +2,9 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import {
+  BookOpen,
   Bot,
+  Braces,
   Check,
   ChevronDown,
   ChevronUp,
@@ -10,7 +12,9 @@ import {
   Database,
   Download,
   ExternalLink,
+  FileText,
   Menu,
+  MoreHorizontal,
   Printer,
   RotateCcw,
   Send,
@@ -23,9 +27,23 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import { api, Citation, friendlyModelMessage, streamChat, ToolCallEvent } from "../../../lib/api";
-import type { McpTool, SharedConversationInfo, ShareListItem } from "../../../lib/api";
-import { formatDateTime, formatExportTime, localDateStamp, localTimezoneLabel, toLocalIso } from "../../../lib/time";
+import { api, Citation, fetchDocumentBlob, friendlyModelMessage, streamChat, ToolCallEvent } from "../../../lib/api";
+import type { DocumentChunk, KbDocument, McpTool, SharedConversationInfo, ShareListItem } from "../../../lib/api";
+import {
+  formatDateTime,
+  formatExportTime,
+  isExpiredAt,
+  localDateStamp,
+  localTimezoneLabel,
+  parseBackendDate,
+  toLocalIso,
+} from "../../../lib/time";
+import {
+  exportChatPdf,
+  openRenderedPrintFallback,
+  type CitationAppendixMode,
+  type PdfTemplate,
+} from "../../../lib/exportChatPdf";
 import { MarkdownView } from "../../../components/MarkdownView";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { AsyncListState } from "../../../components/AsyncListState";
@@ -182,26 +200,25 @@ const GENERAL_QUICK_QUESTIONS = [
   "如何设计一个可扩展的微服务架构",
 ];
 
+/** 自定义小时下拉选项值 */
+const CUSTOM_EXPIRY_VALUE = -1;
+
 /**
- * 把当前分享的到期时间映射到弹窗的有效期选项（永久 / 1 天 / 7 天 / 30 天）：
- * 映射到最接近的档位，真实到期时间同时展示在选项下方。
+ * 把当前分享的到期时间映射到弹窗的有效期选项（永久 / 1 天 / 7 天 / 30 天 / 自定义小时）：
+ * 预设档位附近（容差 15 分钟）匹配预设；非预设小时数自动回填到“自定义小时”，避免误覆盖。
  */
-function mapExpiryHours(expiresAt?: string | null): number {
-  if (!expiresAt) return 0;
-  const remainingMs = new Date(expiresAt).getTime() - Date.now();
-  if (!Number.isFinite(remainingMs) || remainingMs <= 0) return 0;
+function mapExpirySelection(expiresAt?: string | null): { value: number; customHours: string } {
+  if (!expiresAt || isExpiredAt(expiresAt)) return { value: 0, customHours: "48" };
+  const d = parseBackendDate(expiresAt);
+  const remainingMs = d.getTime() - Date.now();
+  if (!Number.isFinite(remainingMs) || remainingMs <= 0) return { value: 0, customHours: "48" };
   const hours = remainingMs / 3_600_000;
-  const options = [24, 168, 720];
-  let best = options[0];
-  let bestDiff = Number.POSITIVE_INFINITY;
-  for (const option of options) {
-    const diff = Math.abs(option - hours);
-    if (diff < bestDiff) {
-      bestDiff = diff;
-      best = option;
-    }
+  const presets = [24, 168, 720];
+  for (const preset of presets) {
+    if (Math.abs(preset - hours) <= 0.25) return { value: preset, customHours: String(preset) };
   }
-  return best;
+  const custom = Math.max(1, Math.min(8760, Math.round(hours)));
+  return { value: CUSTOM_EXPIRY_VALUE, customHours: String(custom) };
 }
 
 export default function ChatPage() {
@@ -218,6 +235,7 @@ export default function ChatPage() {
     conversations,
     activeConversationId,
     setActiveConversationId,
+    upsertConversation,
     patchConversationKb,
     loadConversations,
     streaming,
@@ -241,10 +259,20 @@ export default function ChatPage() {
   const [expandedCitations, setExpandedCitations] = useState<Record<string, boolean>>({});
   const [activeCitationKey, setActiveCitationKey] = useState<string | null>(null);
   const [previewCitation, setPreviewCitation] = useState<Citation | null>(null);
+  /** 原文档全文预览（与单分块详情抽屉区分） */
+  const [docPreviewCitation, setDocPreviewCitation] = useState<{ citation: Citation; kbId: number | null } | null>(null);
+  const [docPreviewChunks, setDocPreviewChunks] = useState<DocumentChunk[]>([]);
+  const [docPreviewMeta, setDocPreviewMeta] = useState<KbDocument | null>(null);
+  const [docPreviewLoading, setDocPreviewLoading] = useState(false);
+  const [docPreviewError, setDocPreviewError] = useState<string | null>(null);
+  const [docFileBusy, setDocFileBusy] = useState<"download" | "open" | null>(null);
+  const docPreviewContainerRef = useRef<HTMLDivElement>(null);
+  const docPreviewSeqRef = useRef(0);
   const [shareOpen, setShareOpen] = useState(false);
   const [shareToken, setShareToken] = useState<string | null>(null);
   const [shareInfo, setShareInfo] = useState<SharedConversationInfo | null>(null);
   const [shareExpiry, setShareExpiry] = useState(0);
+  const [customHoursInput, setCustomHoursInput] = useState("48");
   /** 用户是否在本次弹窗中实际改过有效期（未改则不提交 expiresInHours，避免静默改配置） */
   const [shareExpiryTouched, setShareExpiryTouched] = useState(false);
   /** 当前分享是否已设置访问密码（弹窗回填提示：已设置密码，留空表示不修改） */
@@ -278,11 +306,25 @@ export default function ChatPage() {
   const [cleanExpiredBusy, setCleanExpiredBusy] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [kbDocCount, setKbDocCount] = useState<number | null>(null);
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+  const [localTitles, setLocalTitles] = useState<Record<number, string>>({});
+  /** PDF 导出弹窗与进度 */
+  const [pdfDialogOpen, setPdfDialogOpen] = useState(false);
+  const [pdfTemplate, setPdfTemplate] = useState<PdfTemplate>("simple");
+  const [pdfHeaderText, setPdfHeaderText] = useState("");
+  const [pdfWatermark, setPdfWatermark] = useState(false);
+  const [pdfCitationMode, setPdfCitationMode] = useState<CitationAppendixMode>("summary");
+  const [pdfExporting, setPdfExporting] = useState(false);
+  const [pdfProgress, setPdfProgress] = useState(0);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const pdfLockRef = useRef(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const composerInputRef = useRef<HTMLTextAreaElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const stopRequestedRef = useRef(false);
+  /** 当前流式请求归属的会话 ID：切会话后旧流不得写入新会话视图或把 active 改回 */
+  const streamConvIdRef = useRef<number | null>(null);
   // 新建会话时跳过一次 history 拉取，避免空数组覆盖乐观插入的消息
   const skipHistoryLoadRef = useRef(false);
   // 同步提交锁（P0-1）：setState 异步生效，事件双触发时 streaming 判断挡不住；
@@ -347,9 +389,14 @@ export default function ChatPage() {
           );
         }
       } catch (err) {
-        if (!cancelled) {
+        if (!cancelled && useWorkspaceStore.getState().activeConversationId === activeConversationId) {
           // P1-3：本地缓存的会话已失效（被删除或无权限）时自动重置，避免首次提问就报错
           const message = err instanceof Error ? err.message : "";
+          // 若流式请求正在进行中，不因历史拉取失败而清空当前流式视图
+          if (useWorkspaceStore.getState().streaming) {
+            setHistoryError(message || "加载失败");
+            return;
+          }
           if (/对话不存在|无权限|404/.test(message)) {
             setMessages([]);
             skipHistoryLoadRef.current = true;
@@ -430,6 +477,12 @@ export default function ChatPage() {
       if (e.key !== "Escape") return;
       if (previewCitation) {
         setPreviewCitation(null);
+      } else if (docPreviewCitation) {
+        setDocPreviewCitation(null);
+      } else if (pdfDialogOpen && !pdfExporting) {
+        setPdfDialogOpen(false);
+      } else if (mobileMoreOpen) {
+        setMobileMoreOpen(false);
       } else if (toolDialogOpen) {
         setToolDialogOpen(false);
       } else if (shareOpen && !shareBusy) {
@@ -438,7 +491,7 @@ export default function ChatPage() {
     }
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [previewCitation, shareOpen, shareBusy, toolDialogOpen]);
+  }, [previewCitation, docPreviewCitation, pdfDialogOpen, pdfExporting, mobileMoreOpen, shareOpen, shareBusy, toolDialogOpen]);
 
   useEffect(() => {
     // P2-11：只滚动消息容器自身，禁止 scrollIntoView 带动 window / 外层滚动容器
@@ -544,11 +597,26 @@ export default function ChatPage() {
         const rawTitle = questionText.trim();
         const title = rawTitle.length > 30 ? `${rawTitle.slice(0, 30)}…` : rawTitle;
         const created = await api.createConversation(title, selectedKbId);
-        convId = created.id;
-        skipHistoryLoadRef.current = true;
-        setActiveConversationId(created.id);
-        patchConversationKb(created.id, created.kbId ?? selectedKbId);
-        loadConversations();
+        // 若等待接口期间用户手动切换到了其它会话，不抢占当前视图（仍后台拉取列表刷新侧边栏）
+        const stillOnSameView = useWorkspaceStore.getState().activeConversationId === existingConversationId;
+        if (created?.id != null && stillOnSameView) {
+          convId = created.id;
+          const convWithKb = { ...created, kbId: created.kbId ?? selectedKbId };
+          // (b) 先把后端返回的新会话对象乐观 upsert 到列表顶部，再原子设置 activeConversationId
+          upsertConversation(convWithKb);
+          patchConversationKb(created.id, convWithKb.kbId);
+          setLocalTitles((prev) => ({ ...prev, [created.id]: created.title || title }));
+          skipHistoryLoadRef.current = true;
+          setActiveConversationId(created.id);
+          requestKbId = convWithKb.kbId ?? null;
+          // 后台强制刷新（store 内会等待在途旧请求结束后再拉新快照，且不会丢弃乐观插入项）
+          void loadConversations(true);
+        } else if (created?.id != null) {
+          // 用户已切走：会话已落库但不写入当前视图，仅刷新侧边栏并中止本次提交展示
+          void loadConversations(true);
+          showToast("会话已创建并保留在侧边栏中，本次提问已取消（您已切换会话）", "info");
+          return;
+        }
       } catch {
         // fallback to stateless stream if conversation API is unavailable
       }
@@ -571,6 +639,15 @@ export default function ChatPage() {
       kbUsed: requestKbId != null,
       createdAt: new Date().toISOString(),
       thresholdUsed: effectiveMinScore,
+    };
+
+    // 视图守卫：流式回调只更新归属会话仍在屏幕上的消息，切走后绝不污染新会话视图或重置 active
+    streamConvIdRef.current = convId ?? null;
+    const isViewingStreamTarget = () =>
+      useWorkspaceStore.getState().activeConversationId === (convId ?? null);
+    const updateStreamMessages = (updater: (prev: ChatMessage[]) => ChatMessage[]) => {
+      if (!isViewingStreamTarget()) return;
+      setMessages(updater);
     };
 
     // B-10：重新生成时截断旧回答（truncateFrom），替换而非追加；用户消息已存在，不再重复追加
@@ -603,19 +680,19 @@ export default function ChatPage() {
         {
           onCitations: (citations) => {
             markActivity();
-            setMessages((prev) =>
+            updateStreamMessages((prev) =>
               prev.map((m) => (m.id === assistantId ? { ...m, citations } : m))
             );
           },
           onMeta: (meta) => {
             markActivity();
-            setRetrievalMeta(meta);
+            if (isViewingStreamTarget()) setRetrievalMeta(meta);
           },
           onToken: (text) => {
             clearTimeout(coldTimer);
             markActivity();
-            setColdStartHint(false);
-            setMessages((prev) =>
+            if (isViewingStreamTarget()) setColdStartHint(false);
+            updateStreamMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantId ? { ...m, content: m.content + text } : m
               )
@@ -624,8 +701,8 @@ export default function ChatPage() {
           onToolCall: (toolCall) => {
             clearTimeout(coldTimer);
             markActivity();
-            setColdStartHint(false);
-            setMessages((prev) =>
+            if (isViewingStreamTarget()) setColdStartHint(false);
+            updateStreamMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantId
                   ? { ...m, toolCalls: [...(m.toolCalls ?? []), toolCall] }
@@ -635,8 +712,12 @@ export default function ChatPage() {
           },
           onDone: (payload) => {
             clearTimeout(coldTimer);
-            setColdStartHint(false);
+            if (isViewingStreamTarget()) setColdStartHint(false);
             setStreaming(false);
+            if (streamConvIdRef.current === convId) streamConvIdRef.current = null;
+            // 完成后后台刷新会话列表（标题/排序与服务端一致），不影响 activeConversationId
+            void loadConversations(true);
+            if (!isViewingStreamTarget()) return;
             if (stopRequestedRef.current) {
               // 取消触发的流结束不覆盖停止标记，仅补充服务端消息 ID
               if (payload?.messageId && payload.messageId > 0) {
@@ -656,11 +737,11 @@ export default function ChatPage() {
           },
           onError: (err) => {
             clearTimeout(coldTimer);
-            setColdStartHint(false);
+            if (isViewingStreamTarget()) setColdStartHint(false);
             regenerateBackupRef.current = null;
             const friendlyErr = friendlyModelMessage(err);
             streamError = friendlyErr;
-            setMessages((prev) =>
+            updateStreamMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantId
                   ? {
@@ -674,6 +755,8 @@ export default function ChatPage() {
               )
             );
             setStreaming(false);
+            if (streamConvIdRef.current === convId) streamConvIdRef.current = null;
+            void loadConversations(true);
           },
         },
         controller.signal,
@@ -688,14 +771,15 @@ export default function ChatPage() {
       );
     } catch {
       clearTimeout(coldTimer);
-      setColdStartHint(false);
+      if (isViewingStreamTarget()) setColdStartHint(false);
       if (stopRequestedRef.current) {
         // 主动停止由 handleStop 统一处理状态与落库同步，避免重复恢复/覆盖
         stopRequestedRef.current = false;
         setStreaming(false);
+        if (streamConvIdRef.current === convId) streamConvIdRef.current = null;
         return;
       }
-      const backup = regenerateBackupRef.current;
+      const backup = isViewingStreamTarget() ? regenerateBackupRef.current : null;
       if (streamTimeoutRef.current) {
         if (convId) void api.cancelChat(convId).catch(() => undefined);
         if (backup && opts?.truncateFrom === backup.index) {
@@ -708,7 +792,7 @@ export default function ChatPage() {
           showToast("重新生成响应超时，已保留原回答", "error");
         } else {
           regenerateBackupRef.current = null;
-          setMessages((prev) =>
+          updateStreamMessages((prev) =>
             prev.map((m) =>
               m.id === assistantId
                 ? { ...m, error: "响应超时（90 秒未收到新内容），请点击重试", stopped: false }
@@ -726,18 +810,21 @@ export default function ChatPage() {
         regenerateBackupRef.current = null;
         showToast("已停止本次重新生成，已保留原回答", "info");
       } else {
-        setMessages((prev) =>
+        updateStreamMessages((prev) =>
           prev.map((m) => (m.id === assistantId ? { ...m, stopped: true } : m))
         );
       }
       setStreaming(false);
+      if (streamConvIdRef.current === convId) streamConvIdRef.current = null;
+      void loadConversations(true);
     }
 
-    // P1-3：复用的会话已失效时，自动新建会话并重发一次，用户无需手动「新建对话」
+    // P1-3：复用的会话已失效时，自动新建会话并重发一次（仅当用户仍停留在该会话视图）
     if (
       streamError &&
       /对话不存在|无权限|not found/i.test(streamError) &&
       existingConversationId != null &&
+      isViewingStreamTarget() &&
       opts?.allowRecover !== false
     ) {
       setMessages((prev) => prev.filter((m) => m.id !== userMsg.id && m.id !== assistantId));
@@ -779,7 +866,7 @@ export default function ChatPage() {
   function handleStop() {
     if (!streaming) return;
     const backup = regenerateBackupRef.current;
-    const convId = activeConversationId;
+    const convId = streamConvIdRef.current ?? activeConversationId;
     stopRequestedRef.current = true;
     setColdStartHint(false);
     if (backup) {
@@ -910,58 +997,93 @@ export default function ChatPage() {
     showToast(`已导出 ${filename}（已保存到浏览器默认下载目录）`, "success");
   }
 
-  /** 导出 PDF：优先打开打印视图；浏览器拦截弹窗时降级为下载打印版 HTML 文件 */
-  function handleExportPdf() {
+  /** 打开 PDF 导出选项弹窗（预览用 MarkdownView 渲染，下载直接生成 .pdf 文件） */
+  function openPdfDialog() {
+    setMobileMoreOpen(false);
     if (messages.length === 0) return;
-    const escapeHtml = (text: string) =>
-      text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-    const rows = messages
-      .map((m) => {
-        const cites = m.citations && m.citations.length > 0
-          ? `<div class="cites"><strong>参考来源</strong><ol>${m.citations
-              .map((c) => `<li>${escapeHtml(c.fileName || `文档 #${c.docId}`)} · 分块 #${c.chunkIndex != null ? c.chunkIndex + 1 : c.chunkId} · 相关度 ${c.score.toFixed(4)}<br/>${escapeHtml(c.content)}</li>`)
-              .join("")}</ol></div>`
-          : "";
-        return `<section class="msg ${m.role}"><div class="role">${m.role === "user" ? "用户" : "Nexus 助手"}</div><div class="content">${escapeHtml(m.content)}</div>${cites}</section>`;
-      })
-      .join("");
-    const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/>
-<title>${escapeHtml(exportTitle)} - NexusRAG 对话导出</title>
-<style>
-body{font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;color:#111827;margin:32px;line-height:1.6}
-h1{font-size:18px;margin:0 0 4px}.meta{font-size:11px;color:#6b7280;margin-bottom:20px}
-.msg{border:1px solid #e5e7eb;border-radius:10px;padding:12px 14px;margin-bottom:12px;page-break-inside:avoid}
-.msg.user{background:#f8fafc}.role{font-size:11px;font-weight:600;color:#2563eb;margin-bottom:6px}
-.content{white-space:pre-wrap;font-size:12px}.cites{margin-top:8px;font-size:10px;color:#4b5563}
-.cites ol{margin:4px 0 0 16px;padding:0}.cites li{margin-bottom:4px}
-@media print{body{margin:12mm}.msg{border-color:#ddd}}
-</style></head><body>
-<h1>${escapeHtml(exportTitle)}</h1>
-<div class="meta">导出时间：${new Date().toLocaleString("zh-CN", { hour12: false })}（${localTimezoneLabel()}） · 对话 ${messages.length} 条消息 · NexusRAG</div>
-${rows}
-</body></html>`;
-    const win = window.open("", "_blank", "width=900,height=760");
-    if (!win) {
-      // 弹窗被拦截时的兜底：下载可直接打开打印的 HTML 文件，不依赖弹窗权限
-      const filename = `${exportFileBase}-print.html`;
-      const blob = new Blob([html], { type: "text/html;charset=utf-8" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = filename;
-      a.style.display = "none";
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 10000);
-      showToast(`浏览器拦截了打印窗口，已改为下载打印版文件 ${filename}；在浏览器中打开后按 Ctrl+P 即可另存为 PDF`, "info");
-      return;
+    setPdfHeaderText(exportTitle);
+    setPdfError(null);
+    setPdfProgress(0);
+    setPdfDialogOpen(true);
+  }
+
+  function handleExportPdf() {
+    openPdfDialog();
+  }
+
+  function buildPdfOptions() {
+    return {
+      title: exportTitle,
+      kbName: boundKbId != null ? currentKbName : undefined,
+      messages: messages
+        .filter((m) => (m.content || "").trim().length > 0)
+        .map((m) => ({ role: m.role, content: m.content, citations: m.citations, createdAt: m.createdAt })),
+      template: pdfTemplate,
+      headerText: pdfHeaderText.trim() || exportTitle,
+      showWatermark: pdfWatermark,
+      citationMode: pdfCitationMode,
+      lang: language,
+      fileBase: exportFileBase,
+    };
+  }
+
+  /** 下载真正的 PDF 文件（Blob -> <a download>），带进度与防重复点击 */
+  async function runPdfDownload() {
+    if (pdfLockRef.current || messages.length === 0) return;
+    pdfLockRef.current = true;
+    setPdfExporting(true);
+    setPdfError(null);
+    setPdfProgress(3);
+    try {
+      const result = await exportChatPdf({
+        ...buildPdfOptions(),
+        onProgress: (p) => setPdfProgress(p),
+      });
+      setPdfProgress(100);
+      showToast(
+        language === "en"
+          ? `Exported ${result.filename} (${result.pageCount} pages)`
+          : `已导出 PDF 文件 ${result.filename}（${result.pageCount} 页）${result.truncated ? "（已达最大页数上限）" : ""}，已保存到下载目录`,
+        "success"
+      );
+      setPdfDialogOpen(false);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "PDF 生成失败";
+      setPdfError(message);
+      // 失败回退：打开已渲染 Markdown 的打印 HTML（Blob URL 新标签页，避免 window.open 拦截）
+      try {
+        openRenderedPrintFallback(buildPdfOptions());
+        showToast(
+          language === "en"
+            ? "PDF rendering failed. Opened rendered print HTML instead (Ctrl/Cmd+P to save as PDF)."
+            : "直接生成 PDF 失败，已改为打开渲染好的打印页面（可按 Ctrl+P 另存为 PDF）",
+          "info"
+        );
+      } catch {
+        showToast(message, "error");
+      }
+    } finally {
+      setPdfExporting(false);
+      pdfLockRef.current = false;
     }
-    win.document.write(html);
-    win.document.close();
-    win.focus();
-    setTimeout(() => win.print(), 350);
-    showToast("已打开打印视图，请在打印窗口选择「另存为 PDF」保存文件", "success");
+  }
+
+  function handleOpenPrintHtml(forceDownload = false) {
+    try {
+      const mode = openRenderedPrintFallback(buildPdfOptions(), forceDownload);
+      showToast(
+        mode === "opened"
+          ? language === "en"
+            ? "Opened rendered print page in a new tab (press Ctrl/Cmd+P to save as PDF)."
+            : "已在新标签页打开渲染后的打印页（按 Ctrl+P 可另存为 PDF）"
+          : language === "en"
+            ? "Print HTML file downloaded."
+            : "打印版 HTML 已下载（用浏览器打开后按 Ctrl+P 可另存为 PDF）",
+        "success"
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "打开打印视图失败", "error");
+    }
   }
 
   /** 开启会话分享：生成/复用只读链接并复制到剪贴板 */
@@ -982,8 +1104,12 @@ ${rows}
       showToast(message, "error");
       return;
     }
-    if (shareExpiryTouched && (!Number.isInteger(shareExpiry) || (shareExpiry !== 0 && (shareExpiry < 1 || shareExpiry > 8760)))) {
-      const message = "有效期小时数须为整数 0（永久）或 1–8760";
+    const resolvedExpiry = resolveShareExpiryHours();
+    if (shareExpiryTouched && resolvedExpiry == null) {
+      const message =
+        language === "en"
+          ? "Expiry hours must be an integer 0 (permanent) or 1–8760."
+          : "有效期小时数须为整数 0（永久）或 1–8760";
       setShareError(message);
       showToast(message, "error");
       return;
@@ -1006,8 +1132,8 @@ ${rows}
       // 仅提交用户实际改动的字段：未改有效期不传 expiresInHours，未改密码不传 password
       const payload: { expiresInHours?: number | null; password?: string | null } = {};
       if (shareExpiryTouched) {
-        // 0 表示永久有效（后端显式清空到期时间），>0 表示从当前时刻起的有效期小时数
-        payload.expiresInHours = shareExpiry > 0 ? shareExpiry : 0;
+        // 0 表示永久有效（后端显式清空到期时间），1–8760 表示有效期小时数（字段名与后端 expiresInHours 契约一致）
+        payload.expiresInHours = resolvedExpiry ?? 0;
       }
       if (password) {
         payload.password = password;
@@ -1015,6 +1141,8 @@ ${rows}
       const info = await api.shareConversation(activeConversationId, payload);
       setShareInfo(info);
       setShareToken(info.token);
+      setShareCurrentExpiresAt(info.expiresAt ?? null);
+      if (password || info.hasPassword) setShareHasPassword(true);
       setShareOpen(true);
       const url = `${window.location.origin}/share?token=${info.token}`;
       try {
@@ -1067,7 +1195,9 @@ ${rows}
         // 回填当前有效期与密码状态：未改动时不会提交这些字段（避免直接保存静默改配置）
         setShareHasPassword(hasPassword);
         setShareCurrentExpiresAt(expiresAt);
-        setShareExpiry(mapExpiryHours(expiresAt));
+        const expirySel = mapExpirySelection(expiresAt);
+        setShareExpiry(expirySel.value);
+        setCustomHoursInput(expirySel.customHours);
         setShareExpiryTouched(false);
         setSharePassword("");
       } else if (activeConversationId != null) {
@@ -1100,6 +1230,8 @@ ${rows}
       if (activeConversationId === id) {
         setShareToken(null);
         setShareInfo(null);
+        setShareCurrentExpiresAt(null);
+        setShareHasPassword(false);
       }
       showToast("已取消分享，旧链接立即失效", "success");
     } catch (err) {
@@ -1119,6 +1251,8 @@ ${rows}
       await api.unshareConversation(activeConversationId);
       setShareToken(null);
       setShareInfo(null);
+      setShareCurrentExpiresAt(null);
+      setShareHasPassword(false);
       setShareList((prev) => prev.filter((s) => s.id !== activeConversationId));
       showToast("已取消分享，旧链接立即失效", "success");
     } catch (err) {
@@ -1144,12 +1278,33 @@ ${rows}
     }
   }
 
+  /** 将自定义/预设有效期解析为 expiresInHours（0 永久，1–8760 小时；非法返回 null） */
+  function resolveShareExpiryHours(): number | null {
+    if (shareExpiry !== CUSTOM_EXPIRY_VALUE) {
+      return Number.isInteger(shareExpiry) && shareExpiry >= 0 && shareExpiry <= 8760 ? shareExpiry : null;
+    }
+    const trimmed = customHoursInput.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const n = Number(trimmed);
+    if (!Number.isInteger(n) || n < 0 || n > 8760) return null;
+    return n;
+  }
+
   async function handleReshareItem(item: ShareListItem) {
     if (isViewer || reshareBusyId != null) return;
+    const hours = resolveShareExpiryHours();
+    if (hours == null) {
+      showToast(
+        language === "en" ? "Custom expiry must be 0 or an integer in 1–8760 hours." : "自定义有效期须为 0（永久）或 1–8760 之间的整数小时",
+        "error"
+      );
+      return;
+    }
     setReshareBusyId(item.id);
     try {
       const info = await api.shareConversation(item.id, {
-        expiresInHours: shareExpiry > 0 ? shareExpiry : 720,
+        // 重新分享已过期链接时，未指定正整数小时则沿用默认 30 天（720h），避免意外创建永久链接
+        expiresInHours: hours > 0 ? hours : 720,
       });
       const url = `${window.location.origin}/share?token=${info.token}`;
       try {
@@ -1166,9 +1321,7 @@ ${rows}
     }
   }
 
-  const expiredShareItems = shareList.filter(
-    (s) => s.shareExpiresAt != null && new Date(s.shareExpiresAt).getTime() <= Date.now()
-  );
+  const expiredShareItems = shareList.filter((s) => isExpiredAt(s.shareExpiresAt));
 
   async function handleCleanExpiredShares() {
     if (cleanExpiredBusy || isViewer) return;
@@ -1181,6 +1334,8 @@ ${rows}
       if (activeConversationId && expiredShareItems.some((e) => e.id === activeConversationId)) {
         setShareToken(null);
         setShareInfo(null);
+        setShareCurrentExpiresAt(null);
+        setShareHasPassword(false);
       }
       setCleanExpiredOpen(false);
       showToast(`已清理 ${expiredShareItems.length} 个过期分享链接`, "success");
@@ -1281,6 +1436,111 @@ ${rows}
     );
   }
 
+  function isTargetDocChunk(chunk: DocumentChunk, idx?: number): boolean {
+    const c = docPreviewCitation?.citation;
+    if (!c) return false;
+    if (chunk.id === c.chunkId) return true;
+    if (idx != null && c.chunkIndex != null) return chunk.chunkIndex === c.chunkIndex;
+    return false;
+  }
+
+  function scrollToDocTarget() {
+    const el = docPreviewContainerRef.current?.querySelector<HTMLElement>('[data-doc-target-chunk="true"]');
+    el?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }
+
+  /** 打开“原文档预览”：加载该 docId 的全部分块按 chunkIndex 拼接，定位并高亮被引用分块 */
+  async function openDocPreview(citation: Citation) {
+    setPreviewCitation(null);
+    setDocPreviewCitation({ citation, kbId: boundKbId });
+    setDocPreviewChunks([]);
+    setDocPreviewMeta(null);
+    setDocPreviewError(null);
+    setDocPreviewLoading(true);
+    const seq = ++docPreviewSeqRef.current;
+    if (!boundKbId) {
+      setDocPreviewLoading(false);
+      setDocPreviewError(
+        language === "en"
+          ? "Cannot determine the knowledge base of this document. Please select the knowledge base first."
+          : "未能确定该文档所属的知识库 ID，请先在输入区上方选择对应知识库后重试。"
+      );
+      return;
+    }
+    try {
+      const [chunksRes, docsRes] = await Promise.allSettled([
+        api.getDocumentChunks(boundKbId, citation.docId),
+        api.listDocs(boundKbId),
+      ]);
+      if (seq !== docPreviewSeqRef.current) return;
+      if (chunksRes.status === "rejected") {
+        throw chunksRes.reason instanceof Error ? chunksRes.reason : new Error("加载原文分块失败");
+      }
+      const sorted = [...(Array.isArray(chunksRes.value) ? chunksRes.value : [])].sort(
+        (a, b) => (a.chunkIndex ?? 0) - (b.chunkIndex ?? 0)
+      );
+      setDocPreviewChunks(sorted);
+      if (docsRes.status === "fulfilled" && Array.isArray(docsRes.value)) {
+        setDocPreviewMeta(docsRes.value.find((d) => d.id === citation.docId) ?? null);
+      }
+      window.setTimeout(() => scrollToDocTarget(), 120);
+    } catch (err) {
+      if (seq !== docPreviewSeqRef.current) return;
+      setDocPreviewError(err instanceof Error ? err.message : "加载原文档内容失败");
+    } finally {
+      if (seq === docPreviewSeqRef.current) setDocPreviewLoading(false);
+    }
+  }
+
+  /** 下载原文档：走带凭证的 fetchDocumentBlob */
+  async function handleDownloadDocOriginal() {
+    const ctx = docPreviewCitation;
+    if (!ctx?.kbId || docFileBusy) return;
+    setDocFileBusy("download");
+    try {
+      const blob = await fetchDocumentBlob(ctx.kbId, ctx.citation.docId, true);
+      const url = URL.createObjectURL(blob);
+      const fileName = docPreviewMeta?.fileName || ctx.citation.fileName || `document-${ctx.citation.docId}`;
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = fileName;
+      a.style.display = "none";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 15_000);
+      showToast(language === "en" ? `Downloading ${fileName}` : `已开始下载原文档 ${fileName}`, "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "下载原文档失败", "error");
+    } finally {
+      setDocFileBusy(null);
+    }
+  }
+
+  /** 新窗口打开原文件（PDF/文本等）：同样使用带凭证 Blob URL，避免裸 URL 401 */
+  async function handleOpenDocOriginalInNewTab() {
+    const ctx = docPreviewCitation;
+    if (!ctx?.kbId || docFileBusy) return;
+    setDocFileBusy("open");
+    try {
+      const blob = await fetchDocumentBlob(ctx.kbId, ctx.citation.docId, false);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.style.display = "none";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 120_000);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "打开原文件失败", "error");
+    } finally {
+      setDocFileBusy(null);
+    }
+  }
+
   const headerBg = darkMode
     ? "bg-[#0F172A]/90 border-slate-800"
     : "bg-white/90 border-slate-200";
@@ -1295,16 +1555,17 @@ ${rows}
   const currentKbName =
     knowledgeBases.find((k) => k.id === boundKbId)?.name ||
     (boundKbId == null ? "通用问答" : "智能问答工作台");
+  const fallbackTitle = activeConversationId ? localTitles[activeConversationId] : undefined;
   const headerTitle = activeConversationId
-    ? currentConversation?.title || "新对话"
+    ? currentConversation?.title || fallbackTitle || "新对话"
     : "新对话";
   const selectedKbEmpty = boundKbId != null && kbDocCount === 0;
   const exportTitle = (currentConversation?.title || headerTitle || "新对话").trim() || "新对话";
   const safeExportTitle =
     exportTitle.replace(/[\\/:*?"<>|\r\n]+/g, "-").replace(/\s+/g, " ").trim().slice(0, 80) || "nexusrag-chat";
   const exportFileBase = `${safeExportTitle}-${localDateStamp()}`;
-  const currentShareExpired =
-    shareCurrentExpiresAt != null && new Date(shareCurrentExpiresAt).getTime() <= Date.now();
+  const currentShareExpired = isExpiredAt(shareCurrentExpiresAt);
+  const targetDocChunkIndex = docPreviewChunks.findIndex((chunk, idx) => isTargetDocChunk(chunk, idx));
 
   return (
     <div
@@ -1332,42 +1593,121 @@ ${rows}
         </div>
         {messages.length > 0 && (
           <div className="flex items-center gap-1.5 shrink-0">
+            {/* 移动端：收进“更多”菜单，带可区分图标与文字标签 */}
+            <div className="relative sm:hidden">
+              <button
+                type="button"
+                onClick={() => setMobileMoreOpen((v) => !v)}
+                aria-expanded={mobileMoreOpen}
+                aria-haspopup="menu"
+                aria-label={language === "en" ? "More conversation actions" : "更多会话操作"}
+                title={language === "en" ? "More actions" : "更多操作（导出 / 分享）"}
+                className="min-w-[44px] min-h-[40px] px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-xs flex items-center justify-center gap-1 transition-colors"
+              >
+                <MoreHorizontal className="w-4 h-4" />
+                <span>{language === "en" ? "More" : "更多"}</span>
+              </button>
+              {mobileMoreOpen && (
+                <>
+                  <div className="fixed inset-0 z-40" onClick={() => setMobileMoreOpen(false)} aria-hidden="true" />
+                  <div
+                    role="menu"
+                    aria-label={language === "en" ? "Conversation actions" : "会话操作菜单"}
+                    className={`absolute right-0 top-full mt-1.5 z-50 w-56 rounded-xl border p-1.5 shadow-xl space-y-0.5 ${
+                      darkMode ? "bg-[#111827] border-slate-700 text-slate-100" : "bg-white border-slate-200 text-slate-900"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => { setMobileMoreOpen(false); handleExport("md"); }}
+                      title={language === "en" ? "Export Markdown (.md)" : "导出 Markdown (.md)"}
+                      aria-label={language === "en" ? "Export Markdown" : "导出 Markdown"}
+                      className="w-full px-2.5 py-2 rounded-lg text-xs flex items-center gap-2 hover:bg-slate-500/10 text-left"
+                    >
+                      <FileText className="w-4 h-4 text-blue-500 shrink-0" />
+                      <span>{language === "en" ? "Export Markdown (.md)" : "导出 Markdown（MD）"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => { setMobileMoreOpen(false); handleExport("json"); }}
+                      title={language === "en" ? "Export JSON (.json)" : "导出 JSON (.json)"}
+                      aria-label={language === "en" ? "Export JSON" : "导出 JSON"}
+                      className="w-full px-2.5 py-2 rounded-lg text-xs flex items-center gap-2 hover:bg-slate-500/10 text-left"
+                    >
+                      <Braces className="w-4 h-4 text-emerald-500 shrink-0" />
+                      <span>{language === "en" ? "Export JSON (.json)" : "导出 JSON（含审计时间）"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={handleExportPdf}
+                      title={language === "en" ? "Export PDF (.pdf)" : "导出 PDF（A4 排版直接下载）"}
+                      aria-label={language === "en" ? "Export PDF" : "导出 PDF"}
+                      className="w-full px-2.5 py-2 rounded-lg text-xs flex items-center gap-2 hover:bg-slate-500/10 text-left"
+                    >
+                      <Printer className="w-4 h-4 text-rose-500 shrink-0" />
+                      <span>{language === "en" ? "Export PDF (.pdf)" : "导出 PDF 文件"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => { setMobileMoreOpen(false); openSharePanel(); }}
+                      disabled={shareBusy}
+                      title={isViewer ? (language === "en" ? "Viewer cannot create share links" : "只读成员无法开启分享链接（可查看已有链接）") : (language === "en" ? "Share conversation" : "分享会话（有效期 / 访问密码）")}
+                      aria-label={language === "en" ? "Share conversation" : "分享会话"}
+                      className="w-full px-2.5 py-2 rounded-lg text-xs flex items-center gap-2 hover:bg-slate-500/10 text-left disabled:opacity-50"
+                    >
+                      <Share2 className="w-4 h-4 text-violet-500 shrink-0" />
+                      <span>{language === "en" ? "Share conversation" : "分享会话 / 我的分享"}</span>
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+
+            {/* 桌面端：保留带文字按钮，图标可区分 */}
             <button
               type="button"
               onClick={() => handleExport("md")}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-xs flex items-center gap-1 transition-colors"
-              title={`导出 Markdown · 命名规则：会话标题-日期（${exportFileBase}.md）`}
+              aria-label={language === "en" ? "Export Markdown" : "导出 Markdown"}
+              className="hidden sm:inline-flex px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-xs items-center gap-1 transition-colors"
+              title={`${language === "en" ? "Export Markdown" : "导出 Markdown"} · ${exportFileBase}.md`}
             >
-              <Download className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">MD</span>
+              <FileText className="w-3.5 h-3.5 text-blue-500" />
+              <span>MD</span>
             </button>
             <button
               type="button"
               onClick={() => handleExport("json")}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-xs flex items-center gap-1 transition-colors"
-              title={`导出 JSON · 命名规则：会话标题-日期（${exportFileBase}.json）`}
+              aria-label={language === "en" ? "Export JSON" : "导出 JSON"}
+              className="hidden sm:inline-flex px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-xs items-center gap-1 transition-colors"
+              title={`${language === "en" ? "Export JSON" : "导出 JSON"} · ${exportFileBase}.json`}
             >
-              <Download className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">JSON</span>
+              <Braces className="w-3.5 h-3.5 text-emerald-500" />
+              <span>JSON</span>
             </button>
             <button
               type="button"
               onClick={handleExportPdf}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-xs flex items-center gap-1 transition-colors"
-              title="导出 PDF（打印） · PDF 将打开浏览器打印视图，请选择「另存为 PDF」；若弹窗被浏览器拦截会自动降级下载同名 .html 文件。"
+              aria-label={language === "en" ? "Export PDF" : "导出 PDF"}
+              className="hidden sm:inline-flex px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-xs items-center gap-1 transition-colors"
+              title={language === "en" ? "Export PDF (A4 layout with Markdown formatting, downloads .pdf directly)" : "导出 PDF（A4 排版渲染 Markdown，直接下载 .pdf 文件）"}
             >
-              <Printer className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">PDF</span>
+              <Printer className="w-3.5 h-3.5 text-rose-500" />
+              <span>{language === "en" ? "PDF" : "PDF"}</span>
             </button>
             <button
               type="button"
               onClick={openSharePanel}
               disabled={shareBusy}
-              className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-xs flex items-center gap-1 transition-colors disabled:opacity-50"
-              title={isViewer ? "只读成员无法开启分享链接（可查看已有链接）" : "分享会话（有效期 / 访问密码）"}
+              aria-label={language === "en" ? "Share conversation" : "分享会话"}
+              className="hidden sm:inline-flex px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-xs items-center gap-1 transition-colors disabled:opacity-50"
+              title={isViewer ? (language === "en" ? "Viewer cannot create share links" : "只读成员无法开启分享链接（可查看已有链接）") : (language === "en" ? "Share conversation (expiry / password)" : "分享会话（有效期 / 访问密码）")}
             >
-              <Share2 className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">分享</span>
+              <Share2 className="w-3.5 h-3.5 text-violet-500" />
+              <span>{language === "en" ? "Share" : "分享"}</span>
             </button>
           </div>
         )}
@@ -1601,29 +1941,29 @@ ${rows}
                           type="button"
                           onClick={() => handleCopy(msg.id, msg.content)}
                           className={`px-2 py-1 rounded-lg text-[11px] inline-flex items-center gap-1 transition-colors hover:bg-slate-500/10 ${subtleText}`}
-                          aria-label="复制回答"
+                          aria-label={language === "en" ? "Copy answer" : "复制回答"}
                         >
                           {copiedId === msg.id ? (
                             <>
                               <Check className="w-3.5 h-3.5 text-[#059669]" />
-                              <span className="text-[#059669]">已复制</span>
+                              <span className="text-[#059669]">{language === "en" ? "Copied" : "已复制"}</span>
                             </>
                           ) : (
                             <>
                               <Copy className="w-3.5 h-3.5" />
-                              <span>复制</span>
+                              <span>{language === "en" ? "Copy" : "复制"}</span>
                             </>
                           )}
                         </button>
                         <button
                           type="button"
                           onClick={() => handleRegenerate(msgIdx)}
-                          title="重新生成" 
+                          title={language === "en" ? "Regenerate" : "重新生成"}
                           className={`px-2 py-1 rounded-lg text-[11px] inline-flex items-center gap-1 transition-colors hover:bg-slate-500/10 disabled:opacity-40 disabled:cursor-not-allowed ${subtleText}`}
-                          aria-label="重新生成"
+                          aria-label={language === "en" ? "Regenerate" : "重新生成"}
                         >
                           <RotateCcw className="w-3.5 h-3.5" />
-                          <span>重新生成</span>
+                          <span>{language === "en" ? "Regenerate" : "重新生成"}</span>
                         </button>
                         <button
                           type="button"
@@ -1631,12 +1971,12 @@ ${rows}
                           className={`px-2 py-1 rounded-lg text-[11px] inline-flex items-center gap-1 transition-colors hover:bg-slate-500/10 disabled:opacity-40 disabled:cursor-not-allowed ${
                             msg.feedback === "like" ? "text-[#059669]" : subtleText
                           }`}
-                          aria-label="点赞该回答"
+                          aria-label={language === "en" ? "Like this answer" : "点赞该回答"}
                           aria-pressed={msg.feedback === "like"}
-                          title="回答有帮助，点个赞"
+                          title={language === "en" ? "Helpful answer" : "回答有帮助，点个赞"}
                         >
                           <ThumbsUp className="w-3.5 h-3.5" />
-                          <span>{msg.feedback === "like" ? "已赞" : "赞"}</span>
+                          <span>{language === "en" ? (msg.feedback === "like" ? "Liked" : "Like") : (msg.feedback === "like" ? "已赞" : "赞")}</span>
                         </button>
                         <button
                           type="button"
@@ -1644,12 +1984,12 @@ ${rows}
                           className={`px-2 py-1 rounded-lg text-[11px] inline-flex items-center gap-1 transition-colors hover:bg-slate-500/10 disabled:opacity-40 disabled:cursor-not-allowed ${
                             msg.feedback === "dislike" ? "text-[#DC2626]" : subtleText
                           }`}
-                          aria-label="点踩该回答"
+                          aria-label={language === "en" ? "Dislike this answer" : "点踩该回答"}
                           aria-pressed={msg.feedback === "dislike"}
-                          title="回答不准确或没用，点个踩"
+                          title={language === "en" ? "Inaccurate or unhelpful" : "回答不准确或没用，点个踩"}
                         >
                           <ThumbsDown className="w-3.5 h-3.5" />
-                          <span>{msg.feedback === "dislike" ? "已踩" : "踩"}</span>
+                          <span>{language === "en" ? (msg.feedback === "dislike" ? "Disliked" : "Dislike") : (msg.feedback === "dislike" ? "已踩" : "踩")}</span>
                         </button>
                       </div>
                     )}
@@ -1748,13 +2088,23 @@ ${rows}
                                   <div className={`${subtleText} max-h-52 overflow-y-auto leading-relaxed`}>
                                     <MarkdownView content={c.content} />
                                   </div>
-                                  <button
-                                    type="button"
-                                    onClick={() => setPreviewCitation(c)}
-                                    className="mt-2 text-[11px] text-[#2563EB] hover:underline"
-                                  >
-                                    查看原文
-                                  </button>
+                                  <div className="mt-2 flex flex-wrap items-center gap-3">
+                                    <button
+                                      type="button"
+                                      onClick={() => void openDocPreview(c)}
+                                      className="text-[11px] font-medium text-[#2563EB] hover:underline inline-flex items-center gap-1"
+                                    >
+                                      <BookOpen className="w-3 h-3" />
+                                      {language === "en" ? "View original document" : "查看原文"}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setPreviewCitation(c)}
+                                      className={`text-[11px] hover:underline ${subtleText}`}
+                                    >
+                                      {language === "en" ? "Chunk details" : "查看分块详情"}
+                                    </button>
+                                  </div>
                                 </div>
                               );
                             })}
@@ -1999,7 +2349,9 @@ ${rows}
                     aria-haspopup="dialog"
                   >
                     <Wrench className="w-3 h-3" />
-                    {totalEnabled} 个工具可用（内置 {enabledBuiltin} · MCP {enabledMcp}{disabledCount > 0 ? `，已禁用 ${disabledCount}` : ""}）
+                    {language === "en"
+                      ? `${totalEnabled} tools available (built-in ${enabledBuiltin} · MCP ${enabledMcp}${disabledCount > 0 ? `, ${disabledCount} disabled` : ""})`
+                      : `${totalEnabled} 个工具可用（内置 ${enabledBuiltin} · MCP ${enabledMcp}${disabledCount > 0 ? `，已禁用 ${disabledCount}` : ""}）`}
                   </button>
                 );
               })()}
@@ -2158,22 +2510,25 @@ ${rows}
       )}
 
       {previewCitation && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-[1px]">
+        <div className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-[1px]" onClick={() => setPreviewCitation(null)}>
           <div
             role="dialog"
             aria-modal="true"
-            aria-label="文档分块预览"
+            aria-label="分块详情预览"
+            onClick={(e) => e.stopPropagation()}
             className={`w-full max-w-md h-full p-5 border-l flex flex-col gap-4 overflow-y-auto shadow-2xl ${cardBg}`}
           >
-            <div className="flex items-center justify-between border-b border-inherit pb-3">
-              <div>
+            <div className="flex items-center justify-between border-b border-inherit pb-3 gap-2">
+              <div className="min-w-0">
                 <h3 className="text-sm font-semibold break-all">
                   {previewCitation.fileName || `文档 #${previewCitation.docId}`}
                 </h3>
                 <p className={`text-[11px] ${subtleText}`}>
+                  {language === "en" ? "Chunk detail" : "分块详情"}
+                  {" · "}
                   {previewCitation.fileName ? `文档 #${previewCitation.docId} · ` : ""}
                   {previewCitation.chunkIndex != null
-                    ? `第 ${previewCitation.chunkIndex + 1} 块`
+                    ? (language === "en" ? `Chunk #${previewCitation.chunkIndex + 1}` : `第 ${previewCitation.chunkIndex + 1} 块`)
                     : `Chunk #${previewCitation.chunkId}`}
                   {" · Score "}
                   {previewCitation.score.toFixed(4)}
@@ -2182,14 +2537,315 @@ ${rows}
               <button
                 type="button"
                 onClick={() => setPreviewCitation(null)}
-                className="p-1.5 rounded-lg hover:bg-slate-500/10"
-                aria-label="关闭分块预览"
+                className="p-1.5 rounded-lg hover:bg-slate-500/10 shrink-0"
+                aria-label={language === "en" ? "Close chunk details" : "关闭分块详情"}
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
             <div className="text-xs leading-relaxed flex-1">
               <MarkdownView content={previewCitation.content} />
+            </div>
+            <div className="pt-2 border-t border-inherit flex justify-end">
+              <button
+                type="button"
+                onClick={() => void openDocPreview(previewCitation)}
+                className="px-3 py-1.5 rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white text-xs inline-flex items-center gap-1.5"
+              >
+                <BookOpen className="w-3.5 h-3.5" />
+                {language === "en" ? "View full original document" : "查看原文档全文"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 原文档全文预览（MF-1）：全部分块按 chunkIndex 拼接 + 高亮定位引用分块 + 版本信息 + 下载/新窗口原文件 */}
+      {docPreviewCitation && (
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-[1px]"
+          onClick={() => { docPreviewSeqRef.current += 1; setDocPreviewCitation(null); }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="原文档预览"
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-3xl h-full border-l flex flex-col shadow-2xl ${cardBg}`}
+          >
+            <div className="p-4 sm:p-5 border-b border-inherit space-y-3 shrink-0">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <h3 className="text-sm font-semibold break-all flex items-center gap-1.5">
+                    <BookOpen className="w-4 h-4 text-[#2563EB] shrink-0" />
+                    <span className="break-all">{docPreviewMeta?.fileName || docPreviewCitation.citation.fileName || `文档 #${docPreviewCitation.citation.docId}`}</span>
+                  </h3>
+                  <p className={`text-[11px] mt-1 ${subtleText}`}>
+                    {language === "en" ? "Original document preview" : "原文档全文预览"}
+                    {" · "}
+                    {language === "en" ? "Version" : "版本"} v{docPreviewMeta?.version ?? 1}
+                    {docPreviewMeta?.updatedAt ? ` · ${language === "en" ? "Updated" : "更新"} ${formatDateTime(docPreviewMeta.updatedAt)}` : ""}
+                    {docPreviewMeta?.fileType ? ` · ${String(docPreviewMeta.fileType).toUpperCase()}` : ""}
+                    {" · "}
+                    {docPreviewLoading
+                      ? (language === "en" ? "Loading..." : "正在加载全文…")
+                      : language === "en"
+                        ? `${docPreviewChunks.length} chunks in total`
+                        : `共 ${docPreviewChunks.length} 块`}
+                    {!docPreviewLoading && targetDocChunkIndex >= 0 && (
+                      <span className="text-[#2563EB] font-medium">
+                        {" · "}{language === "en" ? `Cited chunk: ${targetDocChunkIndex + 1}/${docPreviewChunks.length}` : `当前引用位置：第 ${targetDocChunkIndex + 1}/${docPreviewChunks.length} 块`}
+                      </span>
+                    )}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => { docPreviewSeqRef.current += 1; setDocPreviewCitation(null); }}
+                  className="p-1.5 rounded-lg hover:bg-slate-500/10 shrink-0"
+                  aria-label={language === "en" ? "Close original document preview" : "关闭原文档预览"}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadDocOriginal()}
+                  disabled={!docPreviewCitation.kbId || docFileBusy != null}
+                  className="px-3 py-1.5 rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  {docFileBusy === "download" ? (language === "en" ? "Downloading..." : "下载中…") : (language === "en" ? "Download original" : "下载原文档")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleOpenDocOriginalInNewTab()}
+                  disabled={!docPreviewCitation.kbId || docFileBusy != null}
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-xs inline-flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  {docFileBusy === "open" ? (language === "en" ? "Opening..." : "打开中…") : (language === "en" ? "Open original in new tab" : "新窗口打开原文件")}
+                </button>
+                {targetDocChunkIndex >= 0 && (
+                  <button
+                    type="button"
+                    onClick={scrollToDocTarget}
+                    className="ml-auto text-[11px] text-[#2563EB] hover:underline"
+                  >
+                    {language === "en" ? "Jump to cited chunk" : "重新定位到引用分块"}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div ref={docPreviewContainerRef} className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-4 space-y-2">
+              {docPreviewLoading ? (
+                <div className={`py-16 text-center text-xs ${subtleText}`}>
+                  {language === "en" ? "Loading full document chunks..." : "正在加载原文档全部分块..."}
+                </div>
+              ) : docPreviewError ? (
+                <div role="alert" className="p-3.5 rounded-xl border border-rose-500/30 bg-rose-500/10 text-xs text-rose-500 flex flex-wrap items-center justify-between gap-2">
+                  <span>{language === "en" ? "Failed to load document: " : "原文档加载失败："}{docPreviewError}</span>
+                  <button
+                    type="button"
+                    onClick={() => void openDocPreview(docPreviewCitation.citation)}
+                    className="px-2.5 py-1 rounded-lg bg-[#2563EB] text-white text-[11px]"
+                  >
+                    {language === "en" ? "Retry" : "重试"}
+                  </button>
+                </div>
+              ) : docPreviewChunks.length === 0 ? (
+                <p className={`text-xs ${subtleText}`}>{language === "en" ? "No chunks found for this document." : "该文档暂无可展示的分块。"}</p>
+              ) : (
+                <>
+                  <p className={`text-[11px] pb-1 ${subtleText}`}>
+                    {language === "en"
+                      ? "Chunks are concatenated in chunkIndex order. Highlighted section is the cited chunk."
+                      : "以下按分块序号顺序拼接为全文（高亮区域为本次引用命中的分块）。"}
+                  </p>
+                  {docPreviewChunks.map((chunk, idx) => {
+                    const isTarget = idx === targetDocChunkIndex || isTargetDocChunk(chunk, idx);
+                    return (
+                      <div
+                        key={chunk.id}
+                        data-doc-target-chunk={isTarget ? "true" : undefined}
+                        className={`rounded-xl border p-3 text-xs transition-colors ${
+                          isTarget
+                            ? "border-[#2563EB] bg-[#2563EB]/10 ring-2 ring-[#2563EB]/30"
+                            : darkMode
+                              ? "border-slate-800 bg-[#0F172A]/40"
+                              : "border-slate-200 bg-white"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between mb-1.5 text-[10px]">
+                          <span className={isTarget ? "font-semibold text-[#2563EB]" : subtleText}>
+                            {language === "en" ? `Chunk ${idx + 1}/${docPreviewChunks.length}` : `第 ${idx + 1}/${docPreviewChunks.length} 块`}
+                            {chunk.chunkIndex != null && chunk.chunkIndex !== idx ? ` (chunkIndex=${chunk.chunkIndex})` : ""}
+                            {isTarget ? (language === "en" ? " · Cited source" : " · 被引用分块") : ""}
+                          </span>
+                          {chunk.tokenCount != null && <span className={subtleText}>{chunk.tokenCount} tokens</span>}
+                        </div>
+                        <div className="leading-relaxed">
+                          <MarkdownView content={chunk.content} />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PDF 导出选项与预览弹窗（P3-1 / MF-2） */}
+      {pdfDialogOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]" onClick={() => { if (!pdfExporting) setPdfDialogOpen(false); }}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={language === "en" ? "Export PDF" : "导出 PDF 文件"}
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-3xl max-h-[90dvh] rounded-2xl border flex flex-col shadow-2xl ${cardBg}`}
+          >
+            <div className="flex items-center justify-between border-b border-inherit px-5 py-3.5 shrink-0">
+              <h3 className="text-sm font-semibold flex items-center gap-1.5">
+                <Printer className="w-4 h-4 text-rose-500" />
+                {language === "en" ? "Export PDF" : "导出 PDF 文件"}
+              </h3>
+              <button
+                type="button"
+                onClick={() => { if (!pdfExporting) setPdfDialogOpen(false); }}
+                disabled={pdfExporting}
+                className="p-1 rounded-lg hover:bg-slate-500/10 disabled:opacity-40"
+                aria-label={language === "en" ? "Close PDF export" : "关闭导出 PDF"}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="overflow-y-auto px-5 py-4 space-y-4 flex-1 min-h-0">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <label className="space-y-1 block">
+                  <span className={subtleText}>{language === "en" ? "Template" : "导出模板"}</span>
+                  <select
+                    value={pdfTemplate}
+                    disabled={pdfExporting}
+                    onChange={(e) => setPdfTemplate(e.target.value as PdfTemplate)}
+                    className="w-full px-3 py-2 rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+                  >
+                    <option value="simple">{language === "en" ? "Simple (rounded cards)" : "简洁模板（圆角卡片）"}</option>
+                    <option value="formal">{language === "en" ? "Formal (business archive)" : "正式模板（商务归档）"}</option>
+                  </select>
+                </label>
+                <label className="space-y-1 block">
+                  <span className={subtleText}>{language === "en" ? "Citations appendix" : "引用附录内容"}</span>
+                  <select
+                    value={pdfCitationMode}
+                    disabled={pdfExporting}
+                    onChange={(e) => setPdfCitationMode(e.target.value as CitationAppendixMode)}
+                    className="w-full px-3 py-2 rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+                  >
+                    <option value="summary">{language === "en" ? "Summary (file name + chunk no.)" : "精简附录（仅文件名 + 分块号，推荐）"}</option>
+                    <option value="full">{language === "en" ? "Full citation text appendix" : "完整引用附录（含分块原文）"}</option>
+                    <option value="none">{language === "en" ? "No citations" : "不附带引用附录"}</option>
+                  </select>
+                </label>
+                <label className="space-y-1 block sm:col-span-2">
+                  <span className={subtleText}>{language === "en" ? "Header text (running header + title)" : "页眉标题（文档大标题与第 2 页起页眉）"}</span>
+                  <input
+                    value={pdfHeaderText}
+                    disabled={pdfExporting}
+                    maxLength={120}
+                    onChange={(e) => setPdfHeaderText(e.target.value)}
+                    placeholder={exportTitle}
+                    className="w-full px-3 py-2 rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+                  />
+                </label>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <label className={`inline-flex items-center gap-2 cursor-pointer ${subtleText}`}>
+                  <input
+                    type="checkbox"
+                    checked={pdfWatermark}
+                    disabled={pdfExporting}
+                    onChange={(e) => setPdfWatermark(e.target.checked)}
+                    className="accent-[#2563EB]"
+                  />
+                  {language === "en" ? "Add watermark (NexusRAG · EXPORT)" : "添加浅色水印（NexusRAG · 导出文档）"}
+                </label>
+                <span className={`text-[11px] ${subtleText}`}>
+                  {language === "en" ? "A4 portrait · page numbers & running header/footer included" : "A4 纵向 · 含页眉、页脚页码与导出日期"}
+                </span>
+              </div>
+
+              {/* 弹窗预览：用 MarkdownView 真实渲染标题/加粗/列表/表格/代码块 */}
+              <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-4 max-h-64 overflow-y-auto space-y-4 text-slate-900 text-xs">
+                <div className="border-b border-slate-200 pb-2">
+                  <div className="text-base font-bold text-slate-900">{pdfHeaderText.trim() || exportTitle}</div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    {language === "en" ? `Preview · ${messages.length} messages` : `内容预览 · 共 ${messages.length} 条消息（PDF 正文将以 A4 分页输出）`}
+                  </div>
+                </div>
+                {messages.map((m, i) => (
+                  <div key={m.id || i} className="space-y-1">
+                    <div className="text-[11px] font-semibold text-[#2563EB]">
+                      {m.role === "user" ? (language === "en" ? "User" : "用户") : (language === "en" ? "Nexus Assistant" : "Nexus 助手")}
+                    </div>
+                    <div className="leading-relaxed text-slate-900">
+                      {m.role === "user" ? <div className="whitespace-pre-wrap">{m.content}</div> : <MarkdownView content={m.content} />}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {(pdfExporting || pdfProgress > 0) && pdfExporting && (
+                <div role="status" aria-live="polite" className="space-y-1.5">
+                  <div className="flex justify-between text-[11px] text-[#2563EB] font-medium">
+                    <span>{language === "en" ? "Generating PDF pages..." : "正在分段渲染 Markdown 并生成 PDF 页面..."}</span>
+                    <span>{pdfProgress}%</span>
+                  </div>
+                  <div className="h-2 rounded-full bg-slate-500/15 overflow-hidden">
+                    <div className="h-full bg-[#2563EB] transition-all duration-200" style={{ width: `${Math.min(100, Math.max(0, pdfProgress))}%` }} />
+                  </div>
+                </div>
+              )}
+              {pdfError && (
+                <div role="alert" className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs">
+                  {language === "en" ? "PDF export failed: " : "PDF 导出失败："}{pdfError}
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 px-5 py-3.5 border-t border-inherit shrink-0">
+              <button
+                type="button"
+                onClick={() => handleOpenPrintHtml(false)}
+                disabled={pdfExporting}
+                title={language === "en" ? "Open rendered HTML in a new tab for browser print (Ctrl+P)" : "打开 Markdown 渲染后的 HTML 页面，可浏览器 Ctrl+P 另存为 PDF"}
+                className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-500/10 disabled:opacity-50"
+              >
+                {language === "en" ? "Print HTML alternative" : "打印 HTML 备选"}
+              </button>
+              <button
+                type="button"
+                onClick={() => { if (!pdfExporting) setPdfDialogOpen(false); }}
+                disabled={pdfExporting}
+                className="px-3.5 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 disabled:opacity-50"
+              >
+                {language === "en" ? "Cancel" : "取消"}
+              </button>
+              <button
+                type="button"
+                onClick={() => void runPdfDownload()}
+                disabled={pdfExporting}
+                aria-busy={pdfExporting}
+                className="px-4 py-1.5 text-xs font-medium rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white disabled:opacity-60 inline-flex items-center gap-1.5"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {pdfExporting ? (language === "en" ? `Exporting ${pdfProgress}%` : `导出中 ${pdfProgress}%`) : (language === "en" ? "Download PDF" : "下载 PDF 文件")}
+              </button>
             </div>
           </div>
         </div>
@@ -2233,15 +2889,47 @@ ${rows}
                   onChange={(e) => {
                     setShareExpiry(Number(e.target.value));
                     setShareExpiryTouched(true);
+                    setShareError(null);
                   }}
                   className="w-full px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
                 >
-                  <option value={0}>永久有效</option>
-                  <option value={24}>1 天</option>
-                  <option value={168}>7 天</option>
-                  <option value={720}>30 天</option>
+                  <option value={0}>{language === "en" ? "Permanent" : "永久有效"}</option>
+                  <option value={24}>{language === "en" ? "1 day (24 hours)" : "1 天（24 小时）"}</option>
+                  <option value={168}>{language === "en" ? "7 days (168 hours)" : "7 天（168 小时）"}</option>
+                  <option value={720}>{language === "en" ? "30 days (720 hours)" : "30 天（720 小时）"}</option>
+                  <option value={CUSTOM_EXPIRY_VALUE}>{language === "en" ? "Custom hours..." : "自定义小时..."}</option>
                 </select>
-                <span className={`block text-[10px] ${subtleText}`}>0 表示永久有效，1–8760 小时为限时有效</span>
+                {shareExpiry === CUSTOM_EXPIRY_VALUE && (
+                  <div className="mt-1.5 space-y-1">
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min={0}
+                      max={8760}
+                      step={1}
+                      value={customHoursInput}
+                      disabled={isViewer}
+                      aria-label={language === "en" ? "Custom expiry hours (0-8760)" : "自定义有效期小时数（0–8760）"}
+                      placeholder={language === "en" ? "1–8760 (0 = permanent)" : "输入 1–8760，或 0 表示永久"}
+                      onChange={(e) => {
+                        setCustomHoursInput(e.target.value);
+                        setShareExpiryTouched(true);
+                        setShareError(null);
+                      }}
+                      className="w-full px-3 py-1.5 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+                    />
+                    {resolveShareExpiryHours() == null && (
+                      <span className="block text-[10px] text-[#DC2626]">
+                        {language === "en" ? "Enter an integer from 0 to 8760 (0 = permanent)." : "请输入 0–8760 的整数（0 表示永久有效）"}
+                      </span>
+                    )}
+                  </div>
+                )}
+                <span className={`block text-[10px] ${subtleText}`}>
+                  {language === "en"
+                    ? "Presets: permanent / 1d / 7d / 30d, or choose Custom to enter 1–8760 integer hours (0 = permanent)."
+                    : "支持预设档位或「自定义小时」；自定义输入 1–8760 整数小时限时有效，输入 0 表示永久有效"}
+                </span>
                 {shareToken && (
                   <span className={`block text-[10px] ${subtleText}`}>
                     {shareCurrentExpiresAt
@@ -2324,8 +3012,14 @@ ${rows}
                         }`}
                   </span>
                   <span>{shareInfo?.hasPassword ? "已设置访问密码" : "无访问密码"}</span>
-                  {currentShareExpired && (
-                    <span className="px-1.5 py-0.5 rounded bg-slate-500/20 text-slate-500 font-medium">已过期</span>
+                  {currentShareExpired ? (
+                    <span className="px-1.5 py-0.5 rounded bg-slate-500/20 text-slate-500 font-medium">
+                      {language === "en" ? "Expired" : "已过期"}
+                    </span>
+                  ) : (
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 font-medium">
+                      {language === "en" ? "Active" : "有效中"}
+                    </span>
                   )}
                 </div>
                 <div className="flex flex-wrap justify-end gap-2">
@@ -2337,17 +3031,20 @@ ${rows}
                     className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-500/10 disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1.5"
                   >
                     <Copy className="w-3.5 h-3.5" />
-                    复制链接
+                    {language === "en" ? "Copy link" : "复制链接"}
                   </button>
                   <a
                     href={currentShareExpired ? undefined : `/share?token=${shareToken}`}
                     aria-disabled={currentShareExpired}
+                    onClick={(e) => { if (currentShareExpired) e.preventDefault(); }}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-500/10 inline-flex items-center gap-1.5"
+                    className={`px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 inline-flex items-center gap-1.5 ${
+                      currentShareExpired ? "opacity-40 cursor-not-allowed pointer-events-none" : "hover:bg-slate-500/10"
+                    }`}
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
-                    打开
+                    {language === "en" ? "Open" : "打开"}
                   </a>
                   <button
                     type="button"
@@ -2419,7 +3116,7 @@ ${rows}
               >
                 <div className="space-y-1.5">
                   {shareList.map((item) => {
-                    const itemExpired = item.shareExpiresAt != null && new Date(item.shareExpiresAt).getTime() <= Date.now();
+                    const itemExpired = isExpiredAt(item.shareExpiresAt);
                     return (
                     <div
                       key={item.id}
@@ -2432,8 +3129,10 @@ ${rows}
                       <div className="min-w-0">
                         <div className="font-medium truncate flex items-center gap-1.5">
                           <span className="truncate">{item.title || `对话 #${item.id}`}</span>
-                          {itemExpired && (
-                            <span className="px-1.5 py-0.5 rounded bg-slate-500/20 text-slate-500 text-[10px] shrink-0">已过期</span>
+                          {itemExpired ? (
+                            <span className="px-1.5 py-0.5 rounded bg-slate-500/20 text-slate-500 text-[10px] shrink-0">{language === "en" ? "Expired" : "已过期"}</span>
+                          ) : (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/12 text-emerald-600 text-[10px] shrink-0">{language === "en" ? "Active" : "有效"}</span>
                           )}
                         </div>
                         <div className={`text-[10px] mt-0.5 ${subtleText}`}>
@@ -2464,19 +3163,30 @@ ${rows}
                             {reshareBusyId === item.id ? "处理中…" : "重新分享"}
                           </button>
                         ) : (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const url = `${window.location.origin}/share?token=${item.shareToken}`;
-                              navigator.clipboard.writeText(url).then(
-                                () => showToast("分享链接已复制", "success"),
-                                () => showToast("复制失败，请手动复制", "error")
-                              );
-                            }}
-                            className={`px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[10px] ${subtleText} hover:text-[#2563EB]`}
-                          >
-                            复制
-                          </button>
+                          <>
+                            <a
+                              href={item.shareToken ? `/share?token=${item.shareToken}` : undefined}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              aria-label={`${language === "en" ? "Open share" : "打开分享"} ${item.title || item.id}`}
+                              className={`px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[10px] ${subtleText} hover:text-[#2563EB]`}
+                            >
+                              {language === "en" ? "Open" : "打开"}
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const url = `${window.location.origin}/share?token=${item.shareToken}`;
+                                navigator.clipboard.writeText(url).then(
+                                  () => showToast("分享链接已复制", "success"),
+                                  () => showToast("复制失败，请手动复制", "error")
+                                );
+                              }}
+                              className={`px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[10px] ${subtleText} hover:text-[#2563EB]`}
+                            >
+                              {language === "en" ? "Copy" : "复制"}
+                            </button>
+                          </>
                         )}
                         <button
                           type="button"
@@ -2513,16 +3223,35 @@ ${rows}
       />
       <ConfirmDialog
         open={cleanExpiredOpen}
-        title="清理过期分享链接"
-        description={`将关闭当前 ${expiredShareItems.length} 个已过期的分享链接。此操作只关闭过期会话的分享链接，不会删除任何聊天记录。`}
-        confirmLabel="清理过期分享"
+        title={language === "en" ? "Clean up expired shares" : "清理过期分享链接"}
+        description={
+          language === "en"
+            ? `${expiredShareItems.length} expired share link(s) will be closed (chat history will NOT be deleted). Details:`
+            : `共 ${expiredShareItems.length} 条已过期分享将被关闭。此操作只关闭过期分享链接，不会删除任何聊天记录。`
+        }
+        confirmLabel={language === "en" ? "Clean up expired" : "清理过期分享"}
         danger
         busy={cleanExpiredBusy}
         onConfirm={handleCleanExpiredShares}
         onCancel={() => {
           if (!cleanExpiredBusy) setCleanExpiredOpen(false);
         }}
-      />
+      >
+        {expiredShareItems.length > 0 && (
+          <ul className="max-h-52 overflow-y-auto space-y-1.5 rounded-xl border border-slate-500/20 p-2.5 text-[11px] leading-relaxed">
+            {expiredShareItems.map((item) => (
+              <li key={item.id} className="break-all">
+                <span className="font-medium">• {item.title || `对话 #${item.id}`}</span>
+                <span className={`block text-[10px] ${subtleText}`}>
+                  {item.shareToken ? `token: ${item.shareToken.slice(0, 10)}… · ` : `ID: ${item.id} · `}
+                  {language === "en" ? "expired at " : "至 "}
+                  {formatDateTime(item.shareExpiresAt)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </ConfirmDialog>
     </div>
   );
 }

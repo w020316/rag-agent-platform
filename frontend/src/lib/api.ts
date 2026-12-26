@@ -623,7 +623,7 @@ function clearAllApiCaches() {
   clearRateLimitRetry();
 }
 
-async function request<T>(
+export async function request<T>(
   path: string,
   options: RequestInit = {},
   opts: { withAuth?: boolean; timeoutMs?: number; signal?: AbortSignal } = {}

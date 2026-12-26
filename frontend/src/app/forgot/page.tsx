@@ -93,13 +93,18 @@ export default function ForgotPasswordPage() {
           <input
             id="forgot-account"
             value={account}
+            disabled={!mounted}
+            aria-busy={!mounted}
             onChange={(e) => {
               setAccount(e.target.value);
               if (error) setError(null);
             }}
-            placeholder="输入注册的用户名或绑定邮箱"
-            className="w-full h-12 px-4 text-sm rounded-xl bg-[#090D16]/80 border border-slate-700/80 focus:outline-none focus:border-[#2563EB]"
+            placeholder={mounted ? "输入注册的用户名或绑定邮箱" : "页面加载中，请稍候…"}
+            className="w-full h-12 px-4 text-sm rounded-xl bg-[#090D16]/80 border border-slate-700/80 focus:outline-none focus:border-[#2563EB] disabled:opacity-60 disabled:cursor-wait"
           />
+          {!mounted && (
+            <p className="text-[11px] text-slate-500" role="status">正在初始化表单，加载完成前暂不可输入，避免内容丢失…</p>
+          )}
           {error && (
             <p className="text-[11px] text-red-400 flex items-center gap-1">
               <AlertCircle className="w-3.5 h-3.5 shrink-0" />

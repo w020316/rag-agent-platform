@@ -125,7 +125,10 @@ public class TenantWriteGuardFilter extends OncePerRequestFilter {
         if (uri != null && uri.startsWith("/api/evaluations")) {
             return "只读成员（VIEWER）不能修改团队共享评估数据";
         }
-        if (uri != null && (uri.startsWith("/api/kb") || uri.startsWith("/api/kbs") || uri.startsWith("/api/keys"))) {
+        if (uri != null && uri.startsWith("/api/keys")) {
+            return "只读成员（VIEWER）不能创建、吊销或删除 API Key";
+        }
+        if (uri != null && (uri.startsWith("/api/kb") || uri.startsWith("/api/kbs"))) {
             return "只读成员（VIEWER）不能修改知识库、文档或分块配置；可正常提问、检索与管理本人会话";
         }
         return "只读成员（VIEWER）不能修改团队共享资源；可正常提问、检索与管理本人会话";

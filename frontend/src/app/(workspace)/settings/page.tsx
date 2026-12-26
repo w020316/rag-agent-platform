@@ -2,14 +2,20 @@
 
 import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Check, Copy, Download, KeyRound, Menu, Plus, ShieldAlert, Trash2, UserRound } from "lucide-react";
-import { api, ApiKeyItem, AuditLogItem, SessionInfo, UserProfile } from "../../../lib/api";
+import { Check, Copy, Download, KeyRound, Menu, Pencil, Plus, ShieldAlert, Trash2, UserRound, X } from "lucide-react";
+import { api, AuditLogItem, SessionInfo, UserProfile } from "../../../lib/api";
 import { formatDateTime } from "../../../lib/time";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { AsyncListState } from "../../../components/AsyncListState";
 import { csvLine } from "../../../lib/csv";
 import { passwordStrengthError, PASSWORD_RULE_MESSAGE } from "../../../lib/validation";
 import { translateAuditDetail } from "../../../lib/auditI18n";
+import { getAuditActionLabel } from "../../../lib/auditLabels";
+import {
+  changePasswordWithSessions,
+  updateApiKey,
+  type ApiKeyWithMetrics,
+} from "../../../lib/adminKeysApi";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
 
 type Tab = "profile" | "keys";
@@ -38,85 +44,35 @@ const SCOPE_SHORT: Record<string, { zh: string; en: string }> = {
   "chat:stream": { zh: "流式问答", en: "Chat Stream" },
 };
 
-const AUDIT_ACTION_LABELS: Record<string, string> = {
-  USER_RESET_PASSWORD: "重置密码",
-  USER_DISABLE: "禁用账号",
-  USER_ENABLE: "启用账号",
-  USER_DELETE: "删除账号",
-  USER_ROLE_CHANGE: "角色变更",
-  USER_BATCH: "批量用户治理",
-  TENANT_DELETE: "删除租户",
-  TENANT_INVITE_CREATE: "生成邀请码",
-  TENANT_INVITE_REVOKE: "撤销邀请码",
-  TENANT_MEMBER_ROLE: "成员角色变更",
-  TENANT_MEMBER_REMOVE: "移除成员",
-  TENANT_MEMBER_RESET_PASSWORD: "重置成员密码",
-  TENANT_OWNERSHIP_TRANSFER: "转让所有权",
-  TENANT_LEAVE: "退出团队",
-  KB_DELETE: "删除知识库",
-  DOC_BATCH_DELETE: "批量删除文档",
-  SYSTEM_CONFIG: "系统配置",
-  LOGIN_SUCCESS: "登录成功",
-  LOGIN_FAILED: "登录失败",
-  LOGOUT: "退出登录",
-  ACCOUNT_REGISTER: "注册账号",
-  PASSWORD_CHANGE: "修改密码",
-  PASSWORD_RESET: "重置密码",
-  ACCOUNT_DELETE: "注销账号",
-  APIKEY_CREATE: "创建 API Key",
-  APIKEY_REVOKE: "吊销 API Key",
-  APIKEY_DELETE: "删除 API Key",
-  KB_CREATE: "创建知识库",
-  KB_UPDATE: "修改知识库",
-  DOC_UPLOAD: "上传文档",
-  DOC_DELETE: "删除文档",
-  MCP_CREATE: "注册 MCP 工具",
-  MCP_UPDATE: "更新 MCP 工具",
-  MCP_DELETE: "删除 MCP 工具",
-  EVAL_CREATE: "新增评估记录",
-  EVAL_UPDATE: "更新评估记录",
-  EVAL_DELETE: "删除评估记录",
-};
+/** 筛选下拉候选动作代码；展示文案统一走 getAuditActionLabel */
+const AUDIT_FILTER_ACTIONS = [
+  "LOGIN_SUCCESS", "LOGIN_FAILED", "LOGOUT", "ACCOUNT_REGISTER", "PASSWORD_CHANGE", "PASSWORD_RESET",
+  "API_KEY_CREATE", "API_KEY_REVOKE", "API_KEY_DELETE", "APIKEY_CREATE", "APIKEY_REVOKE", "APIKEY_DELETE",
+  "USER_RESET_PASSWORD", "USER_DISABLE", "USER_ENABLE", "USER_DELETE", "USER_ROLE_CHANGE", "USER_BATCH",
+  "TENANT_DELETE", "TENANT_INVITE_CREATE", "TENANT_INVITE_REVOKE", "TENANT_MEMBER_ROLE", "TENANT_MEMBER_REMOVE",
+  "TENANT_MEMBER_RESET_PASSWORD", "TENANT_OWNERSHIP_TRANSFER", "TENANT_LEAVE",
+  "KB_CREATE", "KB_UPDATE", "KB_DELETE", "DOC_UPLOAD", "DOC_DELETE", "DOC_BATCH_DELETE",
+  "MCP_CREATE", "MCP_UPDATE", "MCP_DELETE", "MCP_TOOL_TEST", "SYSTEM_CONFIG", "ACCOUNT_DELETE",
+  "EVAL_CREATE", "EVAL_UPDATE", "EVAL_DELETE",
+];
 
-const AUDIT_ACTION_LABELS_EN: Record<string, string> = {
-  USER_RESET_PASSWORD: "Reset password",
-  USER_DISABLE: "Disable account",
-  USER_ENABLE: "Enable account",
-  USER_DELETE: "Delete account",
-  USER_ROLE_CHANGE: "Role change",
-  USER_BATCH: "Batch user action",
-  TENANT_DELETE: "Delete tenant",
-  TENANT_INVITE_CREATE: "Create invite",
-  TENANT_INVITE_REVOKE: "Revoke invite",
-  TENANT_MEMBER_ROLE: "Member role change",
-  TENANT_MEMBER_REMOVE: "Remove member",
-  TENANT_MEMBER_RESET_PASSWORD: "Reset member password",
-  TENANT_OWNERSHIP_TRANSFER: "Transfer ownership",
-  TENANT_LEAVE: "Leave team",
-  KB_DELETE: "Delete knowledge base",
-  DOC_BATCH_DELETE: "Batch delete documents",
-  SYSTEM_CONFIG: "System config",
-  LOGIN_SUCCESS: "Sign in",
-  LOGIN_FAILED: "Failed sign-in",
-  LOGOUT: "Sign out",
-  ACCOUNT_REGISTER: "Account registered",
-  PASSWORD_CHANGE: "Password change",
-  PASSWORD_RESET: "Password reset",
-  ACCOUNT_DELETE: "Delete account",
-  APIKEY_CREATE: "Create API key",
-  APIKEY_REVOKE: "Revoke API key",
-  APIKEY_DELETE: "Delete API key",
-  KB_CREATE: "Create KB",
-  KB_UPDATE: "Update KB",
-  DOC_UPLOAD: "Upload document",
-  DOC_DELETE: "Delete document",
-  MCP_CREATE: "Register MCP tool",
-  MCP_UPDATE: "Update MCP tool",
-  MCP_DELETE: "Delete MCP tool",
-  EVAL_CREATE: "Create evaluation",
-  EVAL_UPDATE: "Update evaluation",
-  EVAL_DELETE: "Delete evaluation",
-};
+function normalizeScopes(scopes?: string[] | string | null): string[] {
+  if (Array.isArray(scopes)) return scopes.filter(Boolean);
+  if (typeof scopes === "string" && scopes.trim()) {
+    return scopes.split(",").map((x) => x.trim()).filter(Boolean);
+  }
+  return [...API_KEY_SCOPES];
+}
+
+/** datetime-local 值 ↔ UTC 无时区 ISO 字符串（与后端 LocalDateTime 对齐） */
+function toDatetimeLocalValue(value?: string | null): string {
+  if (!value) return "";
+  const hasZone = /Z$|[+-]\d{2}:?\d{2}$/.test(value);
+  const d = new Date(hasZone ? value : `${value.replace(" ", "T")}Z`);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
 
 function normalizeAuditDetail(action: string, detail?: string | null): string {
   if (!detail) return "";
@@ -132,7 +88,7 @@ function normalizeAuditDetail(action: string, detail?: string | null): string {
 
 export default function SettingsPage() {
   const router = useRouter();
-  const { darkMode, username, setUsername, setProfileDisplay, language, setLanguage, setSidebarOpen, showToast, logout } =
+  const { darkMode, username, setUsername, setProfileDisplay, language, setLanguage, setSidebarOpen, showToast, logout, tenantRole: storeTenantRole } =
     useWorkspaceStore();
 
   const [tab, setTab] = useState<Tab>("profile");
@@ -172,7 +128,7 @@ export default function SettingsPage() {
   const [pwdErrors, setPwdErrors] = useState<{ old?: string; next?: string; confirm?: string }>({});
   const [changingPassword, setChangingPassword] = useState(false);
 
-  const [keys, setKeys] = useState<ApiKeyItem[]>([]);
+  const [keys, setKeys] = useState<ApiKeyWithMetrics[]>([]);
   const [keysLoading, setKeysLoading] = useState(true);
   const [keysError, setKeysError] = useState<string | null>(null);
   const [keyScopes, setKeyScopes] = useState<string[]>([...API_KEY_SCOPES]);
@@ -183,9 +139,21 @@ export default function SettingsPage() {
   const [plainKey, setPlainKey] = useState<string | null>(null);
   const [plainKeyId, setPlainKeyId] = useState<number | null>(null);
   const [copiedPlain, setCopiedPlain] = useState(false);
-  const [revokeTarget, setRevokeTarget] = useState<ApiKeyItem | null>(null);
+  const [revokeTarget, setRevokeTarget] = useState<ApiKeyWithMetrics | null>(null);
   /** 永久删除已吊销 Key */
-  const [purgeTarget, setPurgeTarget] = useState<ApiKeyItem | null>(null);
+  const [purgeTarget, setPurgeTarget] = useState<ApiKeyWithMetrics | null>(null);
+  const [keySearch, setKeySearch] = useState("");
+  const [keyPage, setKeyPage] = useState(1);
+  const [keyPageSize, setKeyPageSize] = useState<10 | 20>(10);
+  const [editKeyTarget, setEditKeyTarget] = useState<ApiKeyWithMetrics | null>(null);
+  const [editKeyName, setEditKeyName] = useState("");
+  const [editKeyScopes, setEditKeyScopes] = useState<string[]>([...API_KEY_SCOPES]);
+  const [editExpiryMode, setEditExpiryMode] = useState<"never" | "days" | "date">("never");
+  const [editExpiryDays, setEditExpiryDays] = useState<string>("30");
+  const [editExpiryDate, setEditExpiryDate] = useState("");
+  const [editMonthlyQuota, setEditMonthlyQuota] = useState("");
+  const [editKeyError, setEditKeyError] = useState("");
+  const [savingKeyEdit, setSavingKeyEdit] = useState(false);
 
   const [deleteAccountOpen, setDeleteAccountOpen] = useState(false);
   const [confirmText, setConfirmText] = useState("");
@@ -397,33 +365,47 @@ export default function SettingsPage() {
   }
 
   async function handleChangePassword() {
+    const en = language === "en";
     // P1-4：逐项行内校验，明确告知具体问题而不是静默无响应
     const nextErrors: { old?: string; next?: string; confirm?: string } = {};
-    if (!oldPassword) nextErrors.old = "请输入原密码";
-    if (!newPassword) nextErrors.next = "请输入新密码";
-    else {
+    if (!oldPassword) nextErrors.old = en ? "Enter your current password" : "请输入原密码";
+    if (!newPassword) nextErrors.next = en ? "Enter a new password" : "请输入新密码";
+    else if (oldPassword && newPassword === oldPassword) {
+      nextErrors.next = en ? "New password must be different from the current password" : "新密码不能与旧密码相同";
+    } else {
       const pwdErr = passwordStrengthError(newPassword);
-      if (pwdErr) nextErrors.next = pwdErr;
+      if (pwdErr) nextErrors.next = en ? "6–128 characters, containing both letters and numbers" : pwdErr;
     }
-    if (!confirmPassword) nextErrors.confirm = "请再次输入新密码";
-    else if (newPassword !== confirmPassword) nextErrors.confirm = "两次输入的新密码不一致";
+    if (!confirmPassword) nextErrors.confirm = en ? "Re-enter the new password" : "请再次输入新密码";
+    else if (newPassword !== confirmPassword) nextErrors.confirm = en ? "Passwords do not match" : "两次输入的新密码不一致";
     setPwdErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
 
     setChangingPassword(true);
     try {
-      await api.changePassword(oldPassword, newPassword);
-      showToast("密码修改成功", "success");
+      const res = await changePasswordWithSessions(oldPassword, newPassword);
+      const baseMsg = en
+        ? "Other devices have been signed out; this device remains signed in."
+        : "其他设备登录状态已失效，当前设备保持登录";
+      const revoked = res?.revokedOtherSessions;
+      const msg =
+        typeof revoked === "number" && revoked >= 0
+          ? en
+            ? `${baseMsg} (${revoked} other session(s) revoked)`
+            : `${baseMsg}（已注销 ${revoked} 个其他设备会话）`
+          : baseMsg;
+      showToast(msg, "success");
       setOldPassword("");
       setNewPassword("");
       setConfirmPassword("");
       setPwdErrors({});
+      await loadSessions();
     } catch (err) {
-      const message = err instanceof Error ? err.message : "修改密码失败";
-      if (/原密码/.test(message)) {
+      const message = err instanceof Error ? err.message : (en ? "Failed to change password" : "修改密码失败");
+      if (/原密码|当前密码|old password|current password/i.test(message)) {
         setPwdErrors({ old: message });
       } else {
-        showToast(message);
+        showToast(message, "error");
       }
     } finally {
       setChangingPassword(false);
@@ -510,9 +492,8 @@ export default function SettingsPage() {
   }
 
   async function handleCreateKey() {
-    const isViewer = profile?.tenantRole === "VIEWER";
     if (isViewer) {
-      showToast("只读成员（VIEWER）不能创建 API Key", "error");
+      showToast(language === "en" ? "Read-only (VIEWER) members cannot create API keys" : "只读成员不能创建 API Key", "error");
       return;
     }
     if (keyScopes.length === 0) {
@@ -535,9 +516,94 @@ export default function SettingsPage() {
       setNewKeyName("");
       await loadKeys();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "创建 API Key 失败");
+      // 直接展示服务端返回的 message（例如 VIEWER 专属 403 文案）
+      showToast(err instanceof Error ? err.message : (language === "en" ? "Failed to create API key" : "创建 API Key 失败"), "error");
     } finally {
       setCreatingKey(false);
+    }
+  }
+
+  function openEditKey(k: ApiKeyWithMetrics) {
+    if (k.revoked) {
+      showToast(
+        language === "en" ? "Revoked keys cannot be edited; please create a new key" : "已吊销的 Key 不可编辑，请重新创建新 Key",
+        "error"
+      );
+      return;
+    }
+    if (isViewer) return;
+    const knownScopes = normalizeScopes(k.scopes).filter((s) => (API_KEY_SCOPES as readonly string[]).includes(s));
+    setEditKeyTarget(k);
+    setEditKeyName(k.name || "");
+    setEditKeyScopes(knownScopes.length > 0 ? knownScopes : [...API_KEY_SCOPES]);
+    setEditExpiryMode(k.expiresAt ? "date" : "never");
+    const dtLocal = toDatetimeLocalValue(k.expiresAt);
+    setEditExpiryDate(dtLocal || toDatetimeLocalValue(new Date(Date.now() + 30 * 86400000).toISOString()));
+    setEditExpiryDays("30");
+    setEditMonthlyQuota(k.monthlyQuota != null ? String(k.monthlyQuota) : "");
+    setEditKeyError("");
+  }
+
+  async function handleSaveKeyEdit() {
+    if (!editKeyTarget || savingKeyEdit) return;
+    const en = language === "en";
+    const name = editKeyName.trim();
+    if (!name || name.length > 128) {
+      setEditKeyError(en ? "Name must be 1–128 characters" : "名称长度需为 1~128 个字符");
+      return;
+    }
+    if (/[<>]/.test(name)) {
+      setEditKeyError(en ? "Name cannot contain < or >" : "名称不能包含 < 或 > 尖括号");
+      return;
+    }
+    if (editKeyScopes.length === 0) {
+      setEditKeyError(en ? "Select at least one permission scope" : "请至少保留一项权限范围");
+      return;
+    }
+
+    let expiresAt: string | null = null;
+    if (editExpiryMode === "days") {
+      const days = Number(editExpiryDays);
+      if (!Number.isInteger(days) || days < 1 || days > 3650) {
+        setEditKeyError(en ? "Days must be an integer between 1 and 3650" : "有效天数需为 1~3650 的整数");
+        return;
+      }
+      expiresAt = new Date(Date.now() + days * 86400000).toISOString();
+    } else if (editExpiryMode === "date") {
+      if (!editExpiryDate) {
+        setEditKeyError(en ? "Choose an expiry date and time" : "请选择到期时间");
+        return;
+      }
+      const d = new Date(editExpiryDate);
+      if (Number.isNaN(d.getTime()) || d.getTime() <= Date.now()) {
+        setEditKeyError(en ? "Expiry time must be later than now" : "到期时间必须晚于当前时间");
+        return;
+      }
+      expiresAt = d.toISOString();
+    }
+
+    let monthlyQuota: number | null = null;
+    if (editMonthlyQuota.trim() !== "") {
+      const q = Number(editMonthlyQuota.trim());
+      if (!Number.isInteger(q) || q < 1) {
+        setEditKeyError(en ? "Monthly quota must be a positive integer, or leave blank for unlimited" : "月度配额需为正整数，留空表示不限");
+        return;
+      }
+      monthlyQuota = q;
+    }
+
+    setSavingKeyEdit(true);
+    setEditKeyError("");
+    try {
+      const savedId = editKeyTarget.id;
+      const updated = await updateApiKey(savedId, { name, scopes: editKeyScopes, expiresAt, monthlyQuota });
+      setKeys((prev) => prev.map((item) => (item.id === savedId ? { ...item, ...(updated || {}), id: savedId } : item)));
+      setEditKeyTarget(null);
+      showToast(en ? "API key updated" : "API Key 已更新", "success");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : (en ? "Failed to update API key" : "更新 API Key 失败"), "error");
+    } finally {
+      setSavingKeyEdit(false);
     }
   }
 
@@ -598,11 +664,7 @@ export default function SettingsPage() {
   }
 
   function scopeShortLabel(scopes?: string[] | string | null): string {
-    const list: string[] = Array.isArray(scopes)
-      ? scopes
-      : typeof scopes === "string" && scopes.trim()
-        ? scopes.split(",").map((x) => x.trim()).filter(Boolean)
-        : [...API_KEY_SCOPES];
+    const list = normalizeScopes(scopes);
     const en = language === "en";
     const labels = list.map((s) => (SCOPE_SHORT[s] ? (en ? SCOPE_SHORT[s].en : SCOPE_SHORT[s].zh) : s));
     return labels.join(" / ");
@@ -627,12 +689,25 @@ export default function SettingsPage() {
   }
 
   function auditActionLabel(action: string): string {
-    if (language === "en") return AUDIT_ACTION_LABELS_EN[action] ?? AUDIT_ACTION_LABELS[action] ?? action;
-    return AUDIT_ACTION_LABELS[action] ?? action;
+    return getAuditActionLabel(action, language === "en" ? "en" : "zh");
   }
 
-  const isViewer = profile?.tenantRole === "VIEWER";
+  const isViewer = profile?.tenantRole ? profile.tenantRole === "VIEWER" : storeTenantRole === "VIEWER";
   const auditTotalPages = Math.max(1, Math.ceil(auditTotal / AUDIT_PAGE_SIZE));
+  const keyKeyword = keySearch.trim().toLowerCase();
+  const filteredKeys = keyKeyword
+    ? keys.filter(
+        (k) =>
+          (k.name || "").toLowerCase().includes(keyKeyword) ||
+          (k.keyPrefix || "").toLowerCase().includes(keyKeyword)
+      )
+    : keys;
+  const keyTotalPages = Math.max(1, Math.ceil(filteredKeys.length / keyPageSize));
+  const currentKeyPage = Math.min(keyPage, keyTotalPages);
+  const pagedKeys = filteredKeys.slice(
+    (currentKeyPage - 1) * keyPageSize,
+    currentKeyPage * keyPageSize
+  );
   const cliSessions = sessions.filter((s) => isCliUserAgent(s.userAgent));
   const filteredSessions =
     sessionFilter === "cli"
@@ -829,7 +904,7 @@ export default function SettingsPage() {
                       setNewPassword(e.target.value);
                       if (pwdErrors.next) setPwdErrors((prev) => ({ ...prev, next: undefined }));
                     }}
-                    placeholder={PASSWORD_RULE_MESSAGE} maxLength={128}
+                    placeholder={language === "en" ? "6–128 characters, letters and numbers" : PASSWORD_RULE_MESSAGE} maxLength={128}
                     autoComplete="new-password"
                     className={`w-full ${inputCls} ${pwdErrors.next ? "border-[#DC2626]" : ""}`}
                   />
@@ -852,7 +927,9 @@ export default function SettingsPage() {
                   {pwdErrors.confirm && <p className="text-[11px] text-[#DC2626]">{pwdErrors.confirm}</p>}
                 </div>
                 <p className={`text-xs ${subtleText}`}>
-                  密码要求：{PASSWORD_RULE_MESSAGE}；修改成功后当前登录状态保持有效。
+                  {language === "en"
+                    ? "Password requirements: 6–128 characters, containing both letters and numbers. After a successful password change, this device stays signed in while sessions on other devices are revoked; the new password cannot be the same as the old password."
+                    : "密码要求：6~128 个字符，且同时包含字母和数字。修改成功后当前设备保持登录，其他设备会话将被注销；新密码不能与旧密码相同。"}
                 </p>
               </div>
               <div className="flex justify-end">
@@ -949,15 +1026,20 @@ export default function SettingsPage() {
                     >
                       <div className="min-w-0">
                         <div className="truncate font-medium" title={s.userAgent || undefined}>
-                          {deviceLabel(s.userAgent)}
+                          <span>{deviceLabel(s.userAgent)}</span>
                           {s.current && (
-                            <span className="ml-1.5 px-1.5 py-0.5 rounded text-[10px] bg-[#059669]/15 text-[#059669]">
-                              当前设备
-                            </span>
+                            <>
+                              {" "}
+                              <span className="ml-1 px-1.5 py-0.5 rounded text-[10px] bg-[#059669]/15 text-[#059669]">
+                                {language === "en" ? "This device" : "当前设备"}
+                              </span>
+                            </>
                           )}
                         </div>
                         <div className={`text-[11px] mt-0.5 tabular-nums ${subtleText}`}>
-                          {`IP ${s.ip || "-"} · 最近活跃 ${formatDateTime(s.lastSeenAt)} · 登录于 ${formatDateTime(s.createdAt)}`}
+                          {language === "en"
+                            ? `IP ${s.ip || "-"} · Last active ${formatDateTime(s.lastSeenAt)} · Signed in ${formatDateTime(s.createdAt)}`
+                            : `IP ${s.ip || "-"} · 最近活跃 ${formatDateTime(s.lastSeenAt)} · 登录于 ${formatDateTime(s.createdAt)}`}
                         </div>
                       </div>
                       {!s.current && (
@@ -1019,8 +1101,8 @@ export default function SettingsPage() {
                   className={`px-2 py-1 rounded-lg border bg-transparent ${darkMode ? "border-slate-700" : "border-slate-300"}`}
                 >
                   <option value="">{language === "en" ? "All actions" : "全部动作"}</option>
-                  {Object.entries(language === "en" ? AUDIT_ACTION_LABELS_EN : AUDIT_ACTION_LABELS).map(([k, v]) => (
-                    <option key={k} value={k}>{v}</option>
+                  {AUDIT_FILTER_ACTIONS.map((k) => (
+                    <option key={k} value={k}>{auditActionLabel(k)}</option>
                   ))}
                 </select>
                 <input type="date" value={auditFrom} onChange={(e) => { setAuditFrom(e.target.value); setAuditPage(1); }} aria-label="开始日期" className={`px-2 py-1 rounded-lg border bg-transparent ${darkMode ? "border-slate-700" : "border-slate-300"}`} />
@@ -1154,16 +1236,20 @@ export default function SettingsPage() {
                   type="button"
                   onClick={handleCreateKey}
                   disabled={creatingKey || isViewer}
-                  title={isViewer ? "只读成员（VIEWER）不能创建或管理 API Key" : undefined}
+                  title={isViewer ? (language === "en" ? "Read-only members cannot create API keys" : "只读成员不能创建 API Key") : undefined}
                   className="px-4 py-2 text-xs font-medium rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white disabled:opacity-50 inline-flex items-center gap-1.5 shrink-0"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  {creatingKey ? "创建中..." : "创建"}
+                  {creatingKey ? (language === "en" ? "Creating..." : "创建中...") : (language === "en" ? "Create" : "创建")}
                 </button>
               </div>
               <p className={`text-[11px] ${subtleText}`}>
                 {isViewer
-                  ? "只读成员（VIEWER）：可正常提问并管理本人会话，但不能修改知识库/文档、分享链接、团队成员、共享评估、工具配置或 API Key。"
+                  ? language === "en"
+                    ? "Read-only (VIEWER) members cannot create API keys. You can still ask questions and manage your own conversations."
+                    : "只读成员不能创建 API Key：可正常提问并管理本人会话，但不能修改知识库/文档、分享链接、团队成员、共享评估、工具配置或 API Key。"
+                  : language === "en"
+                  ? "Least-privilege protection: this key can only call the endpoints selected above and cannot issue new keys, read member emails, modify accounts or deactivate accounts. The plaintext secret is shown once only."
                   : "最小权限保护：该 Key 仅能调用上方勾选的开放接口，不能签发新 Key、读取成员邮箱、修改账号或注销账号。明文仅展示这一次，请妥善保存。"}
               </p>
               {keyNameError && (
@@ -1199,17 +1285,46 @@ export default function SettingsPage() {
             </section>
 
             <section className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold">已创建的 Key ({keys.length})</h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold">
+                  {language === "en" ? `API Keys (${keys.length})` : `已创建的 Key (${keys.length})`}
+                </h2>
                 <button
                   type="button"
                   onClick={loadKeys}
                   disabled={keysLoading}
                   className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] hover:bg-slate-500/10 transition-colors disabled:opacity-50"
-                  title="刷新使用状态（最近使用时间不会实时推送，需手动刷新）"
+                  title={language === "en" ? "Refresh usage status (last-used time is not pushed in real time)" : "刷新使用状态（最近使用时间不会实时推送，需手动刷新）"}
                 >
-                  {keysLoading ? "刷新中..." : "刷新状态"}
+                  {keysLoading ? (language === "en" ? "Refreshing..." : "刷新中...") : (language === "en" ? "Refresh status" : "刷新状态")}
                 </button>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <input
+                  type="search"
+                  value={keySearch}
+                  onChange={(e) => {
+                    setKeySearch(e.target.value);
+                    setKeyPage(1);
+                  }}
+                  placeholder={language === "en" ? "Search by name or prefix…" : "按名称或前缀搜索…"}
+                  aria-label={language === "en" ? "Search API keys by name or prefix" : "按名称或前缀搜索 API Key"}
+                  className={`flex-1 min-w-[180px] ${inputCls}`}
+                />
+                <label className={`inline-flex items-center gap-1.5 text-[11px] ${subtleText}`}>
+                  <span>{language === "en" ? "Per page" : "每页"}</span>
+                  <select
+                    value={keyPageSize}
+                    onChange={(e) => {
+                      setKeyPageSize(Number(e.target.value) as 10 | 20);
+                      setKeyPage(1);
+                    }}
+                    className={`px-2 py-1.5 rounded-lg border bg-transparent ${darkMode ? "border-slate-700" : "border-slate-300"}`}
+                  >
+                    <option value={10}>10</option>
+                    <option value={20}>20</option>
+                  </select>
+                </label>
               </div>
               <AsyncListState
                 loading={keysLoading}
@@ -1218,55 +1333,112 @@ export default function SettingsPage() {
                 isEmpty={keys.length === 0}
                 onRetry={() => void loadKeys()}
                 compact
-                emptyNode={<p className={`text-xs py-3 text-center ${subtleText}`}>暂无 API Key</p>}
+                emptyNode={<p className={`text-xs py-3 text-center ${subtleText}`}>{language === "en" ? "No API keys yet" : "暂无 API Key"}</p>}
               >
+                {pagedKeys.length === 0 ? (
+                  <p className={`text-xs py-3 text-center ${subtleText}`}>
+                    {language === "en" ? "No keys match the search" : "没有匹配的 API Key"}
+                  </p>
+                ) : (
                 <div className="space-y-2">
-                  {keys.map((k) => (
+                  {pagedKeys.map((k) => (
                     <div
                       key={k.id}
-                      className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-3 ${
+                      className={`p-3 rounded-xl border text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
                         darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"
                       }`}
                     >
-                      <div className="min-w-0">
-                        <div className="font-medium">
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="font-medium break-all">
                           {k.name}{" "}
                           <span className="font-mono opacity-60">({k.keyPrefix}…)</span>
                         </div>
-                        <div className={`text-[11px] mt-0.5 ${subtleText}`}>
-                          状态：{k.revoked ? "已吊销" : "启用中"} · 权限范围：{scopeShortLabel(k.scopes)}
+                        <div className={`text-[11px] ${subtleText}`}>
+                          {language === "en" ? "Status" : "状态"}：{k.revoked ? (language === "en" ? "Revoked" : "已吊销") : (language === "en" ? "Active" : "启用中")} · {language === "en" ? "Scopes" : "权限范围"}：{scopeShortLabel(k.scopes)}
                         </div>
-                        <div className={`text-[11px] mt-0.5 tabular-nums ${subtleText}`}>
-                          {language === "en" ? "Expires" : "到期时间"}：{k.expiresAt ? formatKeyTime(k.expiresAt) : (language === "en" ? "Never" : "永不过期")} · 创建于 {formatKeyTime(k.createdAt)} · {k.lastUsedAt ? `最近使用 ${formatKeyTime(k.lastUsedAt)}` : "从未使用"}
+                        <div className={`text-[11px] tabular-nums ${subtleText}`}>
+                          {language === "en" ? "Expires" : "到期时间"}：{k.expiresAt ? formatKeyTime(k.expiresAt) : (language === "en" ? "Never" : "永不过期")} · {language === "en" ? "Created" : "创建于"}：{formatKeyTime(k.createdAt)}
+                        </div>
+                        <div className={`text-[11px] tabular-nums ${subtleText}`}>
+                          {language === "en" ? "Last used" : "最近使用"}：{k.lastUsedAt ? formatKeyTime(k.lastUsedAt) : (language === "en" ? "Never used" : "从未使用")}
+                          {" · "}{language === "en" ? "Total calls" : "累计调用"}：{k.callCount ?? 0}
+                          {" · "}{language === "en" ? "Monthly quota" : "月度配额"}：{k.monthlyQuota != null ? (language === "en" ? `${k.monthlyQuota}/mo` : `${k.monthlyQuota} 次/月`) : (language === "en" ? "Unlimited" : "不限")}
                         </div>
                       </div>
-                      {!k.revoked ? (
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                         <button
                           type="button"
                           disabled={isViewer}
-                          onClick={() => setRevokeTarget(k)}
-                          className="px-2 py-1 rounded-lg border border-[#DC2626]/40 text-[#DC2626] text-[10px] hover:bg-[#DC2626]/10 transition-colors shrink-0 disabled:opacity-40"
-                          aria-label={`吊销 ${k.name}`}
-                          title="吊销该 Key（吊销后接入立即失效）"
+                          onClick={() => openEditKey(k)}
+                          title={
+                            k.revoked
+                              ? (language === "en" ? "Revoked keys cannot be edited; create a new one instead" : "已吊销的 Key 不可编辑，请重新创建")
+                              : (language === "en" ? "Edit name, scopes, expiry and monthly quota" : "编辑名称、权限范围、有效期与月度配额")
+                          }
+                          aria-label={`${language === "en" ? "Edit" : "编辑"} ${k.name}`}
+                          className={`px-2 py-1 rounded-lg border text-[10px] inline-flex items-center gap-1 transition-colors disabled:opacity-40 ${
+                            k.revoked
+                              ? "border-slate-300 dark:border-slate-700 text-slate-400"
+                              : "border-[#2563EB]/40 text-[#2563EB] hover:bg-[#2563EB]/10"
+                          }`}
                         >
-                          吊销
+                          <Pencil className="w-3 h-3" />
+                          {language === "en" ? "Edit" : "编辑"}
                         </button>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={isViewer}
-                          onClick={() => setPurgeTarget(k)}
-                          className="p-1.5 rounded-lg hover:bg-[#DC2626]/15 text-slate-400 hover:text-[#DC2626] transition-colors shrink-0 disabled:opacity-40"
-                          aria-label={`删除已吊销的 Key ${k.name}`}
-                          title="删除这条已吊销的 Key 记录"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
+                        {!k.revoked ? (
+                          <button
+                            type="button"
+                            disabled={isViewer}
+                            onClick={() => setRevokeTarget(k)}
+                            className="px-2 py-1 rounded-lg border border-[#DC2626]/40 text-[#DC2626] text-[10px] hover:bg-[#DC2626]/10 transition-colors shrink-0 disabled:opacity-40"
+                            aria-label={`吊销 ${k.name}`}
+                            title={language === "en" ? "Revoke this key (integrations stop working immediately)" : "吊销该 Key（吊销后接入立即失效）"}
+                          >
+                            {language === "en" ? "Revoke" : "吊销"}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isViewer}
+                            onClick={() => setPurgeTarget(k)}
+                            className="p-1.5 rounded-lg hover:bg-[#DC2626]/15 text-slate-400 hover:text-[#DC2626] transition-colors shrink-0 disabled:opacity-40"
+                            aria-label={`删除已吊销的 Key ${k.name}`}
+                            title={language === "en" ? "Delete this revoked key record" : "删除这条已吊销的 Key 记录"}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>
+                )}
               </AsyncListState>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
+                <span className={`tabular-nums ${subtleText}`}>
+                  {language === "en"
+                    ? `Page ${currentKeyPage} / ${keyTotalPages} · ${filteredKeys.length} key(s)`
+                    : `第 ${currentKeyPage} / ${keyTotalPages} 页 · 共 ${filteredKeys.length} 个 Key`}
+                </span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={currentKeyPage <= 1}
+                    onClick={() => setKeyPage(Math.max(1, currentKeyPage - 1))}
+                    className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 disabled:opacity-40"
+                  >
+                    {language === "en" ? "Previous" : "上一页"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={currentKeyPage >= keyTotalPages}
+                    onClick={() => setKeyPage(Math.min(keyTotalPages, currentKeyPage + 1))}
+                    className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 disabled:opacity-40"
+                  >
+                    {language === "en" ? "Next" : "下一页"}
+                  </button>
+                </div>
+              </div>
             </section>
           </>
         )}
@@ -1343,6 +1515,136 @@ export default function SettingsPage() {
         onConfirm={handlePurgeKey}
         onCancel={() => setPurgeTarget(null)}
       />
+      {editKeyTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50"
+          onClick={() => !savingKeyEdit && setEditKeyTarget(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={language === "en" ? "Edit API Key" : "编辑 API Key"}
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-lg max-h-[90dvh] overflow-y-auto rounded-2xl border p-5 space-y-4 shadow-2xl ${cardBg}`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold">
+                {language === "en" ? `Edit API Key · ${editKeyTarget.keyPrefix}…` : `编辑 API Key · ${editKeyTarget.keyPrefix}…`}
+              </h3>
+              <button
+                type="button"
+                onClick={() => !savingKeyEdit && setEditKeyTarget(null)}
+                disabled={savingKeyEdit}
+                className="p-1.5 rounded-lg hover:bg-slate-500/10 disabled:opacity-40"
+                aria-label={language === "en" ? "Close" : "关闭"}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <label className="block text-xs space-y-1">
+              <span className={subtleText}>{language === "en" ? "Name (1–128 characters)" : "名称（1–128 个字符）"}</span>
+              <input
+                value={editKeyName}
+                maxLength={128}
+                onChange={(e) => { setEditKeyName(e.target.value); if (editKeyError) setEditKeyError(""); }}
+                className={`w-full ${inputCls}`}
+              />
+            </label>
+
+            <div className="space-y-1.5">
+              <span className={`text-xs ${subtleText}`}>{language === "en" ? "Permission scopes (at least one)" : "权限范围（至少保留一项）"}</span>
+              <div className="space-y-1.5">
+                {API_KEY_SCOPES.map((sc) => (
+                  <label key={sc} className="flex items-center gap-2 text-xs cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={editKeyScopes.includes(sc)}
+                      onChange={(e) => {
+                        setEditKeyScopes((prev) =>
+                          e.target.checked ? [...prev, sc] : prev.filter((x) => x !== sc)
+                        );
+                        if (editKeyError) setEditKeyError("");
+                      }}
+                    />
+                    <span>{language === "en" ? `${SCOPE_SHORT[sc].en} (${sc})` : SCOPE_LABEL_KEY[sc]}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2 text-xs">
+              <span className={`block ${subtleText}`}>{language === "en" ? "Expiration" : "有效期"}</span>
+              <select
+                value={editExpiryMode}
+                onChange={(e) => setEditExpiryMode(e.target.value as "never" | "days" | "date")}
+                className={`w-full ${inputCls} bg-transparent`}
+              >
+                <option value="never">{language === "en" ? "Never expires" : "永久有效（不过期）"}</option>
+                <option value="days">{language === "en" ? "Expires in N days" : "N 天后到期"}</option>
+                <option value="date">{language === "en" ? "Specific expiry time" : "指定到期时间"}</option>
+              </select>
+              {editExpiryMode === "days" && (
+                <input
+                  type="number"
+                  min={1}
+                  max={3650}
+                  step={1}
+                  value={editExpiryDays}
+                  onChange={(e) => setEditExpiryDays(e.target.value)}
+                  aria-label={language === "en" ? "Days until expiry" : "到期天数"}
+                  className={`w-full ${inputCls}`}
+                />
+              )}
+              {editExpiryMode === "date" && (
+                <input
+                  type="datetime-local"
+                  value={editExpiryDate}
+                  onChange={(e) => setEditExpiryDate(e.target.value)}
+                  aria-label={language === "en" ? "Expiry date and time" : "到期日期时间"}
+                  className={`w-full ${inputCls}`}
+                />
+              )}
+            </div>
+
+            <label className="block text-xs space-y-1">
+              <span className={subtleText}>{language === "en" ? "Monthly quota (blank = unlimited)" : "月度配额（留空 = 不限）"}</span>
+              <input
+                type="number"
+                min={1}
+                step={1}
+                value={editMonthlyQuota}
+                onChange={(e) => setEditMonthlyQuota(e.target.value)}
+                placeholder={language === "en" ? "Unlimited" : "不限"}
+                className={`w-full ${inputCls}`}
+              />
+            </label>
+
+            {editKeyError && (
+              <p role="alert" className="text-xs text-[#DC2626]">{editKeyError}</p>
+            )}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={savingKeyEdit}
+                onClick={() => setEditKeyTarget(null)}
+                className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 disabled:opacity-40"
+              >
+                {language === "en" ? "Cancel" : "取消"}
+              </button>
+              <button
+                type="button"
+                disabled={savingKeyEdit}
+                onClick={() => void handleSaveKeyEdit()}
+                className="px-4 py-1.5 text-xs font-medium rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white disabled:opacity-50"
+              >
+                {savingKeyEdit ? (language === "en" ? "Saving..." : "保存中...") : (language === "en" ? "Save" : "保存")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {/* confirmText 用于未来扩展（当前由 requireText 承担） */}
       <span className="hidden">{confirmText}</span>
     </div>

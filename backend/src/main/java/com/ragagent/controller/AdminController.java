@@ -6,6 +6,8 @@ import com.ragagent.common.ApiResponse;
 import com.ragagent.common.BizException;
 import com.ragagent.observability.AuditService;
 import com.ragagent.security.TenantContext;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -22,6 +24,7 @@ import java.util.UUID;
  * 管理员控制台（缺失功能 M-1）：用户管理、全局用量统计、重置用户密码。
  * 仅 role=admin 的账号可访问，其余请求一律 403。
  */
+@Tag(name = "管理控制台", description = "仅平台管理员（role=admin）可访问的用户治理、配置与健康监控接口")
 @RestController
 @RequestMapping("/api/admin")
 @RequiredArgsConstructor
@@ -319,11 +322,13 @@ public class AdminController {
 
     @Data
     public static class ConfigReq {
-        private Double minScore;
-        private Integer rateLimitPerMinute;
-        private Integer traceRetentionDays;
+        /** 数值字段声明为 Object 以手动校验 JSON 类型，禁止 Jackson 将字符串 "0.5" 静默强转为数值（P3-9） */
+        private Object minScore;
+        private Object rateLimitPerMinute;
+        private Object traceRetentionDays;
     }
 
+    @Operation(summary = "更新运行时配置", description = "数值字段仅接受 JSON Number（如 0.5），字符串形式返回 400")
     @PutMapping("/config")
     @Transactional
     public ApiResponse<Map<String, Object>> updateConfig(@RequestBody ConfigReq req) {
@@ -331,25 +336,25 @@ public class AdminController {
         if (req == null) {
             throw new BizException(400, "缺少配置参数");
         }
-        Double rawScore = req.getMinScore();
-        Integer rawLimit = req.getRateLimitPerMinute();
+        Double rawScore = strictDouble(req.getMinScore(), "相关性阈值 minScore");
+        Integer rawLimit = strictInteger(req.getRateLimitPerMinute(), "每分钟请求上限 rateLimitPerMinute");
+        Integer rawRetention = strictInteger(req.getTraceRetentionDays(), "Trace 保留天数 traceRetentionDays");
         if (rawScore != null) {
-            if (Double.isNaN(rawScore) || Double.isInfinite(rawScore) || rawScore < 0 || rawScore > 1) {
+            if (rawScore < 0 || rawScore > 1) {
                 throw new BizException(400, "相关性阈值需在 0 到 1 之间，当前值：" + rawScore);
             }
         }
         if (rawLimit != null && (rawLimit < 1 || rawLimit > 600)) {
             throw new BizException(400, "每分钟请求上限需在 1 到 600 之间，当前值：" + rawLimit);
         }
-        if (req.getTraceRetentionDays() != null
-                && (req.getTraceRetentionDays() < 1 || req.getTraceRetentionDays() > 365)) {
+        if (rawRetention != null && (rawRetention < 1 || rawRetention > 365)) {
             throw new BizException(400, "Trace 保留天数需在 1 到 365 之间");
         }
-        if (req.getTraceRetentionDays() != null) {
+        if (rawRetention != null) {
             runtimeConfig.set(com.ragagent.config.RuntimeConfigService.KEY_TRACE_RETENTION,
-                    String.valueOf(req.getTraceRetentionDays()));
+                    String.valueOf(rawRetention));
             auditService.log("SYSTEM_CONFIG", "CONFIG", "trace-retention",
-                    "Trace 保留天数调整为 " + req.getTraceRetentionDays());
+                    "Trace 保留天数调整为 " + rawRetention);
         }
         if (rawScore != null) {
             runtimeConfig.set(com.ragagent.config.RuntimeConfigService.KEY_MIN_SCORE, String.valueOf(rawScore));
@@ -360,6 +365,31 @@ public class AdminController {
             auditService.log("SYSTEM_CONFIG", "CONFIG", "rate-limit", "每分钟请求上限调整为 " + rawLimit);
         }
         return config();
+    }
+
+    private Double strictDouble(Object value, String label) {
+        if (value == null) return null;
+        if (!(value instanceof Number num)) {
+            throw new BizException(400, label + " 必须为数值（JSON Number），不能传字符串");
+        }
+        double d = num.doubleValue();
+        if (Double.isNaN(d) || Double.isInfinite(d)) {
+            throw new BizException(400, label + " 数值无效");
+        }
+        return d;
+    }
+
+    private Integer strictInteger(Object value, String label) {
+        if (value == null) return null;
+        if (!(value instanceof Number num)) {
+            throw new BizException(400, label + " 必须为整数（JSON Number），不能传字符串");
+        }
+        double d = num.doubleValue();
+        if (Double.isNaN(d) || Double.isInfinite(d) || d != Math.rint(d)
+                || d < Integer.MIN_VALUE || d > Integer.MAX_VALUE) {
+            throw new BizException(400, label + " 必须为有效整数");
+        }
+        return (int) d;
     }
 
     /** 系统健康与失败率监控（进程内指标 + 最近 24h 检索耗时） */
@@ -389,6 +419,206 @@ public class AdminController {
         long failed = ((Number) data.getOrDefault("failedRequests", 0L)).longValue();
         data.put("failureRate", total > 0 ? (double) failed / total : 0.0);
         return ApiResponse.ok(data);
+    }
+
+    /* ---------------- MF-8：新建用户、批量导入与用户详情 ---------------- */
+
+    @Data
+    public static class CreateUserReq {
+        private String username;
+        private String password;
+        private String email;
+        /** 全局角色：user（默认）或 admin */
+        private String role;
+        /** 可选：加入已有租户 ID；不传则创建个人租户并成为 OWNER */
+        private Long tenantId;
+    }
+
+    @Data
+    public static class BatchImportUsersReq {
+        private List<CreateUserReq> users;
+    }
+
+    @Operation(summary = "管理员新建用户", description = "创建新账号，校验用户名白名单、唯一性、密码强度与邮箱格式")
+    @PostMapping("/users")
+    public ApiResponse<Map<String, Object>> createUser(@RequestBody CreateUserReq req) {
+        requireAdmin();
+        if (req == null) {
+            throw new BizException(400, "缺少用户参数");
+        }
+        SysUser created = insertNewUser(req.getUsername(), req.getPassword(), req.getEmail(),
+                req.getRole(), req.getTenantId());
+        auditService.log("USER_CREATE", "USER", created.getId(),
+                "管理员新建用户「" + created.getUsername() + "」（角色 " + created.getRole()
+                        + "，租户 " + created.getTenantId() + "）");
+        return ApiResponse.ok(userSummary(created));
+    }
+
+    @Operation(summary = "管理员批量导入用户", description = "单批最多 200 人；逐行独立创建，失败不影响已成功项，并写审计日志")
+    @PostMapping("/users/batch-import")
+    public ApiResponse<Map<String, Object>> batchImportUsers(@RequestBody BatchImportUsersReq req) {
+        requireAdmin();
+        if (req == null || req.getUsers() == null || req.getUsers().isEmpty()) {
+            throw new BizException(400, "导入用户列表不能为空");
+        }
+        if (req.getUsers().size() > 200) {
+            throw new BizException(400, "单批导入用户数量不能超过 200");
+        }
+        int created = 0;
+        List<Map<String, String>> failed = new java.util.ArrayList<>();
+        for (CreateUserReq item : req.getUsers()) {
+            String rawName = item != null && item.getUsername() != null ? item.getUsername() : "";
+            try {
+                if (item == null) {
+                    throw new BizException(400, "用户条目为空");
+                }
+                SysUser u = insertNewUser(item.getUsername(), item.getPassword(), item.getEmail(),
+                        item.getRole(), item.getTenantId());
+                created++;
+                auditService.log("USER_CREATE", "USER", u.getId(),
+                        "批量导入创建用户「" + u.getUsername() + "」");
+            } catch (BizException e) {
+                Map<String, String> f = new LinkedHashMap<>();
+                f.put("username", rawName);
+                f.put("reason", e.getMessage() != null ? e.getMessage() : "参数不合法");
+                failed.add(f);
+            } catch (org.springframework.dao.DuplicateKeyException e) {
+                Map<String, String> f = new LinkedHashMap<>();
+                f.put("username", rawName);
+                f.put("reason", "用户名已存在（用户名不区分大小写）");
+                failed.add(f);
+            } catch (Exception e) {
+                Map<String, String> f = new LinkedHashMap<>();
+                f.put("username", rawName);
+                f.put("reason", "创建失败，请检查数据格式与约束");
+                failed.add(f);
+            }
+        }
+        auditService.log("USER_BATCH_IMPORT", "USER", "batch-import",
+                "批量导入用户：成功 " + created + " 个，失败 " + failed.size() + " 个");
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("created", created);
+        data.put("failed", failed);
+        return ApiResponse.ok(data);
+    }
+
+    private SysUser insertNewUser(String rawUsername, String password, String email,
+                                 String role, Long tenantId) {
+        String username = rawUsername != null ? rawUsername.trim() : "";
+        com.ragagent.auth.AuthController.validateUsername(username);
+        com.ragagent.auth.AuthController.validatePasswordStrength(password);
+        String normalizedEmail = null;
+        if (email != null && !email.isBlank()) {
+            normalizedEmail = email.trim();
+            com.ragagent.auth.AuthController.validateEmail(normalizedEmail);
+        }
+        String normalizedRole = (role == null || role.isBlank()) ? "user" : role.trim().toLowerCase();
+        if (!"user".equals(normalizedRole) && !"admin".equals(normalizedRole)) {
+            throw new BizException(400, "角色仅支持 user 或 admin");
+        }
+        Long resolvedTenantId = null;
+        if (tenantId != null && tenantId > 0) {
+            Long members = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM sys_user WHERE tenant_id = ?", Long.class, tenantId);
+            if (members == null || members == 0) {
+                throw new BizException(400, "指定的 tenantId 不存在对应团队：" + tenantId);
+            }
+            resolvedTenantId = tenantId;
+        }
+        Long exists = userMapper.selectCount(
+                new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<SysUser>()
+                        .apply("LOWER(username) = LOWER({0})", username));
+        if (exists != null && exists > 0) {
+            throw new BizException(409, "用户名已存在（用户名不区分大小写）");
+        }
+        SysUser user = new SysUser();
+        user.setUsername(username);
+        user.setPasswordHash(passwordEncoder.encode(password));
+        user.setEmail(normalizedEmail);
+        user.setRole(normalizedRole);
+        user.setDisabled(false);
+        user.setTenantId(resolvedTenantId != null ? resolvedTenantId : 0L);
+        user.setTenantRole(resolvedTenantId != null ? "MEMBER" : "OWNER");
+        try {
+            userMapper.insert(user);
+        } catch (org.springframework.dao.DuplicateKeyException e) {
+            throw new BizException(409, "用户名已存在（用户名不区分大小写）");
+        }
+        if (resolvedTenantId == null) {
+            resolvedTenantId = user.getId();
+            jdbcTemplate.update("UPDATE sys_user SET tenant_id = ? WHERE id = ?", resolvedTenantId, user.getId());
+        }
+        user.setTenantId(resolvedTenantId);
+        return user;
+    }
+
+    private Map<String, Object> userSummary(SysUser u) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", u.getId());
+        m.put("username", u.getUsername());
+        m.put("nickname", u.getNickname());
+        m.put("avatar", u.getAvatar());
+        m.put("email", u.getEmail());
+        m.put("role", u.getRole());
+        m.put("tenantRole", u.getTenantRole());
+        m.put("tenantId", u.getTenantId());
+        m.put("disabled", Boolean.TRUE.equals(u.getDisabled()));
+        m.put("department", u.getDepartment());
+        m.put("note", u.getNote());
+        m.put("lastLoginAt", u.getLastLoginAt() != null ? u.getLastLoginAt().toString() : null);
+        m.put("createdAt", u.getCreatedAt() != null ? u.getCreatedAt().toString() : null);
+        return m;
+    }
+
+    @Operation(summary = "用户详情与统计", description = "返回用户基本信息（平铺与 user 字段）、stats 统计及 recentActivities 最近活动")
+    @GetMapping("/users/{id}")
+    public ApiResponse<Map<String, Object>> userDetail(@PathVariable Long id) {
+        requireAdmin();
+        SysUser target = userMapper.selectById(id);
+        if (target == null) {
+            throw new BizException(404, "用户不存在");
+        }
+        Map<String, Object> summary = userSummary(target);
+        Map<String, Object> data = new LinkedHashMap<>(summary);
+        data.put("user", summary);
+
+        Map<String, Object> stats = new LinkedHashMap<>();
+        stats.put("conversationCount", countSafe("SELECT COUNT(*) FROM conversation WHERE user_id = ?", id));
+        stats.put("messageCount", countSafe(
+                "SELECT COUNT(*) FROM message m JOIN conversation c ON c.id = m.conversation_id WHERE c.user_id = ?", id));
+        stats.put("apiKeyCount", countSafe("SELECT COUNT(*) FROM api_key WHERE user_id = ?", id));
+        stats.put("activeApiKeyCount", countSafe(
+                "SELECT COUNT(*) FROM api_key WHERE user_id = ? AND revoked = FALSE", id));
+        stats.put("activeSessionCount", countSafe(
+                "SELECT COUNT(*) FROM sys_session WHERE user_id = ? AND revoked = FALSE", id));
+        data.put("stats", stats);
+
+        List<Map<String, Object>> activities = new java.util.ArrayList<>();
+        try {
+            activities = jdbcTemplate.query(
+                    "SELECT action, detail, created_at FROM audit_log WHERE actor_id = ? ORDER BY id DESC LIMIT 10",
+                    (rs, rowNum) -> {
+                        Map<String, Object> row = new LinkedHashMap<String, Object>();
+                        row.put("action", rs.getString("action"));
+                        row.put("detail", rs.getString("detail"));
+                        row.put("createdAt", rs.getTimestamp("created_at") != null
+                                ? rs.getTimestamp("created_at").toLocalDateTime().toString() : null);
+                        return row;
+                    }, id);
+        } catch (Exception ignored) {
+            // 审计表未就绪时不影响用户详情主信息
+        }
+        data.put("recentActivities", activities);
+        return ApiResponse.ok(data);
+    }
+
+    private long countSafe(String sql, Object... args) {
+        try {
+            Long n = jdbcTemplate.queryForObject(sql, Long.class, args);
+            return n != null ? n : 0L;
+        } catch (Exception e) {
+            return 0L;
+        }
     }
 
     /* ---------------- 用户批量治理 ---------------- */

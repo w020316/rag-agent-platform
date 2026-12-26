@@ -269,6 +269,35 @@ export default function RegisterPage() {
             </div>
           )}
 
+          {/* 4.1 注册同意条款：显式提示并链接到法律页对应小节 */}
+          <p className="text-[11px] text-slate-400 leading-relaxed">
+            {language === "en" ? (
+              <>
+                By signing up, you agree to the{" "}
+                <Link href="/legal#terms" target="_blank" rel="noopener noreferrer" className="text-[#2563EB] hover:underline">
+                  Terms of Service
+                </Link>{" "}
+                and{" "}
+                <Link href="/legal#privacy" target="_blank" rel="noopener noreferrer" className="text-[#2563EB] hover:underline">
+                  Privacy Policy
+                </Link>
+                .
+              </>
+            ) : (
+              <>
+                注册即表示你已阅读并同意{" "}
+                <Link href="/legal#terms" target="_blank" rel="noopener noreferrer" className="text-[#2563EB] hover:underline">
+                  《服务条款》
+                </Link>{" "}
+                和{" "}
+                <Link href="/legal#privacy" target="_blank" rel="noopener noreferrer" className="text-[#2563EB] hover:underline">
+                  《隐私政策》
+                </Link>
+                。
+              </>
+            )}
+          </p>
+
           <button
             type="submit"
             disabled={submitting || !mounted}

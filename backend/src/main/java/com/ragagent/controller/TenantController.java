@@ -6,6 +6,8 @@ import com.ragagent.common.ApiResponse;
 import com.ragagent.common.BizException;
 import com.ragagent.observability.AuditService;
 import com.ragagent.security.TenantContext;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -24,6 +26,7 @@ import java.util.Map;
  * 用户归属单一租户，通过邀请码注册时直接加入邀请方租户。
  */
 @Slf4j
+@Tag(name = "团队协作", description = "租户成员、成员档案与邀请管理")
 @RestController
 @RequestMapping("/api/tenant")
 @RequiredArgsConstructor
@@ -61,23 +64,31 @@ public class TenantController {
         return principal;
     }
 
-    /** 当前租户成员列表：支持搜索与分页，并附带成员个人用量（会话数/消息数） */
+    /** 当前租户成员列表：支持搜索与分页，并附带成员个人用量（会话数/消息数）与部门/备注档案 */
+    @Operation(summary = "团队成员列表", description = "返回成员数组分页（含 department、note 档案字段），支持 q 关键字与 department 筛选")
     @GetMapping("/members")
     public ApiResponse<Map<String, Object>> members(@RequestParam(required = false) String q,
+                                                    @RequestParam(required = false) String department,
                                                     @RequestParam(required = false) Integer page,
                                                     @RequestParam(required = false) Integer size) {
         Long tenantId = TenantContext.getTenantId();
         int currentPage = page == null || page < 1 ? 1 : page;
         int pageSize = size == null ? 20 : Math.min(Math.max(size, 1), 100);
         String keyword = q != null ? q.trim() : "";
+        String departmentFilter = department != null ? department.trim() : "";
         String where = " WHERE u.tenant_id = ?";
         java.util.List<Object> countArgs = new java.util.ArrayList<>();
         countArgs.add(tenantId);
         if (!keyword.isEmpty()) {
-            where += " AND (u.username ILIKE ? OR u.email ILIKE ? OR u.nickname ILIKE ?)";
+            where += " AND (u.username ILIKE ? OR u.email ILIKE ? OR u.nickname ILIKE ? OR u.department ILIKE ?)";
             countArgs.add("%" + keyword + "%");
             countArgs.add("%" + keyword + "%");
             countArgs.add("%" + keyword + "%");
+            countArgs.add("%" + keyword + "%");
+        }
+        if (!departmentFilter.isEmpty()) {
+            where += " AND u.department = ?";
+            countArgs.add(departmentFilter);
         }
         Long total = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM sys_user u" + where, Long.class, countArgs.toArray());
@@ -86,7 +97,7 @@ public class TenantController {
         args.add((currentPage - 1) * pageSize);
         List<Map<String, Object>> members = jdbcTemplate.query(
                 "SELECT u.id, u.username, u.nickname, u.avatar, u.email, u.role, u.tenant_role, u.disabled, "
-                        + "u.created_at, u.last_login_at, "
+                        + "u.department, u.note, u.created_at, u.last_login_at, "
                         + "(SELECT COUNT(*) FROM conversation c WHERE c.user_id = u.id) AS conv_count, "
                         + "(SELECT COUNT(*) FROM message m JOIN conversation c ON c.id = m.conversation_id "
                         + " WHERE c.user_id = u.id) AS msg_count "
@@ -101,6 +112,8 @@ public class TenantController {
                     m.put("role", rs.getString("role"));
                     m.put("tenantRole", rs.getString("tenant_role"));
                     m.put("disabled", rs.getBoolean("disabled"));
+                    m.put("department", rs.getString("department"));
+                    m.put("note", rs.getString("note"));
                     m.put("conversationCount", rs.getLong("conv_count"));
                     m.put("messageCount", rs.getLong("msg_count"));
                     m.put("createdAt", rs.getTimestamp("created_at") != null
@@ -239,7 +252,7 @@ public class TenantController {
         requireManager();
         List<Map<String, Object>> invites = jdbcTemplate.query(
                 "SELECT id, code, role, created_at, expires_at, note, department, email FROM tenant_invite "
-                        + "WHERE tenant_id = ? AND used_by IS NULL AND expires_at > NOW() ORDER BY id DESC",
+                        + "WHERE tenant_id = ? AND used_by IS NULL AND revoked = FALSE AND expires_at > NOW() ORDER BY id DESC",
                 (rs, rowNum) -> {
                     Map<String, Object> m = new LinkedHashMap<>();
                     m.put("id", rs.getLong("id"));
@@ -257,17 +270,116 @@ public class TenantController {
         return ApiResponse.ok(invites);
     }
 
-    /** 撤销邀请码 */
+    /** 撤销邀请码（MF-5：软撤销保留历史，状态为 REVOKED，不再物理删除） */
+    @Operation(summary = "撤销邀请码", description = "将未使用的邀请标记为 REVOKED，保留在邀请历史中")
     @DeleteMapping("/invites/{id}")
     public ApiResponse<Void> revokeInvite(@PathVariable Long id) {
         requireManager();
         int updated = jdbcTemplate.update(
-                "DELETE FROM tenant_invite WHERE id = ? AND tenant_id = ?", id, TenantContext.getTenantId());
+                "UPDATE tenant_invite SET revoked = TRUE, revoked_at = NOW() "
+                        + "WHERE id = ? AND tenant_id = ? AND used_by IS NULL AND revoked = FALSE",
+                id, TenantContext.getTenantId());
         if (updated == 0) {
-            throw new BizException(404, "邀请不存在或无权限");
+            throw new BizException(404, "邀请不存在、已被使用或已撤销");
         }
         auditService.log("TENANT_INVITE_REVOKE", "TENANT_INVITE", id, "撤销邀请码");
         return ApiResponse.ok(null);
+    }
+
+    @Operation(summary = "邀请历史", description = "返回当前租户全部邀请（PENDING/USED/REVOKED/EXPIRED），按创建倒序")
+    @GetMapping("/invites/history")
+    public ApiResponse<List<Map<String, Object>>> inviteHistory(@RequestParam(required = false) Integer limit) {
+        requireManager();
+        int pageSize = limit == null ? 200 : Math.min(Math.max(limit, 1), 500);
+        List<Map<String, Object>> history = jdbcTemplate.query(
+                "SELECT id, email, code, role, department, note, created_at, expires_at, used_at, "
+                        + "CASE WHEN used_by IS NOT NULL OR used_at IS NOT NULL THEN 'USED' "
+                        + "WHEN revoked = TRUE THEN 'REVOKED' "
+                        + "WHEN expires_at <= NOW() THEN 'EXPIRED' ELSE 'PENDING' END AS status "
+                        + "FROM tenant_invite WHERE tenant_id = ? ORDER BY id DESC LIMIT ?",
+                (rs, rowNum) -> {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("id", rs.getLong("id"));
+                    m.put("email", rs.getString("email"));
+                    m.put("code", rs.getString("code"));
+                    m.put("role", rs.getString("role"));
+                    m.put("department", rs.getString("department"));
+                    m.put("note", rs.getString("note"));
+                    m.put("status", rs.getString("status"));
+                    m.put("createdAt", rs.getTimestamp("created_at") != null
+                            ? rs.getTimestamp("created_at").toLocalDateTime().toString() : null);
+                    m.put("expiresAt", rs.getTimestamp("expires_at") != null
+                            ? rs.getTimestamp("expires_at").toLocalDateTime().toString() : null);
+                    m.put("usedAt", rs.getTimestamp("used_at") != null
+                            ? rs.getTimestamp("used_at").toLocalDateTime().toString() : null);
+                    return m;
+                }, TenantContext.getTenantId(), pageSize);
+        return ApiResponse.ok(history);
+    }
+
+    @Data
+    public static class UpdateMemberProfileReq {
+        /** 部门（≤64 字符）；不传表示不修改，传 null 或空串表示清除 */
+        private com.fasterxml.jackson.databind.JsonNode department;
+        /** 备注（≤255 字符）；不传表示不修改，传 null 或空串表示清除 */
+        private com.fasterxml.jackson.databind.JsonNode note;
+    }
+
+    @Operation(summary = "更新成员档案", description = "租户所有者/管理员（OWNER/ADMIN）维护成员在本租户内的部门与备注")
+    @PutMapping("/members/{userId}/profile")
+    public ApiResponse<Map<String, Object>> updateMemberProfile(@PathVariable Long userId,
+                                                                 @RequestBody UpdateMemberProfileReq req) {
+        TenantContext.UserPrincipal principal = requireManager();
+        if (req == null) {
+            throw new BizException(400, "缺少档案参数");
+        }
+        SysUser target = userMapper.selectById(userId);
+        if (target == null || !TenantContext.getTenantId().equals(target.getTenantId())) {
+            throw new BizException(404, "成员不存在或不属于当前租户");
+        }
+        if ("OWNER".equalsIgnoreCase(target.getTenantRole()) && !principal.isTenantOwner()) {
+            throw new BizException(403, "只有租户所有者可以修改所有者档案");
+        }
+        if ("ADMIN".equalsIgnoreCase(target.getTenantRole()) && !principal.isTenantOwner() && !principal.isAdmin()) {
+            throw new BizException(403, "只有租户所有者可以修改管理员档案");
+        }
+        String dept = req.getDepartment() != null
+                ? cleanProfileTextNode(req.getDepartment(), 64, "部门") : target.getDepartment();
+        String note = req.getNote() != null
+                ? cleanProfileTextNode(req.getNote(), 255, "备注") : target.getNote();
+        jdbcTemplate.update("UPDATE sys_user SET department = ?, note = ? WHERE id = ? AND tenant_id = ?",
+                dept, note, userId, TenantContext.getTenantId());
+        auditService.log("TENANT_MEMBER_PROFILE", "USER", userId,
+                "更新成员「" + target.getUsername() + "」的部门/备注档案");
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("id", userId);
+        data.put("username", target.getUsername());
+        data.put("nickname", target.getNickname());
+        data.put("avatar", target.getAvatar() != null ? target.getAvatar() : "robot");
+        data.put("email", target.getEmail());
+        data.put("role", target.getRole());
+        data.put("tenantRole", target.getTenantRole());
+        data.put("disabled", Boolean.TRUE.equals(target.getDisabled()));
+        data.put("department", dept);
+        data.put("note", note);
+        return ApiResponse.ok(data);
+    }
+
+    private static String cleanProfileTextNode(com.fasterxml.jackson.databind.JsonNode node, int maxLen, String label) {
+        if (node.isNull()) return null;
+        if (!node.isTextual()) {
+            throw new BizException(400, label + "必须是字符串或 null");
+        }
+        return cleanProfileText(node.asText(), maxLen, label);
+    }
+
+    private static String cleanProfileText(String raw, int maxLen, String label) {
+        String v = raw.trim();
+        if (v.isEmpty()) return null;
+        if (v.length() > maxLen) {
+            throw new BizException(400, label + "长度不能超过 " + maxLen + " 个字符");
+        }
+        return v;
     }
 
     @Data
@@ -414,6 +526,7 @@ public class TenantController {
         update.setTenantId(newTenantId);
         update.setTenantRole("OWNER");
         userMapper.updateById(update);
+        jdbcTemplate.update("UPDATE sys_user SET department = NULL, note = NULL WHERE id = ?", userId);
         auditService.log("TENANT_LEAVE", "USER", userId,
                 "用户「" + self.getUsername() + "」退出团队（租户 " + tenantId + "），恢复为个人租户 " + newTenantId);
         return ApiResponse.ok(Map.of("tenantId", newTenantId, "tenantRole", "OWNER"));
@@ -449,6 +562,7 @@ public class TenantController {
         update.setTenantId(id);
         update.setTenantRole("OWNER");
         userMapper.updateById(update);
+        jdbcTemplate.update("UPDATE sys_user SET department = NULL, note = NULL WHERE id = ?", id);
         auditService.log("TENANT_MEMBER_REMOVE", "USER", id,
                 "将成员「" + target.getUsername() + "」移出团队");
         return ApiResponse.ok(null);

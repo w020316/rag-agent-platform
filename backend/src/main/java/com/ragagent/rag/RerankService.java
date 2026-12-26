@@ -36,6 +36,10 @@ public class RerankService {
     /** 绝对相关守卫：词法重叠为 0 时，向量余弦相似度低于该值的分块不进入引用（避免「无答案仍附低相关引用」） */
     public static final double ABSOLUTE_VECTOR_GUARD = 0.70;
 
+    /** 精确型号/短编号完整词边界命中的分数下限与加权，确保默认 minScore=0.5 下不被近似编号挤掉 */
+    public static final double EXACT_CODE_SCORE_FLOOR = 0.80;
+    public static final double EXACT_CODE_SCORE_BONUS = 0.10;
+
     @Data
     public static class RerankResult {
         private Long chunkId;
@@ -144,9 +148,8 @@ public class RerankService {
 
     public static boolean matchesExactCode(String content, List<String> codes) {
         if (content == null || codes == null || codes.isEmpty()) return false;
-        String lower = content.toLowerCase(Locale.ROOT);
         for (String code : codes) {
-            if (code != null && lower.contains(code.toLowerCase(Locale.ROOT))) return true;
+            if (HybridSearchService.containsExactCode(content, code)) return true;
         }
         return false;
     }
@@ -244,9 +247,16 @@ public class RerankService {
 
         List<String> exactCodes = HybridSearchService.extractExactCodes(query);
         for (RerankResult rr : results) {
-            rr.setExactCodeHit(matchesExactCode(rr.getContent(), exactCodes));
+            boolean exactHit = matchesExactCode(rr.getContent(), exactCodes);
+            rr.setExactCodeHit(exactHit);
+            if (exactHit) {
+                double boosted = Math.min(1.0, Math.max(rr.getRerankScore(), EXACT_CODE_SCORE_FLOOR) + EXACT_CODE_SCORE_BONUS);
+                rr.setRerankScore(boosted);
+                rr.setScore(boosted);
+            }
         }
-        results.sort(Comparator.comparingDouble(RerankResult::getRerankScore).reversed());
+        results.sort(Comparator.comparing(RerankResult::isExactCodeHit).reversed()
+                .thenComparing(Comparator.comparingDouble(RerankResult::getRerankScore).reversed()));
         return prioritizeExactCodeHits(results, limit);
     }
 

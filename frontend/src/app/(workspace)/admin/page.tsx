@@ -24,16 +24,28 @@ import {
   SlidersHorizontal,
   Trash2,
   Users,
+  UserPlus,
+  Upload,
+  Eye,
   X,
 } from "lucide-react";
 import { api, AdminHealth, AdminOpsStatus, AuditLogItem, GovernanceConversation, TenantRow, TrendPoint } from "../../../lib/api";
 import { AsyncListState } from "../../../components/AsyncListState";
-import { passwordStrengthError, PASSWORD_RULE_MESSAGE } from "../../../lib/validation";
+import { passwordStrengthError, PASSWORD_RULE_MESSAGE, usernameError } from "../../../lib/validation";
 import { translateAuditDetail } from "../../../lib/auditI18n";
+import { getAuditActionLabel } from "../../../lib/auditLabels";
 import { formatExportTime, localDateStamp, localTimezoneLabel } from "../../../lib/time";
 import { csvLine } from "../../../lib/csv";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
+import {
+  batchImportAdminUsers,
+  createAdminUser,
+  getAdminUserDetail,
+  type AdminUserDetail,
+  type BatchImportFailure,
+  type BatchImportUserItem,
+} from "../../../lib/adminKeysApi";
 
 interface AdminUser {
   id: number;
@@ -55,45 +67,16 @@ const RANGE_OPTIONS: { value: StatsRange; label: string }[] = [
   { value: "30d", label: "近 30 天" },
 ];
 
-const ACTION_LABELS: Record<string, string> = {
-  USER_RESET_PASSWORD: "重置密码",
-  USER_DISABLE: "禁用账号",
-  USER_ENABLE: "启用账号",
-  USER_DELETE: "删除账号",
-  USER_ROLE_CHANGE: "角色变更",
-  USER_BATCH: "批量用户治理",
-  TENANT_DELETE: "删除租户",
-  TENANT_INVITE_CREATE: "生成邀请码",
-  TENANT_INVITE_REVOKE: "撤销邀请码",
-  TENANT_MEMBER_ROLE: "成员角色变更",
-  TENANT_MEMBER_REMOVE: "移除成员",
-  TENANT_MEMBER_RESET_PASSWORD: "重置成员密码",
-  TENANT_OWNERSHIP_TRANSFER: "转让所有权",
-  TENANT_LEAVE: "退出团队",
-  KB_DELETE: "删除知识库",
-  DOC_BATCH_DELETE: "批量删除文档",
-  SYSTEM_CONFIG: "系统配置",
-};
-
-const ACTION_LABELS_EN: Record<string, string> = {
-  USER_RESET_PASSWORD: "Reset password",
-  USER_DISABLE: "Disable account",
-  USER_ENABLE: "Enable account",
-  USER_DELETE: "Delete account",
-  USER_ROLE_CHANGE: "Role change",
-  USER_BATCH: "Batch user action",
-  TENANT_DELETE: "Delete tenant",
-  TENANT_INVITE_CREATE: "Create invite",
-  TENANT_INVITE_REVOKE: "Revoke invite",
-  TENANT_MEMBER_ROLE: "Member role change",
-  TENANT_MEMBER_REMOVE: "Remove member",
-  TENANT_MEMBER_RESET_PASSWORD: "Reset member password",
-  TENANT_OWNERSHIP_TRANSFER: "Transfer ownership",
-  TENANT_LEAVE: "Leave team",
-  KB_DELETE: "Delete knowledge base",
-  DOC_BATCH_DELETE: "Batch delete documents",
-  SYSTEM_CONFIG: "System config",
-};
+const AUDIT_FILTER_ACTIONS = [
+  "USER_RESET_PASSWORD", "USER_DISABLE", "USER_ENABLE", "USER_DELETE", "USER_ROLE_CHANGE", "USER_BATCH",
+  "TENANT_DELETE", "TENANT_INVITE_CREATE", "TENANT_INVITE_REVOKE", "TENANT_MEMBER_ROLE", "TENANT_MEMBER_REMOVE",
+  "TENANT_MEMBER_RESET_PASSWORD", "TENANT_OWNERSHIP_TRANSFER", "TENANT_LEAVE",
+  "KB_DELETE", "DOC_BATCH_DELETE", "SYSTEM_CONFIG",
+  "LOGIN_SUCCESS", "LOGIN_FAILED", "LOGOUT", "ACCOUNT_REGISTER", "PASSWORD_CHANGE", "PASSWORD_RESET",
+  "API_KEY_CREATE", "API_KEY_REVOKE", "API_KEY_DELETE", "APIKEY_CREATE", "APIKEY_REVOKE", "APIKEY_DELETE",
+  "MCP_CREATE", "MCP_UPDATE", "MCP_DELETE", "MCP_TOOL_TEST", "KB_CREATE", "KB_UPDATE", "DOC_UPLOAD", "DOC_DELETE",
+  "EVAL_CREATE", "EVAL_UPDATE", "EVAL_DELETE",
+];
 
 const TARGET_TYPE_LABELS: Record<string, string> = {
   USER: "用户",
@@ -166,6 +149,93 @@ function formatTime(value?: string | null): string {
     second: "2-digit",
     hour12: false,
   });
+}
+
+/** 统一运行时长格式：英文 <60min 用 Xm、>=60min 用 Xh Ym；中文对应 X 分钟 / X 小时 Y 分 */
+function formatUptime(seconds?: number | null, lang: "zh" | "en" = "zh"): string {
+  const totalMin = Math.max(0, Math.floor(Number(seconds ?? 0) / 60));
+  if (totalMin < 60) return lang === "en" ? `${totalMin}m` : `${totalMin} 分钟`;
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  return lang === "en" ? `${h}h ${m}m` : `${h} 小时 ${m} 分`;
+}
+
+function normalizeImportRole(role?: string): string {
+  const r = (role || "").trim();
+  if (!r) return "user";
+  const lower = r.toLowerCase();
+  if (lower === "admin" || r === "管理员") return "admin";
+  if (lower === "user" || r === "普通用户") return "user";
+  return r;
+}
+
+function parseCsvLine(line: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"' && line[i + 1] === '"') { cur += '"'; i++; }
+      else if (ch === '"') inQuotes = false;
+      else cur += ch;
+    } else if (ch === '"') inQuotes = true;
+    else if (ch === ",") { out.push(cur.trim()); cur = ""; }
+    else cur += ch;
+  }
+  out.push(cur.trim());
+  return out;
+}
+
+/** 支持粘贴 JSON 数组 / {users:[...]} 或 CSV（username,password,email,role） */
+function parseBatchImportText(text: string): { users: BatchImportUserItem[]; errors: string[] } {
+  const trimmed = text.trim();
+  if (!trimmed) return { users: [], errors: [] };
+  if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.users) ? parsed.users : null;
+      if (!list) return { users: [], errors: ["JSON 需为用户数组或包含 users 数组的对象"] };
+      const users: BatchImportUserItem[] = [];
+      const errors: string[] = [];
+      list.forEach((row: Record<string, unknown>, idx: number) => {
+        const u = String(row?.username ?? "").trim();
+        const p = String(row?.password ?? "");
+        const email = row?.email != null && String(row.email).trim() !== "" ? String(row.email).trim() : undefined;
+        const role = normalizeImportRole(row?.role != null ? String(row.role) : undefined);
+        if (!u || !p) { errors.push(`第 ${idx + 1} 条缺少 username 或 password`); return; }
+        users.push({ username: u, password: p, ...(email ? { email } : {}), role });
+      });
+      return { users, errors };
+    } catch (e) {
+      return { users: [], errors: [`JSON 解析失败：${e instanceof Error ? e.message : "格式错误"}`] };
+    }
+  }
+  const lines = trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const users: BatchImportUserItem[] = [];
+  const errors: string[] = [];
+  lines.forEach((line, idx) => {
+    const cells = parseCsvLine(line);
+    if (idx === 0 && (cells[0] || "").toLowerCase() === "username") return;
+    const [u = "", p = "", email = "", role = ""] = cells;
+    if (!u || !p) { errors.push(`第 ${idx + 1} 行缺少 username 或 password`); return; }
+    users.push({ username: u, password: p, ...(email ? { email } : {}), role: normalizeImportRole(role) });
+  });
+  return { users, errors };
+}
+
+/** 初始密码强度提示（规则底线为 passwordStrengthError） */
+function passwordStrengthMeta(pwd: string, en: boolean): { score: number; label: string; barClass: string } {
+  if (!pwd) return { score: 0, label: en ? "Enter a password" : "请输入初始密码", barClass: "bg-slate-300" };
+  let score = 0;
+  if (pwd.length >= 6) score++;
+  if (pwd.length >= 10) score++;
+  if (/[a-z]/.test(pwd) && /[A-Z]/.test(pwd)) score++;
+  if (/[^A-Za-z0-9]/.test(pwd)) score++;
+  const level = score <= 1 ? 1 : score === 2 ? 2 : score === 3 ? 3 : 4;
+  const labels = en ? ["", "Weak", "Fair", "Good", "Strong"] : ["", "弱", "中等", "较强", "强"];
+  const bars = ["", "bg-[#DC2626]", "bg-[#D97706]", "bg-[#2563EB]", "bg-[#059669]"];
+  return { score: level * 25, label: labels[level], barClass: bars[level] };
 }
 
 export default function AdminPage() {
@@ -260,6 +330,22 @@ export default function AdminPage() {
   const [healthUpdatedAt, setHealthUpdatedAt] = useState<string | null>(null);
   const [healthRefreshing, setHealthRefreshing] = useState(false);
   const [exportingUsers, setExportingUsers] = useState(false);
+  const [createUserOpen, setCreateUserOpen] = useState(false);
+  const [cuUsername, setCuUsername] = useState("");
+  const [cuPassword, setCuPassword] = useState("");
+  const [cuEmail, setCuEmail] = useState("");
+  const [cuRole, setCuRole] = useState<"user" | "admin">("user");
+  const [cuTenantId, setCuTenantId] = useState("");
+  const [cuError, setCuError] = useState("");
+  const [cuBusy, setCuBusy] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importText, setImportText] = useState("");
+  const [importBusy, setImportBusy] = useState(false);
+  const [importResult, setImportResult] = useState<{ created: number; failed: BatchImportFailure[] } | null>(null);
+  const [detailTarget, setDetailTarget] = useState<AdminUser | null>(null);
+  const [detailData, setDetailData] = useState<AdminUserDetail | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
   const usersSeqRef = useRef(0);
   const tenantsSeqRef = useRef(0);
   const auditsSeqRef = useRef(0);
@@ -582,11 +668,15 @@ export default function AdminPage() {
       }
       if (resetTarget && !resetBusy) {
         setResetTarget(null);
+        return;
       }
+      if (createUserOpen && !cuBusy) setCreateUserOpen(false);
+      if (importOpen && !importBusy) setImportOpen(false);
+      if (detailTarget && !detailLoading) setDetailTarget(null);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [resetResult, resetTarget, resetBusy]);
+  }, [resetResult, resetTarget, resetBusy, createUserOpen, cuBusy, importOpen, importBusy, detailTarget, detailLoading]);
 
   function handleSearch(e?: React.FormEvent) {
     e?.preventDefault();
@@ -676,8 +766,7 @@ export default function AdminPage() {
   }
 
   function actionLabel(action: string): string {
-    if (language === "en") return ACTION_LABELS_EN[action] ?? ACTION_LABELS[action] ?? action;
-    return ACTION_LABELS[action] ?? action;
+    return getAuditActionLabel(action, language === "en" ? "en" : "zh");
   }
 
   function targetTypeLabel(targetType?: string | null): string {
@@ -922,11 +1011,119 @@ export default function AdminPage() {
     showToast(`已导出近 ${trendDays} 天用量趋势（${filename}，浏览器默认下载目录）`, "success");
   }
 
+  function openCreateUserModal() {
+    setCuUsername("");
+    setCuPassword("");
+    setCuEmail("");
+    setCuRole("user");
+    setCuTenantId(myTenantId != null ? String(myTenantId) : "");
+    setCuError("");
+    setCreateUserOpen(true);
+  }
+
+  async function handleCreateUser() {
+    if (cuBusy) return;
+    const en = language === "en";
+    const uErr = usernameError(cuUsername);
+    if (uErr) { setCuError(en ? "Username must be 2–32 chars (letters, digits, _ . - or Chinese characters)" : uErr); return; }
+    const pErr = passwordStrengthError(cuPassword);
+    if (pErr) { setCuError(en ? "Password must be 6–128 characters and contain both letters and numbers" : pErr); return; }
+    const email = cuEmail.trim();
+    if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+      setCuError(en ? "Invalid email format" : "邮箱格式不正确");
+      return;
+    }
+    let tenantId: number | undefined;
+    if (cuTenantId.trim() !== "") {
+      const tid = Number(cuTenantId.trim());
+      if (!Number.isInteger(tid) || tid < 1) {
+        setCuError(en ? "Tenant ID must be a positive integer" : "租户 ID 需为正整数");
+        return;
+      }
+      tenantId = tid;
+    }
+    setCuBusy(true);
+    setCuError("");
+    try {
+      await createAdminUser({
+        username: cuUsername.trim(),
+        password: cuPassword,
+        ...(email ? { email } : {}),
+        role: cuRole,
+        ...(tenantId !== undefined ? { tenantId } : {}),
+      });
+      setCreateUserOpen(false);
+      showToast(en ? `User "${cuUsername.trim()}" created` : `用户「${cuUsername.trim()}」已创建`, "success");
+      loadUsers();
+      loadStats();
+      loadAudits();
+    } catch (err) {
+      // 展示服务端具体错误（用户名冲突、租户权限等）
+      setCuError(err instanceof Error ? err.message : (en ? "Failed to create user" : "创建用户失败"));
+    } finally {
+      setCuBusy(false);
+    }
+  }
+
+  async function handleBatchImport() {
+    if (importBusy) return;
+    const en = language === "en";
+    const parsed = parseBatchImportText(importText);
+    if (parsed.users.length === 0) {
+      showToast(parsed.errors[0] || (en ? "Please enter users to import" : "请输入待导入用户数据"), "error");
+      return;
+    }
+    if (parsed.errors.length > 0) {
+      showToast(en ? `Fix ${parsed.errors.length} invalid row(s) before importing` : `存在 ${parsed.errors.length} 行格式错误，请先修正后再导入`, "error");
+      return;
+    }
+    setImportBusy(true);
+    try {
+      const res = await batchImportAdminUsers(parsed.users);
+      const failed = Array.isArray(res?.failed) ? res.failed : [];
+      setImportResult({ created: Number(res?.created ?? 0), failed });
+      if ((res?.created ?? 0) > 0) {
+        loadUsers();
+        loadStats();
+        loadAudits();
+      }
+      showToast(
+        en ? `Imported ${res?.created ?? 0} user(s), ${failed.length} failed` : `导入完成：成功 ${res?.created ?? 0} 个，失败 ${failed.length} 个`,
+        failed.length > 0 ? "info" : "success"
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : (en ? "Batch import failed" : "批量导入失败"), "error");
+    } finally {
+      setImportBusy(false);
+    }
+  }
+
+  async function loadUserDetail(u: AdminUser) {
+    setDetailLoading(true);
+    setDetailError(null);
+    try {
+      const res = await getAdminUserDetail(u.id);
+      setDetailData(res && typeof res === "object" ? res : null);
+    } catch (err) {
+      setDetailData(null);
+      setDetailError(err instanceof Error ? err.message : (language === "en" ? "Failed to load user detail" : "加载用户详情失败"));
+    } finally {
+      setDetailLoading(false);
+    }
+  }
+
+  function openUserDetail(u: AdminUser) {
+    setDetailTarget(u);
+    setDetailData(null);
+    setDetailError(null);
+    void loadUserDetail(u);
+  }
+
   function roleLabel(value?: string | null): string {
     const en = language === "en";
     const map: Record<string, string> = en
-      ? { user: "User", admin: "Admin" }
-      : { user: "普通用户", admin: "管理员" };
+      ? { user: "User", admin: "Admin", OWNER: "Owner", ADMIN: "Admin", MEMBER: "Member", VIEWER: "Viewer" }
+      : { user: "普通用户", admin: "管理员", OWNER: "所有者", ADMIN: "管理员", MEMBER: "成员", VIEWER: "只读成员" };
     return (value && map[value]) || value || "-";
   }
 
@@ -1044,7 +1241,9 @@ export default function AdminPage() {
                     statsRange === opt.value ? "bg-[#2563EB] text-white" : subtleText
                   }`}
                 >
-                  {opt.label}
+                  {language === "en"
+                    ? (opt.value === "all" ? "All time" : opt.value === "7d" ? "Last 7 days" : "Last 30 days")
+                    : opt.label}
                 </button>
               ))}
             </div>
@@ -1052,7 +1251,9 @@ export default function AdminPage() {
           {statsLoading && (
             <p className={`text-[11px] flex items-center gap-1.5 ${subtleText}`} role="status">
               <RefreshCw className="w-3 h-3 animate-spin" />
-              {`正在加载「${RANGE_OPTIONS.find((opt) => opt.value === statsRange)?.label}」用量统计，请稍候...`}
+              {language === "en"
+                ? "Loading usage stats for the selected range…"
+                : `正在加载「${RANGE_OPTIONS.find((opt) => opt.value === statsRange)?.label}」用量统计，请稍候...`}
             </p>
           )}
 
@@ -1074,11 +1275,14 @@ export default function AdminPage() {
           <div className={`p-3 rounded-xl border ${darkMode ? "bg-[#0F172A]/40 border-slate-800" : "bg-[#F8FAFC] border-slate-200"}`}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] font-medium">
-                {(stats?.rangeLabel ? String(stats.rangeLabel) : RANGE_OPTIONS.find((opt) => opt.value === statsRange)?.label) || "全部时间"}
-                {statsRange === "all" ? "（累计）" : "范围内"}新增
+                {language === "en"
+                  ? `${statsRange === "all" ? "All time (all-time)" : statsRange === "7d" ? "Last 7 days" : "Last 30 days"} · New`
+                  : `${RANGE_OPTIONS.find((opt) => opt.value === statsRange)?.label || "全部时间"}${statsRange === "all" ? "（累计）" : "范围内"}新增`}
               </span>
               <span className={`text-[10px] ${subtleText}`}>
-                口径：上方为全库累计值；此处仅统计所选时间范围内的新增数据（「全部时间」即开站至今累计新增）
+                {language === "en"
+                  ? "Note: top cards show all-time totals; cards below count only new items in the selected window"
+                  : "口径：上方为全库累计值；此处仅统计所选时间范围内的新增数据（「全部时间」即开站至今累计新增）"}
               </span>
             </div>
             <div className={`mt-2 grid grid-cols-2 sm:grid-cols-5 gap-2 transition-opacity ${statsLoading ? "opacity-50" : ""}`}>
@@ -1143,9 +1347,9 @@ export default function AdminPage() {
               </div>
             </div>
             <div className={`p-3 rounded-xl border ${darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"}`}>
-              <div className={subtleText}>进程运行</div>
+              <div className={subtleText}>{language === "en" ? "Process uptime" : "进程运行"}</div>
               <div className="mt-0.5 font-semibold tabular-nums">
-                {health ? `${Math.floor(health.uptimeSeconds / 60)} 分钟` : "-"}
+                {health ? formatUptime(health.uptimeSeconds, language === "en" ? "en" : "zh") : "-"}
               </div>
             </div>
             <div className={`p-3 rounded-xl border ${darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"}`}>
@@ -1161,10 +1365,27 @@ export default function AdminPage() {
               </div>
             </div>
             <div className={`p-3 rounded-xl border ${darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"}`}>
-              <div className={subtleText}>24h 平均检索耗时</div>
-              <div className="mt-0.5 font-semibold tabular-nums">
-                {health ? `${health.avgLatencyMs24h} ms` : "-"}
-              </div>
+              <div className={subtleText}>{language === "en" ? "Avg search latency (24h)" : "24h 平均检索耗时"}</div>
+              {(() => {
+                const rawCount = health?.traceCount24h;
+                const sampleCount = Number.isFinite(Number(rawCount)) ? Number(rawCount) : 0;
+                // P3-6：无样本（traceCount24h=0，或未返回但 avgLatencyMs24h=0）时不显示误导性的 0 ms
+                const hasSamples = health
+                  ? (rawCount != null ? sampleCount > 0 : Number(health.avgLatencyMs24h) > 0)
+                  : false;
+                return (
+                  <>
+                    <div className="mt-0.5 font-semibold tabular-nums">
+                      {!health ? "-" : hasSamples ? `${health.avgLatencyMs24h} ms` : (language === "en" ? "— / No data" : "暂无数据 / —")}
+                    </div>
+                    {health && (
+                      <div className={`text-[10px] mt-0.5 tabular-nums ${subtleText}`}>
+                        {language === "en" ? `24h samples: ${sampleCount}` : `24h 样本数：${sampleCount}`}
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
             </div>
           </div>
           {health && Object.keys(health.failedByPath ?? {}).length > 0 && (
@@ -1333,35 +1554,57 @@ export default function AdminPage() {
             </div>
 
             <div className={`p-3 rounded-xl border space-y-1.5 ${darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"}`}>
-              <div className="font-medium">重排引擎</div>
+              <div className="font-medium">{language === "en" ? "Reranking engine" : "重排引擎"}</div>
               <div className={`text-[11px] font-semibold ${opsStatus?.rerank.externalEnabled ? "text-[#059669]" : "text-[#D97706]"}`}>
                 {opsStatus
                   ? opsStatus.rerank.externalEnabled
-                    ? "外部语义重排模型已启用"
-                    : "词法重排兜底（未配置外部语义重排模型）"
-                  : "读取中…"}
+                    ? (language === "en" ? "External semantic reranker enabled" : "外部语义重排模型已启用")
+                    : (language === "en" ? "Lexical fallback active (no external reranker configured)" : "词法重排兜底（未配置外部语义重排模型）")
+                  : (language === "en" ? "Loading…" : "读取中…")}
               </div>
-              <div className={`text-[11px] ${subtleText}`}>
-                模式：{opsStatus ? (opsStatus.rerank.mode === "external" ? "external（cross-encoder 语义重排）" : "lexicalFallback（词法重叠兜底）") : "…"}
-                {opsStatus?.rerank.model ? ` · 模型 ${opsStatus.rerank.model}` : ""}
+              <div className={`text-[11px] ${subtleText} flex flex-wrap items-center gap-x-1.5 gap-y-0.5`}>
+                <span>
+                  {opsStatus
+                    ? opsStatus.rerank.mode === "external"
+                      ? (language === "en" ? "Mode: Cross-encoder (external semantic rerank)" : "模式：cross-encoder 外部语义重排")
+                      : (language === "en" ? "Mode: Lexical fallback (no external reranker)" : "模式：词法兜底（非外部语义重排）")
+                    : (language === "en" ? "Mode: …" : "模式：…")}
+                </span>
+                {opsStatus?.rerank.model ? (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>{language === "en" ? "Model:" : "模型："}</span>
+                    <code className="font-mono text-[11px] break-all">{opsStatus.rerank.model}</code>
+                  </>
+                ) : null}
               </div>
               {opsStatus && !opsStatus.rerank.externalEnabled && (
                 <p className="text-[11px] leading-relaxed text-[#D97706]">
-                  当前使用关键词重叠与向量融合分进行词法兜底重排，不等同于 cross-encoder 语义重排精度。
+                  {language === "en"
+                    ? "Using keyword overlap and vector fusion scores for lexical fallback; precision is not equivalent to cross-encoder semantic reranking."
+                    : "当前使用关键词重叠与向量融合分进行词法兜底重排，不等同于 cross-encoder 语义重排精度。"}
                 </p>
               )}
             </div>
 
             <div className={`p-3 rounded-xl border space-y-1.5 ${darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"}`}>
-              <div className="font-medium">云端实例运行状态</div>
+              <div className="font-medium">{language === "en" ? "Cloud instance status" : "云端实例运行状态"}</div>
               <div className="text-sm font-semibold tabular-nums">
                 {opsStatus
-                  ? `已运行 ${opsStatus.instance.uptimeSeconds >= 3600
-                      ? `${Math.floor(opsStatus.instance.uptimeSeconds / 3600)} 小时 ${Math.floor((opsStatus.instance.uptimeSeconds % 3600) / 60)} 分`
-                      : `${Math.max(0, Math.floor(opsStatus.instance.uptimeSeconds / 60))} 分钟`}`
-                  : "读取中…"}
+                  ? language === "en"
+                    ? `Uptime: ${formatUptime(opsStatus.instance.uptimeSeconds, "en")}`
+                    : `已运行 ${formatUptime(opsStatus.instance.uptimeSeconds, "zh")}`
+                  : (language === "en" ? "Loading…" : "读取中…")}
               </div>
-              {opsStatus?.instance.note && <p className={`text-[11px] leading-relaxed ${subtleText}`}>{opsStatus.instance.note}</p>}
+              {opsStatus?.instance.note && (
+                <p className={`text-[11px] leading-relaxed ${subtleText}`}>
+                  {language === "en"
+                    ? (opsStatus.instance.note.includes("免费实例") || opsStatus.instance.note.includes("休眠")
+                      ? "Free instances may sleep and are not guaranteed to remain always-on without an external keep-alive service."
+                      : opsStatus.instance.note)
+                    : opsStatus.instance.note}
+                </p>
+              )}
             </div>
           </div>
         </section>
@@ -1659,6 +1902,22 @@ export default function AdminPage() {
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
+                onClick={openCreateUserModal}
+                className="px-2.5 py-1.5 rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white text-[11px] font-medium inline-flex items-center gap-1.5 transition-colors"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                {language === "en" ? "New user" : "新建用户"}
+              </button>
+              <button
+                type="button"
+                onClick={() => { setImportOpen(true); setImportResult(null); }}
+                className="px-2.5 py-1.5 rounded-lg border border-[#2563EB]/40 text-[#2563EB] hover:bg-[#2563EB]/10 text-[11px] inline-flex items-center gap-1.5 transition-colors"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                {language === "en" ? "Bulk import" : "批量导入"}
+              </button>
+              <button
+                type="button"
                 onClick={() => void handleExportUsers()}
                 disabled={exportingUsers || usersLoading}
                 className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-[11px] inline-flex items-center gap-1.5 disabled:opacity-50"
@@ -1859,7 +2118,16 @@ export default function AdminPage() {
                           {formatTime(u.lastLoginAt)}
                         </td>
                         <td className="py-2.5">
-                          <div className="flex items-center gap-1">
+                          <div className="flex flex-wrap items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openUserDetail(u)}
+                              className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-[11px] inline-flex items-center gap-1 transition-colors whitespace-nowrap"
+                              title={language === "en" ? "View user details and stats" : "查看用户详情、统计与最近活动"}
+                            >
+                              <Eye className="w-3 h-3" />
+                              {language === "en" ? "Details" : "详情"}
+                            </button>
                             <button
                               type="button"
                               onClick={() => {
@@ -2003,8 +2271,11 @@ export default function AdminPage() {
                 className="px-2 py-1.5 rounded-lg text-xs bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
                 aria-label="按动作筛选审计日志"
               >
-                <option value="">全部动作</option>
-                {Object.keys(ACTION_LABELS).map((key) => (
+                <option value="">{language === "en" ? "All actions" : "全部动作"}</option>
+                {(auditAction && !AUDIT_FILTER_ACTIONS.includes(auditAction)
+                  ? [auditAction, ...AUDIT_FILTER_ACTIONS]
+                  : AUDIT_FILTER_ACTIONS
+                ).map((key) => (
                   <option key={key} value={key}>
                     {actionLabel(key)}
                   </option>
@@ -2237,7 +2508,7 @@ export default function AdminPage() {
                 }}
                 disabled={resetBusy}
                 maxLength={128}
-                placeholder="6~128 位，需同时包含字母和数字"
+                placeholder={language === "en" ? "6–128 characters, letters and numbers" : "6~128 位，需同时包含字母和数字"}
                 aria-invalid={!!resetError}
                 className={`w-full px-3 py-2 text-sm rounded-xl bg-transparent border focus:outline-none disabled:opacity-50 ${
                   resetError
@@ -2251,7 +2522,9 @@ export default function AdminPage() {
                 </span>
               ) : (
                 <span className={`block text-[10px] ${subtleText}`}>
-                  留空时将生成临时密码并在下一步展示；自定义密码规则：{PASSWORD_RULE_MESSAGE}。
+                  {language === "en"
+                    ? "Leave blank to generate a temporary password. Custom password rule: 6–128 characters, containing both letters and numbers."
+                    : `留空时将生成临时密码并在下一步展示；自定义密码规则：${PASSWORD_RULE_MESSAGE}。`}
                 </span>
               )}
             </label>
@@ -2413,7 +2686,7 @@ export default function AdminPage() {
               </button>
             </div>
             <p className={`text-[11px] leading-relaxed ${subtleText}`}>
-              仅展示会话标题、分块知识库 ID、消息条数与创建时间等元数据，不读取消息正文；仅覆盖您所属租户下的会话。删除操作会记录操作审计日志。
+              仅展示会话标题、绑定知识库 ID、消息条数与创建时间等元数据，不读取消息正文；仅覆盖您所属租户下的会话。删除操作会记录操作审计日志。
             </p>
             <div className="overflow-y-auto min-h-0 flex-1">
               <AsyncListState
@@ -2474,6 +2747,412 @@ export default function AdminPage() {
           同时删除该会话关联的链路记录（Trace）（不勾选则保留 Trace）
         </label>
       </ConfirmDialog>
+
+      {/* MF-8：新建用户弹窗 */}
+      {createUserOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50"
+          onClick={() => !cuBusy && setCreateUserOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={language === "en" ? "Create user" : "新建用户"}
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-md max-h-[90dvh] overflow-y-auto rounded-2xl border p-5 space-y-4 shadow-2xl ${cardBg}`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold flex items-center gap-1.5">
+                <UserPlus className="w-4 h-4 text-[#2563EB]" />
+                {language === "en" ? "Create user" : "新建用户"}
+              </h3>
+              <button
+                type="button"
+                onClick={() => !cuBusy && setCreateUserOpen(false)}
+                disabled={cuBusy}
+                className="p-1.5 rounded-lg hover:bg-slate-500/10 disabled:opacity-40"
+                aria-label={language === "en" ? "Close" : "关闭"}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <label className="block text-xs space-y-1">
+              <span className={subtleText}>{language === "en" ? "Username (required)" : "用户名（必填）"}</span>
+              <input
+                value={cuUsername}
+                maxLength={32}
+                autoFocus
+                onChange={(e) => { setCuUsername(e.target.value); if (cuError) setCuError(""); }}
+                placeholder={language === "en" ? "2–32 characters" : "2–32 位中英文、数字、下划线等"}
+                className="w-full px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+              />
+            </label>
+
+            <div className="text-xs space-y-1">
+              <label className="block space-y-1">
+                <span className={subtleText}>{language === "en" ? "Initial password (required)" : "初始密码（必填）"}</span>
+                <input
+                  type="password"
+                  value={cuPassword}
+                  maxLength={128}
+                  autoComplete="new-password"
+                  onChange={(e) => { setCuPassword(e.target.value); if (cuError) setCuError(""); }}
+                  placeholder={language === "en" ? "6–128 chars, letters and numbers" : "6~128 位，含字母和数字"}
+                  className="w-full px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+                />
+              </label>
+              {(() => {
+                const meta = passwordStrengthMeta(cuPassword, language === "en");
+                return (
+                  <div className="pt-1 space-y-1">
+                    <div className="h-1 rounded-full bg-slate-500/15 overflow-hidden">
+                      <div className={`h-full transition-all ${meta.barClass}`} style={{ width: `${meta.score}%` }} />
+                    </div>
+                    <p className={`text-[10px] ${subtleText}`}>
+                      {language === "en" ? `Strength: ${meta.label}` : `密码强度：${meta.label}`}
+                      {" · "}
+                      {language === "en"
+                        ? "Requires 6–128 characters with letters and numbers; longer passwords with mixed case and symbols are stronger."
+                        : "底线为 6~128 位且含字母数字；更长并混合大小写与符号更安全。"}
+                    </p>
+                  </div>
+                );
+              })()}
+            </div>
+
+            <label className="block text-xs space-y-1">
+              <span className={subtleText}>{language === "en" ? "Email (optional)" : "邮箱（可选）"}</span>
+              <input
+                type="email"
+                value={cuEmail}
+                maxLength={128}
+                onChange={(e) => setCuEmail(e.target.value)}
+                placeholder="name@example.com"
+                className="w-full px-3 py-2 text-sm rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+              />
+            </label>
+
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <label className="block space-y-1">
+                <span className={subtleText}>{language === "en" ? "Role" : "角色"}</span>
+                <select
+                  value={cuRole}
+                  onChange={(e) => setCuRole(e.target.value as "user" | "admin")}
+                  className="w-full px-2.5 py-2 rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+                >
+                  <option value="user" className="bg-slate-900 text-slate-100">{roleLabel("user")}</option>
+                  <option value="admin" className="bg-slate-900 text-slate-100">{roleLabel("admin")}</option>
+                </select>
+              </label>
+              <label className="block space-y-1">
+                <span className={subtleText}>{language === "en" ? "Tenant (optional)" : "所属租户（可选）"}</span>
+                <input
+                  list="admin-tenant-options"
+                  value={cuTenantId}
+                  onChange={(e) => setCuTenantId(e.target.value)}
+                  placeholder={language === "en" ? "Default tenant" : "默认（当前租户）"}
+                  className="w-full px-2.5 py-2 rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+                />
+                <datalist id="admin-tenant-options">
+                  {tenants.map((t) => (
+                    <option key={t.tenantId} value={t.tenantId}>
+                      {`${language === "en" ? "Tenant" : "租户"} #${t.tenantId}${t.ownerName ? ` · ${t.ownerName}` : ""}`}
+                    </option>
+                  ))}
+                </datalist>
+              </label>
+            </div>
+
+            {cuError && <p role="alert" className="text-xs text-[#DC2626]">{cuError}</p>}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={cuBusy}
+                onClick={() => setCreateUserOpen(false)}
+                className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 disabled:opacity-40"
+              >
+                {language === "en" ? "Cancel" : "取消"}
+              </button>
+              <button
+                type="button"
+                disabled={cuBusy}
+                onClick={() => void handleCreateUser()}
+                className="px-4 py-1.5 text-xs font-medium rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white disabled:opacity-50"
+              >
+                {cuBusy ? (language === "en" ? "Creating..." : "创建中...") : (language === "en" ? "Create" : "创建")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MF-8：批量导入弹窗 */}
+      {importOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50"
+          onClick={() => !importBusy && setImportOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={language === "en" ? "Bulk import users" : "批量导入用户"}
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full max-w-2xl max-h-[90dvh] flex flex-col rounded-2xl border p-5 space-y-3 shadow-2xl ${cardBg}`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold flex items-center gap-1.5">
+                <Upload className="w-4 h-4 text-[#2563EB]" />
+                {language === "en" ? "Bulk import users" : "批量导入用户"}
+              </h3>
+              <button
+                type="button"
+                onClick={() => !importBusy && setImportOpen(false)}
+                disabled={importBusy}
+                className="p-1.5 rounded-lg hover:bg-slate-500/10 disabled:opacity-40"
+                aria-label={language === "en" ? "Close" : "关闭"}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className={`text-[11px] leading-relaxed ${subtleText}`}>
+              {language === "en"
+                ? "Paste a JSON array (or {\"users\": [...]}) or CSV lines in format username,password,email,role (role defaults to user). Header row is optional."
+                : "支持粘贴 JSON 数组（或 {users:[...]}）或 CSV 文本，列格式为 username,password,email,role（role 可省略，默认 user；首行表头可省略）。"}
+            </p>
+
+            <textarea
+              rows={6}
+              value={importText}
+              disabled={importBusy}
+              onChange={(e) => { setImportText(e.target.value); setImportResult(null); }}
+              placeholder={language === "en"
+                ? 'username,password,email,role\nalice,Pwd123456,alice@example.com,user\nbob,Pwd654321,,user'
+                : 'username,password,email,role\nalice,Pwd123456,alice@example.com,user\nbob,Pwd654321,,user'}
+              className="w-full px-3 py-2 text-xs font-mono rounded-xl bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
+            />
+
+            {(() => {
+              const parsed = parseBatchImportText(importText);
+              return (
+                <div className={`rounded-xl border p-3 space-y-2 text-xs ${darkMode ? "border-slate-800 bg-[#0F172A]/50" : "border-slate-200 bg-[#F8FAFC]"}`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium">
+                      {language === "en"
+                        ? `Preview: ${parsed.users.length} valid row(s)`
+                        : `预览：可导入 ${parsed.users.length} 条`}
+                      {parsed.errors.length > 0 && (
+                        <span className="text-[#DC2626] ml-2">
+                          {language === "en" ? `${parsed.errors.length} error(s)` : `${parsed.errors.length} 条错误`}
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                  {parsed.errors.length > 0 && (
+                    <ul className="list-disc pl-4 text-[11px] text-[#DC2626] space-y-0.5">
+                      {parsed.errors.slice(0, 8).map((err, i) => <li key={i}>{err}</li>)}
+                    </ul>
+                  )}
+                  {parsed.users.length > 0 && (
+                    <div className="max-h-32 overflow-y-auto">
+                      <table className="w-full text-left text-[11px]">
+                        <thead className={subtleText}>
+                          <tr><th className="py-1 pr-2">Username</th><th className="py-1 pr-2">Email</th><th className="py-1">Role</th></tr>
+                        </thead>
+                        <tbody className="divide-y divide-inherit">
+                          {parsed.users.map((u, idx) => (
+                            <tr key={`${u.username}-${idx}`}>
+                              <td className="py-1 pr-2 font-medium">{u.username}</td>
+                              <td className={`py-1 pr-2 ${subtleText}`}>{u.email || "-"}</td>
+                              <td className="py-1">{roleLabel(u.role)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
+            {importResult && (
+              <div className={`rounded-xl border p-3 space-y-2 text-xs ${importResult.failed.length > 0 ? "border-[#D97706]/40 bg-[#D97706]/10" : "border-[#059669]/40 bg-[#059669]/10"}`}>
+                <div className="font-semibold">
+                  {language === "en"
+                    ? `Import result: created ${importResult.created}, failed ${importResult.failed.length}`
+                    : `导入结果：成功创建 ${importResult.created} 个，失败 ${importResult.failed.length} 个`}
+                </div>
+                {importResult.failed.length > 0 && (
+                  <ul className="max-h-32 overflow-y-auto list-disc pl-4 text-[11px] space-y-0.5">
+                    {importResult.failed.map((f, idx) => (
+                      <li key={`${f.username}-${idx}`}>
+                        <span className="font-medium">{f.username || "(未命名)"}</span>：{f.reason || (language === "en" ? "Unknown error" : "未知原因")}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={importBusy}
+                onClick={() => setImportOpen(false)}
+                className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 disabled:opacity-40"
+              >
+                {language === "en" ? "Close" : "关闭"}
+              </button>
+              <button
+                type="button"
+                disabled={importBusy || parseBatchImportText(importText).users.length === 0}
+                onClick={() => void handleBatchImport()}
+                className="px-4 py-1.5 text-xs font-medium rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white disabled:opacity-50"
+              >
+                {importBusy ? (language === "en" ? "Importing..." : "导入中...") : (language === "en" ? "Import" : "开始导入")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MF-8：用户详情抽屉 */}
+      {detailTarget && (() => {
+        const en = language === "en";
+        const langCode: "zh" | "en" = en ? "en" : "zh";
+        const raw = detailData || {};
+        const nestedUser = raw.user && typeof raw.user === "object" ? (raw.user as Record<string, unknown>) : null;
+        const merged: Record<string, unknown> = { ...raw, ...(nestedUser || {}) };
+        const infoRows: Array<{ label: string; value: string }> = [
+          { label: "ID", value: String(merged.id ?? detailTarget.id) },
+          { label: en ? "Username" : "用户名", value: String(merged.username ?? detailTarget.username) },
+          { label: en ? "Email" : "邮箱", value: String(merged.email || detailTarget.email || "-") },
+          { label: en ? "Global role" : "全局角色", value: roleLabel(String(merged.role ?? detailTarget.role)) },
+          { label: en ? "Tenant role" : "租户角色", value: merged.tenantRole ? roleLabel(String(merged.tenantRole)) : (detailTarget.tenantRole || "-") },
+          {
+            label: en ? "Status" : "状态",
+            value: (merged.disabled ?? detailTarget.disabled) ? (en ? "Disabled" : "已禁用") : (en ? "Active" : "正常"),
+          },
+          { label: en ? "Tenant ID" : "租户 ID", value: String(merged.tenantId ?? detailTarget.tenantId ?? "-") },
+          { label: en ? "Created at" : "创建时间", value: formatTime((merged.createdAt as string) || detailTarget.createdAt) },
+          { label: en ? "Last login" : "最近登录", value: formatTime(((merged.lastLoginAt as string | null | undefined) ?? detailTarget.lastLoginAt)) },
+        ];
+        const statsObj = raw.stats && typeof raw.stats === "object"
+          ? (raw.stats as Record<string, unknown>)
+          : merged.stats && typeof merged.stats === "object"
+          ? (merged.stats as Record<string, unknown>)
+          : null;
+        const statEntries = statsObj ? Object.entries(statsObj).filter(([, v]) => v !== null && v !== undefined && typeof v !== "object") : [];
+        const activityKeys = ["recentActivity", "recentActivities", "activities", "recentAudits", "auditLogs", "logs"];
+        let activities: unknown[] | null = null;
+        for (const k of activityKeys) {
+          const val = raw[k] ?? merged[k];
+          if (Array.isArray(val)) { activities = val; break; }
+        }
+
+        return (
+          <div
+            className="fixed inset-0 z-50 flex justify-end bg-black/50"
+            onClick={() => !detailLoading && setDetailTarget(null)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={`${en ? "User details" : "用户详情"} ${detailTarget.username}`}
+              onClick={(e) => e.stopPropagation()}
+              className={`w-full max-w-lg h-full overflow-y-auto p-5 space-y-4 shadow-2xl ${cardBg} border-l border-inherit`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold">
+                  {en ? `User details · ${detailTarget.username}` : `用户详情 · ${detailTarget.username}`}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setDetailTarget(null)}
+                  className="p-1.5 rounded-lg hover:bg-slate-500/10"
+                  aria-label={en ? "Close" : "关闭"}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {detailLoading && (
+                <p className={`text-xs flex items-center gap-2 ${subtleText}`} role="status">
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  {en ? "Loading user details…" : "正在加载用户详情…"}
+                </p>
+              )}
+
+              {detailError && (
+                <div role="alert" className="p-3 rounded-xl bg-[#D97706]/10 border border-[#D97706]/30 text-xs text-[#D97706] flex flex-wrap items-center justify-between gap-2">
+                  <span>{en ? `Could not load full detail (${detailError}); showing list info.` : `完整详情接口暂不可用（${detailError}），以下展示已有信息。`}</span>
+                  <button type="button" onClick={() => void loadUserDetail(detailTarget)} className="px-2 py-0.5 rounded border border-[#D97706]/40">
+                    {en ? "Retry" : "重试"}
+                  </button>
+                </div>
+              )}
+
+              <section className={`rounded-xl border p-3 space-y-2 ${darkMode ? "border-slate-800" : "border-slate-200"}`}>
+                <h4 className="text-xs font-semibold">{en ? "Basic information" : "基本信息"}</h4>
+                <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2 text-xs">
+                  {infoRows.map((row) => (
+                    <div key={row.label} className="min-w-0">
+                      <dt className={`text-[10px] ${subtleText}`}>{row.label}</dt>
+                      <dd className="mt-0.5 break-words tabular-nums">{row.value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </section>
+
+              <section className={`rounded-xl border p-3 space-y-2 ${darkMode ? "border-slate-800" : "border-slate-200"}`}>
+                <h4 className="text-xs font-semibold">{en ? "Stats" : "统计信息"}</h4>
+                {statEntries.length > 0 ? (
+                  <div className="grid grid-cols-2 gap-2 text-xs">
+                    {statEntries.map(([k, v]) => (
+                      <div key={k} className={`p-2 rounded-lg ${darkMode ? "bg-[#0F172A]/60" : "bg-[#F8FAFC]"}`}>
+                        <div className={`text-[10px] ${subtleText}`}>{k}</div>
+                        <div className="font-semibold tabular-nums mt-0.5">{String(v)}</div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className={`text-[11px] ${subtleText}`}>
+                    {detailLoading ? (en ? "Loading…" : "加载中…") : (en ? "No stats fields returned by the server." : "服务端未返回额外统计字段。")}
+                  </p>
+                )}
+              </section>
+
+              <section className={`rounded-xl border p-3 space-y-2 ${darkMode ? "border-slate-800" : "border-slate-200"}`}>
+                <h4 className="text-xs font-semibold">{en ? "Recent activity" : "最近活动"}</h4>
+                {activities && activities.length > 0 ? (
+                  <ul className="space-y-2 text-xs">
+                    {activities.slice(0, 20).map((item, idx) => {
+                      if (item && typeof item === "object") {
+                        const rec = item as Record<string, unknown>;
+                        const act = rec.action != null ? String(rec.action) : null;
+                        return (
+                          <li key={idx} className={`p-2 rounded-lg ${darkMode ? "bg-[#0F172A]/60" : "bg-[#F8FAFC]"}`}>
+                            <div className="font-medium">{act ? getAuditActionLabel(act, langCode) : (en ? "Activity" : "活动记录")}</div>
+                            {rec.detail ? <div className={`text-[11px] mt-0.5 break-words ${subtleText}`}>{String(rec.detail)}</div> : null}
+                            {rec.createdAt || rec.time ? <div className={`text-[10px] mt-0.5 tabular-nums ${subtleText}`}>{formatTime(String(rec.createdAt || rec.time))}</div> : null}
+                          </li>
+                        );
+                      }
+                      return <li key={idx} className="text-[11px] break-all">{String(item)}</li>;
+                    })}
+                  </ul>
+                ) : (
+                  <p className={`text-[11px] ${subtleText}`}>
+                    {detailLoading ? (en ? "Loading…" : "加载中…") : (en ? "No recent activity returned." : "暂无最近活动数据。")}
+                  </p>
+                )}
+              </section>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

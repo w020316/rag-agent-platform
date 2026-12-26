@@ -36,7 +36,7 @@ const SECTIONS = [
     zh: {
       title: "服务条款",
       paragraphs: [
-        "本平台提供知识库入库、混合检索、问答与相关运维能力，按现状提供；免费实例可能存在冷启动与模型服务限流，请合理安排使用。",
+        "本平台提供知识库入库、向量 + 全文两路混合检索、问答与相关运维能力，按现状提供。支持外接语义重排模型；未配置外部语义重排模型时使用词法重叠兜底（非神经语义重排）。托管免费实例可能休眠，冷启动唤醒通常约需 2–4 分钟；未配置外部保活时不承诺 SLA 或常驻可用性，模型服务限流与冷启动可能影响响应时效。",
         "你应保证上传内容合法合规，不包含违反法律法规或侵犯第三方权益的信息；因上传内容产生的责任由上传者承担。",
         "账号与 API Key 仅限本人或本团队使用，请妥善保管；如发现泄露，请立即修改密码或吊销密钥。",
         "平台可能为改进体验调整功能与界面，并在版本公告中说明用户可见变化；涉及数据处理的重大变更将另行提示。",
@@ -46,7 +46,7 @@ const SECTIONS = [
     en: {
       title: "Terms of Service",
       paragraphs: [
-        "This platform provides knowledge-base ingestion, hybrid retrieval, Q&A and related operations on an as-is basis; free instances may experience cold starts and model rate limits, so plan usage accordingly.",
+        "This platform provides knowledge-base ingestion, two-way hybrid retrieval (vector + fulltext), Q&A and related operations on an as-is basis. External semantic reranking is supported; when not configured, lexical overlap fallback is used (not neural semantic reranking). Hosted free instances may sleep and typically take about 2–4 minutes to wake up from cold start; no SLA or continuous-availability guarantee is offered without external keep-alive, and cold starts or model rate limits may affect latency.",
         "You are responsible for ensuring uploaded content is lawful and does not infringe third-party rights; responsibility for uploaded content lies with the uploader.",
         "Accounts and API keys are for your own or your team's use only — keep them safe, and change the password or revoke keys immediately if leaked.",
         "We may adjust features and UI to improve the experience and document user-visible changes in release notes; material changes to data processing will be announced separately.",
@@ -76,6 +76,18 @@ export default function LegalPage() {
   useEffect(() => {
     document.documentElement.classList.toggle("dark", darkMode);
   }, [darkMode]);
+
+  // 兼容 /legal#terms、/legal#privacy 与 /legal?section=terms：水合后滚动到对应小节
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const params = new URLSearchParams(window.location.search);
+      const section = params.get("section") || window.location.hash.replace(/^#/, "");
+      if (section) {
+        document.getElementById(section)?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   const cardBg = darkMode ? "bg-[#1E293B] border-slate-800" : "bg-white border-slate-200";
   const subtleText = darkMode ? "text-slate-400" : "text-slate-500";

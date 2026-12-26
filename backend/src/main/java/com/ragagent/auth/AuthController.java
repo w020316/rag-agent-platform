@@ -143,22 +143,34 @@ public class AuthController {
         Long inviteId = null;
         Long invitedTenantId = null;
         String invitedRole = "MEMBER";
+        String invitedDepartment = null;
+        String invitedNote = null;
         if (req.getInviteCode() != null && !req.getInviteCode().isBlank()) {
             String code = req.getInviteCode().trim();
             Map<String, Object> invite = jdbcTemplate.query(
-                    "SELECT id, tenant_id, role FROM tenant_invite WHERE code = ? AND used_by IS NULL AND expires_at > NOW() LIMIT 1",
-                    rs -> rs.next()
-                            ? Map.of("id", rs.getLong("id"),
-                            "tenantId", rs.getLong("tenant_id"),
-                            "role", rs.getString("role"))
-                            : null,
+                    "SELECT id, tenant_id, role, department, note FROM tenant_invite "
+                            + "WHERE code = ? AND used_by IS NULL AND revoked = FALSE AND expires_at > NOW() LIMIT 1",
+                    rs -> {
+                        if (!rs.next()) return null;
+                        Map<String, Object> m = new java.util.HashMap<>();
+                        m.put("id", rs.getLong("id"));
+                        m.put("tenantId", rs.getLong("tenant_id"));
+                        m.put("role", rs.getString("role"));
+                        m.put("department", rs.getString("department"));
+                        m.put("note", rs.getString("note"));
+                        return m;
+                    },
                     code);
             if (invite == null) {
-                throw new BizException(400, "邀请码无效或已过期，请联系团队管理员重新生成");
+                throw new BizException(400, "邀请码无效、已撤销或已过期，请联系团队管理员重新生成");
             }
             inviteId = ((Number) invite.get("id")).longValue();
             invitedTenantId = ((Number) invite.get("tenantId")).longValue();
             invitedRole = String.valueOf(invite.get("role"));
+            Object dept = invite.get("department");
+            Object n = invite.get("note");
+            invitedDepartment = dept != null && !dept.toString().isBlank() ? dept.toString().trim() : null;
+            invitedNote = n != null && !n.toString().isBlank() ? n.toString().trim() : null;
         }
 
         SysUser user = new SysUser();
@@ -168,6 +180,8 @@ public class AuthController {
         user.setTenantId(0L);
         user.setRole("user");
         user.setTenantRole(invitedTenantId != null ? invitedRole : "OWNER");
+        user.setDepartment(invitedDepartment);
+        user.setNote(invitedNote);
         user.setDisabled(false);
         try {
             userMapper.insert(user);
@@ -176,10 +190,11 @@ public class AuthController {
         }
         if (invitedTenantId != null) {
             int claimed = jdbcTemplate.update(
-                    "UPDATE tenant_invite SET used_by = ?, used_at = NOW() WHERE id = ? AND used_by IS NULL",
+                    "UPDATE tenant_invite SET used_by = ?, used_at = NOW() "
+                            + "WHERE id = ? AND used_by IS NULL AND revoked = FALSE",
                     user.getId(), inviteId);
             if (claimed != 1) {
-                throw new BizException(400, "邀请码已被使用，请重新获取");
+                throw new BizException(400, "邀请码已被使用或撤销，请重新获取");
             }
             user.setTenantId(invitedTenantId);
         } else {
@@ -468,9 +483,10 @@ public class AuthController {
         return null;
     }
 
-    /** 个人中心：修改密码（M-2） */
+    /** 个人中心：修改密码（M-2 / P2-2）：禁止新旧密码相同，并撤销除当前令牌外的全部其他会话 */
     @PutMapping("/password")
-    public ApiResponse<Void> changePassword(@Valid @RequestBody ChangePasswordReq req) {
+    public ApiResponse<Map<String, Object>> changePassword(@Valid @RequestBody ChangePasswordReq req,
+                                                            HttpServletRequest request) {
         Long userId = TenantContext.getUserId();
         SysUser user = userMapper.selectById(userId);
         if (user == null) {
@@ -480,15 +496,32 @@ public class AuthController {
             throw new BizException(400, "原密码不正确");
         }
         validatePasswordStrength(req.getNewPassword());
+        if (req.getNewPassword().equals(req.getOldPassword())
+                || passwordEncoder.matches(req.getNewPassword(), user.getPasswordHash())) {
+            throw new BizException(400, "新密码不能与原密码相同，请使用不同的密码");
+        }
         SysUser update = new SysUser();
         update.setId(userId);
         update.setPasswordHash(passwordEncoder.encode(req.getNewPassword()));
         userMapper.updateById(update);
+
+        String currentJti = currentJti(request);
+        int revoked;
+        if (currentJti != null && !currentJti.isBlank()) {
+            revoked = jdbcTemplate.update(
+                    "UPDATE sys_session SET revoked = TRUE WHERE user_id = ? AND revoked = FALSE AND jti <> ?",
+                    userId, currentJti);
+        } else {
+            revoked = jdbcTemplate.update(
+                    "UPDATE sys_session SET revoked = TRUE WHERE user_id = ? AND revoked = FALSE", userId);
+        }
         SysUser current = userMapper.selectById(userId);
         Long tId = current != null ? current.getTenantId() : TenantContext.getTenantId();
         writeAudit(tId, userId, current != null ? current.getUsername() : null,
-                "PASSWORD_CHANGE", userId, "修改密码成功");
-        return ApiResponse.ok(null);
+                "PASSWORD_CHANGE", userId, "修改密码成功，注销其他登录会话 " + revoked + " 个");
+        Map<String, Object> data = new java.util.LinkedHashMap<>();
+        data.put("revokedOtherSessions", revoked);
+        return ApiResponse.ok(data);
     }
 
     /** 个人中心：修改资料（邮箱 / 昵称 / 头像） */

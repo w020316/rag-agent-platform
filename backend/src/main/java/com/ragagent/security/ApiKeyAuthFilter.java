@@ -124,7 +124,8 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
                 writeError(response, 401, "无效或已吊销的 API Key");
                 return;
             }
-            if (key.getExpiresAt() != null && !key.getExpiresAt().isAfter(LocalDateTime.now())) {
+            // 到期时间统一以 UTC 比较（与创建/编辑时的 UTC 存储口径一致，避免非 UTC JVM 下提前过期）
+            if (key.getExpiresAt() != null && !key.getExpiresAt().isAfter(LocalDateTime.now(java.time.ZoneOffset.UTC))) {
                 writeError(response, 401, "API Key 已过期");
                 return;
             }
@@ -144,6 +145,20 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
                 writeError(response, 403, "API Key 权限范围不足或该接口不对开放密钥开放");
                 return;
             }
+            String currentMonth = java.time.YearMonth.now(java.time.ZoneOffset.UTC).toString();
+            if (key.getMonthlyQuota() != null) {
+                int usedThisMonth = currentMonth.equals(key.getQuotaMonth()) && key.getMonthlyUsed() != null
+                        ? key.getMonthlyUsed() : 0;
+                if (usedThisMonth >= key.getMonthlyQuota()) {
+                    long retryAfterSec = java.time.Duration.between(java.time.Instant.now(),
+                            java.time.LocalDate.now(java.time.ZoneOffset.UTC).withDayOfMonth(1).plusMonths(1)
+                                    .atStartOfDay(java.time.ZoneOffset.UTC).toInstant()).getSeconds();
+                    response.setHeader("Retry-After", String.valueOf(Math.max(1L, retryAfterSec)));
+                    writeError(response, 429, "API Key 本月调用配额已达上限（每月 " + key.getMonthlyQuota()
+                            + " 次），请下月再试或调整 monthlyQuota");
+                    return;
+                }
+            }
             TenantContext.UserPrincipal principal = new TenantContext.UserPrincipal(
                     owner.getId(), owner.getTenantId(), owner.getUsername(),
                     owner.getRole() != null ? owner.getRole() : "user",
@@ -158,16 +173,30 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
             request.setAttribute(ATTR_API_KEY_ID, key.getId());
             try {
                 // last_used_at 最多每 60 秒写一次，降低高频调用写放大
+                java.time.LocalDateTime utcNow = LocalDateTime.now(java.time.ZoneOffset.UTC);
                 if (key.getLastUsedAt() == null
-                        || key.getLastUsedAt().isBefore(LocalDateTime.now().minusSeconds(60))) {
+                        || key.getLastUsedAt().isBefore(utcNow.minusSeconds(60))) {
                     try {
                         ApiKey touch = new ApiKey();
                         touch.setId(key.getId());
-                        touch.setLastUsedAt(LocalDateTime.now());
+                        touch.setLastUsedAt(utcNow);
                         apiKeyMapper.updateById(touch);
                     } catch (Exception e) {
                         // last_used_at 更新失败不影响认证主链路
                     }
+                }
+                // 累计调用次数与当月用量（原子自增，跨月自动归零重计）；计数失败不阻断正常调用
+                try {
+                    com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<ApiKey> counterUpdate =
+                            new com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper<>();
+                    counterUpdate.eq("id", key.getId())
+                            .setSql("call_count = COALESCE(call_count, 0) + 1")
+                            .setSql("monthly_used = CASE WHEN quota_month = '" + currentMonth
+                                    + "' THEN COALESCE(monthly_used, 0) + 1 ELSE 1 END")
+                            .setSql("quota_month = '" + currentMonth + "'");
+                    apiKeyMapper.update(null, counterUpdate);
+                } catch (Exception ignored) {
+                    // 调用计数失败不影响认证主链路
                 }
                 filterChain.doFilter(request, response);
             } finally {

@@ -166,19 +166,21 @@ public class HybridSearchService {
             );
         }
 
-        // 2.5 精确代号补充候选：在 RRF topK 截断之前，把包含精确代号的分块并入候选池，防混合问题被稀释截掉
+        // 2.5 精确代号补充候选：在 RRF topK 截断之前，把按完整词边界包含精确代号的分块独立召回并入候选池。
+        //     使用 Postgres 大小写不敏感正则 ~*（边界用 (^|[^A-Za-z0-9]) 表达，避免 POSIX 不支持 lookbehind），
+        //     防止 P3 被 P301/P311 的子串命中稀释，同时严格绑定 kb_id + tenant_id 保证租户隔离。
         List<String> exactCodes = extractExactCodes(query);
         LinkedHashSet<Long> codeHitIds = new LinkedHashSet<>();
         for (String code : exactCodes) {
-            if (codeHitIds.size() >= 20) break;
+            if (codeHitIds.size() >= 30) break;
             try {
+                String regex = "(^|[^A-Za-z0-9])" + escapePosixRegex(code) + "($|[^A-Za-z0-9])";
                 List<Long> matched = jdbcTemplate.query(
-                        "SELECT id FROM kb_chunk WHERE kb_id = ? AND tenant_id = ? "
-                                + "AND POSITION(LOWER(?) IN LOWER(content)) > 0 LIMIT 20",
-                        (rs, rowNum) -> rs.getLong("id"), kbId, tenantId, code);
+                        "SELECT id FROM kb_chunk WHERE kb_id = ? AND tenant_id = ? AND content ~* ? LIMIT 30",
+                        (rs, rowNum) -> rs.getLong("id"), kbId, tenantId, regex);
                 if (matched != null) {
                     for (Long id : matched) {
-                        if (id != null && codeHitIds.size() < 20) codeHitIds.add(id);
+                        if (id != null && codeHitIds.size() < 30) codeHitIds.add(id);
                     }
                 }
             } catch (Exception e) {
@@ -215,6 +217,7 @@ public class HybridSearchService {
                 "WHERE c.id IN (" + placeholders + ") AND c.tenant_id = ?";
         List<Object> params = new ArrayList<>(topIds);
         params.add(tenantId);
+        double topRrfFloor = 1.0 / (RRF_K + 1);
         List<RetrievedChunk> chunks = jdbcTemplate.query(sql, (rs, rowNum) -> {
             long id = rs.getLong("id");
             String content = rs.getString("content");
@@ -222,11 +225,15 @@ public class HybridSearchService {
             Double fulltextScore = ftsHitIds.contains(id) ? termCoverage(ftsTerms, content) : 0.0;
             // 仅通过代号补充召回的分块没有向量相似度记录时保留 null，由代号豁免规则判断（不伪造 0 分）
             Double vectorScore = vectorRankScores.get(id);
+            double baseScore = rrfScores.getOrDefault(id, 0.0);
+            if (codeHitIds.contains(id)) {
+                baseScore = Math.max(baseScore, topRrfFloor);
+            }
             RetrievedChunk chunk = new RetrievedChunk(
                     id,
                     rs.getLong("doc_id"),
                     content,
-                    rrfScores.getOrDefault(id, 0.0),
+                    baseScore,
                     vectorScore,
                     fulltextScore
             );
@@ -336,8 +343,8 @@ public class HybridSearchService {
     }
 
     /**
-     * 提取高置信精确代号（型号/编号/代号）：带连字符或下划线的字母数字组合，或同时含字母和数字、长度 ≥4 的独立词元。
-     * 长度限制 4~40，去重，最多返回前 5 个；普通中文词与纯英文单词不提取。
+     * 提取高置信精确代号（型号/短编号/代号）：同时含字母与数字、长度 2~40 的独立词元（如 P3、P5、X900），
+     * 或带连字符/下划线且含字母与数字的组合（如 POLAR-771）。纯中文词、纯英文单词与纯数字不提取。
      */
     public static List<String> extractExactCodes(String query) {
         if (query == null || query.isBlank()) return List.of();
@@ -347,20 +354,53 @@ public class HybridSearchService {
                 .matcher(query);
         while (hyphenMatcher.find() && codes.size() < 5) {
             String token = hyphenMatcher.group();
-            if (token.length() >= 4 && token.length() <= 40) codes.add(token);
+            if (isLetterDigitCode(token, 3, 40)) codes.add(token);
         }
         if (codes.size() < 5) {
             java.util.regex.Matcher tokenMatcher = java.util.regex.Pattern
-                    .compile("(?<![A-Za-z0-9])[A-Za-z0-9]{4,40}(?![A-Za-z0-9])")
+                    .compile("(?<![A-Za-z0-9])[A-Za-z0-9]{2,40}(?![A-Za-z0-9])")
                     .matcher(query);
             while (tokenMatcher.find() && codes.size() < 5) {
                 String token = tokenMatcher.group();
-                boolean hasLetter = token.chars().anyMatch(Character::isLetter);
-                boolean hasDigit = token.chars().anyMatch(Character::isDigit);
-                if (hasLetter && hasDigit) codes.add(token);
+                if (isLetterDigitCode(token, 2, 40)) codes.add(token);
             }
         }
         return new ArrayList<>(codes).subList(0, Math.min(codes.size(), 5));
+    }
+
+    private static boolean isLetterDigitCode(String token, int minLen, int maxLen) {
+        if (token == null || token.length() < minLen || token.length() > maxLen) return false;
+        boolean hasLetter = false;
+        boolean hasDigit = false;
+        for (int i = 0; i < token.length(); i++) {
+            char c = token.charAt(i);
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) hasLetter = true;
+            else if (c >= '0' && c <= '9') hasDigit = true;
+        }
+        return hasLetter && hasDigit;
+    }
+
+    /** 完整词边界精确匹配：中文紧邻可匹配，但 P3 不会命中 P301/P311 */
+    public static java.util.regex.Pattern exactCodePattern(String code) {
+        return java.util.regex.Pattern.compile(
+                "(?<![A-Za-z0-9])" + java.util.regex.Pattern.quote(code) + "(?![A-Za-z0-9])",
+                java.util.regex.Pattern.CASE_INSENSITIVE);
+    }
+
+    public static boolean containsExactCode(String content, String code) {
+        if (content == null || code == null || code.isEmpty()) return false;
+        return exactCodePattern(code).matcher(content).find();
+    }
+
+    /** 转义 Postgres POSIX 正则特殊字符（供 content ~* 词边界匹配使用） */
+    private static String escapePosixRegex(String code) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < code.length(); i++) {
+            char c = code.charAt(i);
+            if ("\\.^$|?*+()[]{}".indexOf(c) >= 0) sb.append('\\');
+            sb.append(c);
+        }
+        return sb.toString();
     }
 
     private String toPgVectorLiteral(float[] vector) {

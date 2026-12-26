@@ -7,7 +7,7 @@ import { formatDateTime, formatExportTime, localDateStamp, localTimezoneLabel, t
 import { csvLine } from "../../../lib/csv";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { AsyncListState } from "../../../components/AsyncListState";
-import { computeEvalMetrics } from "../../../lib/evalMetrics";
+import { computeEvalMetrics, formatRatioDeltaPercent, formatRatioDeltaPercentagePoints } from "../../../lib/evalMetrics";
 import { useWorkspaceStore } from "../../../stores/useWorkspaceStore";
 
 function ScoreBar({
@@ -69,9 +69,235 @@ function formatScoreCell(value: unknown): string {
   return String(value);
 }
 
+type TrendMetric = "precision" | "mrr" | "passRate";
+
+function getBatchPassRate(b: EvalBatch): number | null {
+  const raw = (b as EvalBatch & { passRate?: number | null }).passRate;
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    return raw > 1 && raw <= 100 ? raw / 100 : Math.max(0, Math.min(1, raw));
+  }
+  if (Array.isArray(b.items) && b.items.length > 0) {
+    const passed = b.items.filter(
+      (it) => (it.mrr ?? 0) > 0 || (it.precisionK ?? 0) > 0 || (it.hitChunkIds && it.hitChunkIds.length > 0)
+    ).length;
+    return passed / b.items.length;
+  }
+  return null;
+}
+
+function sortBatchesChronologically(batches: EvalBatch[]): EvalBatch[] {
+  return batches.slice().sort((a, b) => {
+    const ta = a.createdAt ? Date.parse(a.createdAt) : NaN;
+    const tb = b.createdAt ? Date.parse(b.createdAt) : NaN;
+    if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return ta - tb;
+    return a.id - b.id;
+  });
+}
+
+/** MF-4：纯 SVG 批次趋势折线图（Y 轴 0–100%，0/50/100% 刻度、网格、图例、悬停提示、点击查看对比） */
+function BatchTrendChart({
+  batches,
+  metric,
+  isEn,
+  darkMode,
+  leftBatchId,
+  rightBatchId,
+  selectedId,
+  onSelectPoint,
+}: {
+  batches: EvalBatch[];
+  metric: TrendMetric;
+  isEn: boolean;
+  darkMode: boolean;
+  leftBatchId: number | null;
+  rightBatchId: number | null;
+  selectedId: number | null;
+  onSelectPoint: (id: number) => void;
+}) {
+  const tr = (zh: string, en: string) => (isEn ? en : zh);
+  const sorted = sortBatchesChronologically(batches);
+  const metricMeta: Record<TrendMetric, { label: string; color: string }> = {
+    precision: { label: "Precision@K", color: "#2563EB" },
+    mrr: { label: "MRR", color: "#059669" },
+    passRate: { label: tr("通过率", "Pass rate"), color: "#D97706" },
+  };
+  const meta = metricMeta[metric];
+  const readValue = (b: EvalBatch): number | null =>
+    metric === "precision" ? (b.avgPrecision ?? null) : metric === "mrr" ? (b.avgMrr ?? null) : getBatchPassRate(b);
+
+  if (sorted.length === 0) {
+    return (
+      <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+        {tr("暂无回归批次数据，运行一次批量回归后在此展示趋势折线。", "No regression batches yet. Run a batch to see the trend line.")}
+      </div>
+    );
+  }
+
+  const values = sorted.map(readValue);
+  const hasAnyValue = values.some((v) => v != null && Number.isFinite(v));
+  if (!hasAnyValue) {
+    return (
+      <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+        {tr("所选指标暂无可绘制数值（未设置期望分块的批次不计入均值）。", "No numeric values available for this metric yet.")}
+      </div>
+    );
+  }
+
+  const W = 760;
+  const H = 268;
+  const padL = 48;
+  const padR = 22;
+  const padT = 16;
+  const padB = 58;
+  const innerW = W - padL - padR;
+  const innerH = H - padT - padB;
+  const xAt = (idx: number) =>
+    sorted.length === 1 ? padL + innerW / 2 : padL + (idx / (sorted.length - 1)) * innerW;
+  const yAt = (ratio: number) => padT + (1 - Math.max(0, Math.min(1, ratio))) * innerH;
+
+  const formatDateLabel = (iso?: string | null) => {
+    if (!iso) return "-";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+    const mm = String(d.getMonth() + 1).padStart(2, "0");
+    const dd = String(d.getDate()).padStart(2, "0");
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mi = String(d.getMinutes()).padStart(2, "0");
+    return `${mm}-${dd} ${hh}:${mi}`;
+  };
+
+  const polyline = values
+    .map((v, i) => (v != null && Number.isFinite(v) ? `${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}` : null))
+    .filter(Boolean)
+    .join(" ");
+  const labelStride = Math.max(1, Math.ceil(sorted.length / 10));
+  const gridLineColor = darkMode ? "#334155" : "#E2E8F0";
+  const axisTextColor = darkMode ? "#94A3B8" : "#64748B";
+
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <div className="inline-flex items-center gap-2">
+          <span className="inline-block w-2.5 h-2.5 rounded-full" style={{ backgroundColor: meta.color }} />
+          <span className="font-medium">{meta.label}</span>
+          {metric === "mrr" && (
+            <span className="text-slate-400">{tr("（0–1 比值映射到 0–100% 纵轴）", "(0–1 score mapped to the 0–100% Y axis)")}</span>
+          )}
+        </div>
+        <span className="text-slate-400">
+          {tr("点击数据点选择批次用于对比（蓝圈=基线，绿圈=对比）", "Click a point to select for comparison (blue=baseline, green=compare)")}
+        </span>
+      </div>
+      <div className="w-full overflow-x-auto">
+        <svg
+          viewBox={`0 0 ${W} ${H}`}
+          className="w-full min-w-[540px] h-auto select-none"
+          role="img"
+          aria-label={tr(`批次趋势图：${meta.label}`, `Batch trend chart: ${meta.label}`)}
+        >
+          {[0, 0.25, 0.5, 0.75, 1].map((ratio) => (
+            <g key={ratio}>
+              <line
+                x1={padL}
+                x2={W - padR}
+                y1={yAt(ratio)}
+                y2={yAt(ratio)}
+                stroke={gridLineColor}
+                strokeWidth={ratio === 0 || ratio === 1 ? 1.2 : 1}
+                strokeDasharray={ratio === 0 || ratio === 0.5 || ratio === 1 ? undefined : "4 4"}
+              />
+              {(ratio === 0 || ratio === 0.5 || ratio === 1) && (
+                <text
+                  x={padL - 8}
+                  y={yAt(ratio) + 3.5}
+                  textAnchor="end"
+                  fontSize={10}
+                  fill={axisTextColor}
+                >
+                  {Math.round(ratio * 100)}%
+                </text>
+              )}
+            </g>
+          ))}
+          <polyline fill="none" stroke={meta.color} strokeWidth={2.2} points={polyline} />
+          {values.map((v, i) => {
+            if (v == null || !Number.isFinite(v)) return null;
+            const b = sorted[i];
+            const cx = xAt(i);
+            const cy = yAt(v);
+            const isLeft = leftBatchId === b.id;
+            const isRight = rightBatchId === b.id;
+            const isSelected = selectedId === b.id;
+            return (
+              <g
+                key={b.id}
+                className="cursor-pointer"
+                onClick={() => onSelectPoint(b.id)}
+              >
+                <title>{`${b.name} (#${b.id}) · ${b.createdAt ? formatTraceTime(b.createdAt) : "-"}\nPrecision@K: ${b.avgPrecision != null ? `${(b.avgPrecision * 100).toFixed(1)}%` : "--"} · MRR: ${b.avgMrr != null ? b.avgMrr.toFixed(3) : "--"}${getBatchPassRate(b) != null ? ` · ${tr("通过率", "Pass rate")}: ${(getBatchPassRate(b)! * 100).toFixed(1)}%` : ""}\n${tr("点击选择该批次进行对比", "Click to select this batch for comparison")}`}</title>
+                {(isLeft || isRight || isSelected) && (
+                  <circle
+                    cx={cx}
+                    cy={cy}
+                    r={8.5}
+                    fill="none"
+                    stroke={isLeft ? "#2563EB" : isRight ? "#059669" : meta.color}
+                    strokeWidth={2}
+                    opacity={0.85}
+                  />
+                )}
+                <circle cx={cx} cy={cy} r={4.2} fill={meta.color} stroke={darkMode ? "#0F172A" : "#FFFFFF"} strokeWidth={1.5} />
+                <circle cx={cx} cy={cy} r={12} fill="transparent" />
+              </g>
+            );
+          })}
+          {sorted.map((b, i) => {
+            if (sorted.length > 10 && i !== 0 && i !== sorted.length - 1 && i % labelStride !== 0) return null;
+            return (
+              <g key={`label-${b.id}`} className="cursor-pointer" onClick={() => onSelectPoint(b.id)}>
+                <title>{`#${b.id} ${b.name} · ${b.createdAt ? formatTraceTime(b.createdAt) : "-"}`}</title>
+                <text x={xAt(i)} y={H - 34} textAnchor="middle" fontSize={10} fill={axisTextColor} fontWeight={600}>
+                  #{b.id}
+                </text>
+                <text x={xAt(i)} y={H - 18} textAnchor="middle" fontSize={9} fill={axisTextColor}>
+                  {formatDateLabel(b.createdAt)}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+      {/* 批次名称与日期索引，弥补图上空间限制并便于精确点选 */}
+      <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+        {sorted.map((b) => {
+          const active = selectedId === b.id;
+          return (
+            <button
+              key={`chip-${b.id}`}
+              type="button"
+              onClick={() => onSelectPoint(b.id)}
+              title={`${b.createdAt ? formatTraceTime(b.createdAt) : "-"} · Precision ${b.avgPrecision != null ? `${(b.avgPrecision * 100).toFixed(1)}%` : "--"} · MRR ${b.avgMrr != null ? b.avgMrr.toFixed(2) : "--"}`}
+              className={`px-2 py-0.5 rounded-md border text-[10px] max-w-[220px] truncate transition-colors ${
+                active
+                  ? "border-[#2563EB] bg-[#2563EB]/12 text-[#2563EB]"
+                  : darkMode
+                  ? "border-slate-700 text-slate-300 hover:border-slate-500"
+                  : "border-slate-200 text-slate-600 hover:border-slate-400"
+              }`}
+            >
+              #{b.id} {b.name}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export default function DebugPage() {
   const {
     darkMode,
+    language,
     knowledgeBases,
     tenantRole,
     selectedKbId,
@@ -80,6 +306,8 @@ export default function DebugPage() {
     showToast,
   } = useWorkspaceStore();
   const isViewer = tenantRole === "VIEWER";
+  const isEn = language === "en";
+  const t = (zh: string, en: string) => (isEn ? en : zh);
 
   const [query, setQuery] = useState("");
   const [topK, setTopK] = useState(5);
@@ -153,6 +381,9 @@ export default function DebugPage() {
     items?: EvalBatchCompareItem[];
   } | null>(null);
   const [batchNotice, setBatchNotice] = useState<string | null>(null);
+  const [trendMetric, setTrendMetric] = useState<TrendMetric>("precision");
+  const [selectedTrendId, setSelectedTrendId] = useState<number | null>(null);
+  const [compareBusy, setCompareBusy] = useState(false);
   const [batchDetail, setBatchDetail] = useState<EvalBatch | null>(null);
   const [batchDetailLoading, setBatchDetailLoading] = useState(false);
   const [traceDetail, setTraceDetail] = useState<RagTrace | null>(null);
@@ -271,17 +502,132 @@ export default function DebugPage() {
     }
   }
 
-  async function handleCompare() {
-    if (!leftBatch || !rightBatch) {
-      showToast("请选择两个批次进行对比", "error");
+  async function handleCompare(leftId: number | null = leftBatch, rightId: number | null = rightBatch) {
+    if (!leftId || !rightId) {
+      showToast(t("请选择两个批次进行对比", "Select two batches to compare"), "error");
       return;
     }
+    setCompareBusy(true);
     try {
-      const res = await api.compareEvalBatches(leftBatch, rightBatch);
+      const res = await api.compareEvalBatches(leftId, rightId);
       setCompareResult(res);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : "批次对比失败");
+      showToast(err instanceof Error ? err.message : t("批次对比失败", "Batch comparison failed"), "error");
+    } finally {
+      setCompareBusy(false);
     }
+  }
+
+  /** 趋势图点击选点：首次点击依次填入基线/对比，也可在下方按钮精确指定 */
+  function handleTrendPointSelect(id: number) {
+    setSelectedTrendId(id);
+    if (leftBatch == null) {
+      setLeftBatch(id);
+    } else if (rightBatch == null) {
+      setRightBatch(id);
+    }
+  }
+
+  /** MF-4：导出批次对比报告（Markdown / UTF-8 BOM CSV） */
+  function handleExportCompareReport(format: "markdown" | "csv") {
+    if (!compareResult) {
+      showToast(t("请先生成批次对比后再导出报告", "Generate a batch comparison before exporting"), "error");
+      return;
+    }
+    const baseId = compareResult.baselineId ?? compareResult.left?.id ?? leftBatch;
+    const compId = compareResult.compareId ?? compareResult.right?.id ?? rightBatch;
+    const baseBatch = compareResult.left ?? batches.find((b) => b.id === baseId);
+    const compBatch = compareResult.right ?? batches.find((b) => b.id === compId);
+    const items = compareResult.items ?? [];
+    const tzLabel = localTimezoneLabel();
+    const stamp = localDateStamp();
+    const baseP = baseBatch?.avgPrecision != null ? `${(baseBatch.avgPrecision * 100).toFixed(1)}%` : "--";
+    const compP = compBatch?.avgPrecision != null ? `${(compBatch.avgPrecision * 100).toFixed(1)}%` : "--";
+    const pDeltaText = formatRatioDeltaPercent(compareResult.precisionDelta ?? 0, 1);
+    const pDeltaPp = formatRatioDeltaPercentagePoints(compareResult.precisionDelta ?? 0, 1);
+    const mDeltaText = formatDelta(compareResult.mrrDelta ?? 0, 3);
+    const statusLabel = (s: string) =>
+      s === "improved" ? t("提升", "Improved")
+      : s === "regressed" ? t("下降", "Regressed")
+      : s === "added" ? t("新增", "Added")
+      : s === "removed" ? t("移除", "Removed")
+      : t("持平", "Unchanged");
+
+    const triggerDownload = (content: string, filename: string, mime: string) => {
+      const blob = new Blob([content], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      a.style.display = "none";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    };
+
+    if (format === "markdown") {
+      const lines = [
+        `# ${t("回归评测批次对比报告", "Regression Batch Comparison Report")}`,
+        "",
+        `- ${t("导出时间", "Exported at")}: ${toLocalIso(new Date())} (${tzLabel})`,
+        `- ${t("基线批次", "Baseline batch")}: #${baseId ?? "-"} ${baseBatch?.name ?? ""} · Top-${baseBatch?.topK ?? "-"} · ${baseBatch?.itemCount ?? "-"} ${t("题", "questions")} · ${baseBatch?.createdAt ? formatExportTime(baseBatch.createdAt) : "-"}`,
+        `- ${t("对比批次", "Compare batch")}: #${compId ?? "-"} ${compBatch?.name ?? ""} · Top-${compBatch?.topK ?? "-"} · ${compBatch?.itemCount ?? "-"} ${t("题", "questions")} · ${compBatch?.createdAt ? formatExportTime(compBatch.createdAt) : "-"}`,
+        "",
+        `## ${t("整体指标对比", "Overall metrics")}`,
+        "",
+        `| ${t("指标", "Metric")} | ${t("基线", "Baseline")} | ${t("对比", "Compare")} | ${t("差值（对比 − 基线）", "Delta (compare - baseline)")} |`,
+        `|---|---|---|---|`,
+        `| Precision@K | ${baseP} | ${compP} | ${pDeltaText}（${pDeltaPp}） |`,
+        `| MRR | ${baseBatch?.avgMrr != null ? baseBatch.avgMrr.toFixed(4) : "--"} | ${compBatch?.avgMrr != null ? compBatch.avgMrr.toFixed(4) : "--"} | ${mDeltaText} |`,
+        "",
+        `## ${t("逐题变化明细", "Per-question changes")}（${items.length}）`,
+        "",
+        `| ${t("问题", "Query")} | ${t("状态", "Status")} | ${t("基线 P", "Base P")} | ${t("对比 P", "Compare P")} | ${t("P 差值", "P delta")} | ${t("基线 MRR", "Base MRR")} | ${t("对比 MRR", "Compare MRR")} | ${t("MRR 差值", "MRR delta")} |`,
+        `|---|---|---|---|---|---|---|---|`,
+        ...items.map((it) => {
+          const cells: string[] = [
+            it.query.replace(/\|/g, "\\|").replace(/\n/g, " "),
+            statusLabel(it.status),
+            it.baselinePrecision != null ? `${(it.baselinePrecision * 100).toFixed(1)}%` : "--",
+            it.comparePrecision != null ? `${(it.comparePrecision * 100).toFixed(1)}%` : "--",
+            it.precisionDelta != null ? formatRatioDeltaPercent(it.precisionDelta, 1) : "--",
+            it.baselineMrr != null ? it.baselineMrr.toFixed(3) : "--",
+            it.compareMrr != null ? it.compareMrr.toFixed(3) : "--",
+            it.mrrDelta != null ? formatDelta(it.mrrDelta, 3) : "--",
+          ];
+          return `| ${cells.join(" | ")} |`;
+        }),
+        "",
+      ];
+      const filename = `nexusrag-batch-compare-${baseId ?? "base"}-vs-${compId ?? "compare"}-${stamp}.md`;
+      triggerDownload(lines.join("\n"), filename, "text/markdown;charset=utf-8");
+      showToast(t("已导出 Markdown 对比报告", "Markdown comparison report exported"), "success");
+      return;
+    }
+
+    const header = ["query", "status", "baselinePrecision", "comparePrecision", "precisionDelta", "baselineMrr", "compareMrr", "mrrDelta"];
+    const rows = items.map((it) =>
+      csvLine([
+        it.query,
+        it.status,
+        it.baselinePrecision != null ? (it.baselinePrecision * 100).toFixed(2) + "%" : "",
+        it.comparePrecision != null ? (it.comparePrecision * 100).toFixed(2) + "%" : "",
+        it.precisionDelta != null ? formatRatioDeltaPercent(it.precisionDelta, 1) : "",
+        it.baselineMrr != null ? it.baselineMrr.toFixed(4) : "",
+        it.compareMrr != null ? it.compareMrr.toFixed(4) : "",
+        it.mrrDelta != null ? it.mrrDelta.toFixed(4) : "",
+      ])
+    );
+    const summaryRows = [
+      csvLine([t("基线批次", "Baseline"), `${baseId ?? ""} ${baseBatch?.name ?? ""}`, `Precision ${baseP}`, `MRR ${baseBatch?.avgMrr ?? ""}`]),
+      csvLine([t("对比批次", "Compare"), `${compId ?? ""} ${compBatch?.name ?? ""}`, `Precision ${compP}`, `MRR ${compBatch?.avgMrr ?? ""}`]),
+      csvLine([t("差值", "Delta"), "", `Precision ${pDeltaText} (${pDeltaPp})`, `MRR ${mDeltaText}`]),
+    ];
+    const content = "\uFEFF" + [...summaryRows, "", header.join(","), ...rows].join("\n");
+    const filename = `nexusrag-batch-compare-${baseId ?? "base"}-vs-${compId ?? "compare"}-${stamp}.csv`;
+    triggerDownload(content, filename, "text/csv;charset=utf-8");
+    showToast(t("已导出 CSV 对比报告", "CSV comparison report exported"), "success");
   }
 
   async function openBatchDetail(id: number) {
@@ -1687,14 +2033,14 @@ export default function DebugPage() {
               )}
             </div>
             <div className={`p-3 rounded-xl border space-y-2 ${darkMode ? "bg-[#0F172A]/40 border-slate-800" : "bg-[#F8FAFC] border-slate-200"}`}>
-              <div className="text-[11px] font-medium">批次对比</div>
+              <div className="text-[11px] font-medium">{t("批次对比", "Batch comparison")}</div>
               <select
                 value={leftBatch ?? ""}
-                aria-label="基线批次"
+                aria-label={t("基线批次", "Baseline batch")}
                 onChange={(e) => setLeftBatch(e.target.value ? Number(e.target.value) : null)}
                 className="w-full px-2 py-1.5 text-[11px] rounded-lg bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
               >
-                <option value="">基线批次</option>
+                <option value="">{t("基线批次", "Baseline batch")}</option>
                 {batches.map((b) => (
                   <option key={b.id} value={b.id}>
                     #{b.id} {b.name}
@@ -1703,11 +2049,11 @@ export default function DebugPage() {
               </select>
               <select
                 value={rightBatch ?? ""}
-                aria-label="对比批次"
+                aria-label={t("对比批次", "Compare batch")}
                 onChange={(e) => setRightBatch(e.target.value ? Number(e.target.value) : null)}
                 className="w-full px-2 py-1.5 text-[11px] rounded-lg bg-transparent border border-slate-300 dark:border-slate-700 focus:outline-none focus:border-[#2563EB]"
               >
-                <option value="">对比批次</option>
+                <option value="">{t("对比批次", "Compare batch")}</option>
                 {batches.map((b) => (
                   <option key={b.id} value={b.id}>
                     #{b.id} {b.name}
@@ -1716,23 +2062,32 @@ export default function DebugPage() {
               </select>
               <button
                 type="button"
-                onClick={handleCompare}
-                className="w-full px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] hover:border-[#2563EB]"
+                onClick={() => void handleCompare()}
+                disabled={compareBusy}
+                className="w-full px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-[11px] hover:border-[#2563EB] disabled:opacity-50"
               >
-                生成对比
+                {compareBusy ? t("对比中...", "Comparing...") : t("生成对比", "Compare")}
               </button>
               {compareResult && (
                 <div className="text-[11px] space-y-1.5 tabular-nums">
                   <div className={`${subtleText}`}>
-                    基线 #{compareResult.baselineId ?? compareResult.left?.id ?? leftBatch} → 对比 #
+                    {t("基线", "Baseline")} #{compareResult.baselineId ?? compareResult.left?.id ?? leftBatch} → {t("对比", "Compare")} #
                     {compareResult.compareId ?? compareResult.right?.id ?? rightBatch}
                   </div>
                   <div>
-                    Precision@K 差值（对比 − 基线）：
-                    {formatDelta(compareResult.precisionDelta, 1, "%")}
+                    {t("Precision@K 差值（对比 − 基线）：", "Precision@K delta (compare - baseline): ")}{" "}
+                    <span
+                      className="font-semibold"
+                      title={t(
+                        `即 ${formatRatioDeltaPercentagePoints(compareResult.precisionDelta ?? 0, 1)}（比例差值 ×100）`,
+                        `i.e. ${formatRatioDeltaPercent(compareResult.precisionDelta ?? 0, 1).replace("%", " percentage points")} (ratio delta × 100)`
+                      )}
+                    >
+                      {formatRatioDeltaPercent(compareResult.precisionDelta ?? 0, 1)}
+                    </span>
                   </div>
                   <div>
-                    MRR 差值（对比 − 基线）：{formatDelta(compareResult.mrrDelta, 3)}
+                    {t("MRR 差值（对比 − 基线）：", "MRR delta (compare - baseline): ")}{formatDelta(compareResult.mrrDelta ?? 0, 3)}
                   </div>
                   <div
                     className={
@@ -1744,14 +2099,32 @@ export default function DebugPage() {
                     }
                   >
                     {compareResult.precisionDelta > 1e-9
-                      ? "对比批次效果提升"
+                      ? t("对比批次效果提升", "Compare batch improved")
                       : compareResult.precisionDelta < -1e-9
-                      ? "对比批次效果下降"
-                      : "两批次整体持平（差值均为 0）"}
+                      ? t("对比批次效果下降", "Compare batch regressed")
+                      : t("两批次整体持平（差值均为 0）", "Both batches are tied (delta = 0)")}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <Download className="w-3 h-3 text-slate-400" />
+                    <span className={`text-[10px] ${subtleText}`}>{t("导出对比报告", "Export report")}:</span>
+                    <button
+                      type="button"
+                      onClick={() => handleExportCompareReport("markdown")}
+                      className="px-2 py-0.5 rounded-md border border-slate-300 dark:border-slate-700 text-[10px] hover:border-[#2563EB] hover:text-[#2563EB]"
+                    >
+                      Markdown
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleExportCompareReport("csv")}
+                      className="px-2 py-0.5 rounded-md border border-slate-300 dark:border-slate-700 text-[10px] hover:border-[#2563EB] hover:text-[#2563EB]"
+                    >
+                      CSV
+                    </button>
                   </div>
                   {compareResult.items && compareResult.items.length > 0 && (
                     <div className="pt-1 space-y-1 max-h-48 overflow-y-auto">
-                      <div className={`text-[10px] font-medium ${subtleText}`}>逐题变化（仅显示有差异的题目）</div>
+                      <div className={`text-[10px] font-medium ${subtleText}`}>{t("逐题变化（仅显示有差异的题目）", "Per-question changes (differences only)")}</div>
                       {compareResult.items
                         .filter((it) => it.status !== "same")
                         .map((it, idx) => (
@@ -1768,18 +2141,21 @@ export default function DebugPage() {
                                 }
                               >
                                 {it.status === "improved"
-                                  ? "↑ 提升"
+                                  ? t("↑ 提升", "↑ Improved")
                                   : it.status === "regressed"
-                                  ? "↓ 下降"
+                                  ? t("↓ 下降", "↓ Regressed")
                                   : it.status === "added"
-                                  ? "+ 新增题"
+                                  ? t("+ 新增题", "+ Added")
                                   : it.status === "removed"
-                                  ? "− 移除题"
-                                  : "持平"}
+                                  ? t("− 移除题", "− Removed")
+                                  : t("持平", "Same")}
                               </span>
                               {it.precisionDelta != null && (
-                                <span className={subtleText}>
-                                  P {formatDelta(it.precisionDelta, 0, "%")}
+                                <span
+                                  className={subtleText}
+                                  title={formatRatioDeltaPercentagePoints(it.precisionDelta, 1)}
+                                >
+                                  P {formatRatioDeltaPercent(it.precisionDelta, 0)}
                                 </span>
                               )}
                               {it.mrrDelta != null && (
@@ -1791,13 +2167,87 @@ export default function DebugPage() {
                           </div>
                         ))}
                       {compareResult.items.every((it) => it.status === "same") && (
-                        <div className={subtleText}>逐题结果完全一致</div>
+                        <div className={subtleText}>{t("逐题结果完全一致", "All per-question results are identical")}</div>
                       )}
                     </div>
                   )}
                 </div>
               )}
             </div>
+          </div>
+
+          {/* MF-4：批次趋势折线图（纯 SVG，无外部图表库） */}
+          <div className={`p-3.5 rounded-xl border space-y-3 ${darkMode ? "bg-[#0F172A]/40 border-slate-800" : "bg-[#F8FAFC] border-slate-200"}`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold">{t("批次趋势图", "Batch trend chart")}</div>
+              <div className="flex items-center gap-1 flex-wrap">
+                {(
+                  [
+                    { key: "precision", label: "Precision@K" },
+                    { key: "mrr", label: "MRR" },
+                    ...(batches.some((b) => getBatchPassRate(b) != null)
+                      ? [{ key: "passRate", label: t("通过率", "Pass rate") }]
+                      : []),
+                  ] as Array<{ key: TrendMetric; label: string }>
+                ).map((tab) => (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    onClick={() => setTrendMetric(tab.key)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors ${
+                      trendMetric === tab.key
+                        ? "bg-[#2563EB] text-white"
+                        : "border border-slate-300 dark:border-slate-700 hover:border-[#2563EB]"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <BatchTrendChart
+              batches={batches}
+              metric={trendMetric}
+              isEn={isEn}
+              darkMode={darkMode}
+              leftBatchId={leftBatch}
+              rightBatchId={rightBatch}
+              selectedId={selectedTrendId}
+              onSelectPoint={handleTrendPointSelect}
+            />
+            {selectedTrendId != null && (
+              <div className="flex flex-wrap items-center gap-2 text-[11px] pt-1 border-t border-inherit">
+                <span className={subtleText}>
+                  {t("已选批次", "Selected batch")}: #{selectedTrendId} {batches.find((b) => b.id === selectedTrendId)?.name ?? ""}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setLeftBatch(selectedTrendId)}
+                  className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB]"
+                >
+                  {t("设为基线", "Set as baseline")}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRightBatch(selectedTrendId)}
+                  className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#059669]"
+                >
+                  {t("设为对比目标", "Set as compare target")}
+                </button>
+                {leftBatch != null && leftBatch !== selectedTrendId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRightBatch(selectedTrendId);
+                      void handleCompare(leftBatch, selectedTrendId);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-[#2563EB] text-white hover:bg-blue-500 font-medium"
+                  >
+                    {t("与当前基线对比", "Compare with current baseline")}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           <AsyncListState
@@ -1807,22 +2257,9 @@ export default function DebugPage() {
             isEmpty={batches.length === 0}
             onRetry={loadBatches}
             compact
-            emptyNode={<p className={`text-xs py-3 text-center ${subtleText}`}>暂无回归批次，运行一次后在此查看趋势。</p>}
+            emptyNode={<p className={`text-xs py-3 text-center ${subtleText}`}>{t("暂无回归批次，运行一次后在此查看趋势。", "No regression batches yet. Run one to see trends.")}</p>}
           >
             <div className="space-y-2">
-              <div className="flex items-end gap-1 h-20">
-                {batches
-                  .slice()
-                  .reverse()
-                  .map((b) => (
-                    <div
-                      key={b.id}
-                      className="flex-1 min-w-[6px] rounded-t bg-[#2563EB]/70"
-                      style={{ height: `${b.avgPrecision == null ? 2 : Math.max(4, b.avgPrecision * 100)}%` }}
-                      title={`#${b.id} ${b.name}：Precision ${b.avgPrecision != null ? `${(b.avgPrecision * 100).toFixed(1)}%` : "--（期望分块留空，未计入均值）"} · MRR ${b.avgMrr != null ? b.avgMrr.toFixed(2) : "--"}`}
-                    />
-                  ))}
-              </div>
               <div className="space-y-1.5">
                 {batches.map((b) => (
                   <div
