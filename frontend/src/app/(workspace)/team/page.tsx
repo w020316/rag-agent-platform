@@ -654,10 +654,17 @@ export default function TeamPage() {
         {showInviteForm && canManage && (
           <form onSubmit={handleCreateInvite} noValidate className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
             <div className="text-xs font-semibold">生成邀请码</div>
-            {/* 缺失内容 #5：邀请使用步骤说明，明确「仅邀请链接、无邮件直发」 */}
+            {/* 缺失内容 #5：邀请使用步骤说明；P2-11：文案与邮件服务真实状态一致，不再无条件承诺「邮件直发」 */}
             <ol className={`text-[11px] leading-relaxed space-y-0.5 list-decimal list-inside ${subtleText}`}>
               <li>选择角色与有效期后点击「生成邀请码」；</li>
-              <li>复制生成的邀请链接，通过任意渠道（微信 / 邮件等）发给同事；也可直接填写对方邮箱，邮件服务可用时自动直发邀请邮件；</li>
+              <li>
+                复制生成的邀请链接，通过任意渠道（微信 / 邮件等）发给同事；
+                {mailStatus == null
+                  ? "也可填写对方邮箱，平台邮件服务可用时将自动直发邀请邮件；"
+                  : mailStatus.configured && mailStatus.available
+                  ? "也可直接填写对方邮箱，系统将自动直发邀请邮件；"
+                  : "平台邮件服务未配置或暂不可用，请以复制链接方式发送（填写邮箱仅作记录，不会直发邮件）；"}
+              </li>
               <li>同事打开链接进入注册页，邀请码自动带入，设置用户名密码后即自动加入团队并共享知识库与工具。</li>
             </ol>
             <p className={`text-[11px] ${subtleText}`}>

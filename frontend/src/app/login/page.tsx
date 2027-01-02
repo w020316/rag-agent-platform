@@ -18,6 +18,8 @@ export default function LoginPage() {
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
   const [authForm, setAuthForm] = useState({ username: "", password: "", confirmPassword: "", email: "" });
   const [redirectTo, setRedirectTo] = useState("/chat");
+  /** P2-08：是否携带 redirect 参数进入（含 /chat），用于统一展示「登录成功后将返回原页面」提示 */
+  const [hasRedirectParam, setHasRedirectParam] = useState(false);
   const [authError, setAuthErrorState] = useState("");
   /** 校验类错误点「重试」无意义，仅服务端错误显示重试按钮（中等 #8） */
   const [authErrorIsServer, setAuthErrorIsServer] = useState(false);
@@ -48,6 +50,7 @@ export default function LoginPage() {
     const redirect = params.get("redirect");
     if (redirect && redirect.startsWith("/") && !redirect.startsWith("//")) {
       setRedirectTo(redirect);
+      setHasRedirectParam(true);
     }
   }, []);
 
@@ -207,10 +210,14 @@ export default function LoginPage() {
     const coldTimer = setTimeout(() => setColdStartHint(true), 5000);
     try {
       const res = await submitWithWake(authMode === "register");
+      // P0-02：用户已取消等待时丢弃迟到的成功响应，不再写入登录态
+      if (cancelWakeRef.current) return;
       localStorage.setItem("nexusrag_user", res.username);
       setUsername(res.username);
       router.replace(redirectTo);
     } catch (err: unknown) {
+      // 用户主动取消等待：不再展示迟到的报错信息（P0-02）
+      if (cancelWakeRef.current) return;
       let message = err instanceof Error ? err.message : "认证失败，请稍后重试";
       // P2-9：登录失败时说明锁定与恢复方式，避免用户只看到剩余次数
       if (authMode === "login" && /还可尝试|锁定/.test(message)) {
@@ -324,7 +331,7 @@ export default function LoginPage() {
             <span>登录已过期，请重新登录后继续操作。</span>
           </div>
         )}
-        {redirectTo !== "/chat" && (
+        {hasRedirectParam && (
           <div className="p-3 rounded-xl bg-[#2563EB]/10 border border-[#2563EB]/30 text-[11px] text-blue-300">
             登录成功后将返回原页面：<code className="font-mono">{redirectTo}</code>
           </div>
@@ -509,13 +516,27 @@ export default function LoginPage() {
           )}
 
           {coldStartHint && submitting && (
-            <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-300 space-y-1.5">
+            <div role="status" className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-300 space-y-1.5">
               <p>
-                正在唤醒后端服务（免费云实例休眠后首次唤醒约需 2–4 分钟），已等待 {elapsed} 秒，请勿关闭页面...
+                {language === "en"
+                  ? `Waking the backend service (a free cloud instance takes about 2–4 minutes after sleeping); waited ${elapsed}s...`
+                  : `正在唤醒后端服务（免费云实例休眠后首次唤醒约需 2–4 分钟），已等待 ${elapsed} 秒...`}
+              </p>
+              <p className="text-[11px] text-amber-300/80">
+                {language === "en"
+                  ? "After 75 seconds this switches to an auto-retry mode (cancel available); you may also cancel now."
+                  : "等待 75 秒后将自动转入自动重试模式（可随时取消）；您也可以现在直接取消等待。"}
               </p>
               <div className="w-full h-1 rounded-full bg-amber-500/20 overflow-hidden">
                 <div className="h-full w-1/3 rounded-full bg-amber-400 animate-indeterminate" />
               </div>
+              <button
+                type="button"
+                onClick={() => { cancelWakeRef.current = true; setSubmitting(false); setColdStartHint(false); setWakingUp(false); }}
+                className="px-2.5 py-1 rounded-lg bg-amber-500/20 text-amber-200 text-[11px]"
+              >
+                {language === "en" ? "Cancel waiting" : "取消等待"}
+              </button>
             </div>
           )}
 

@@ -826,7 +826,8 @@ export const api = {
     const res = await request<{ token: string; username: string; tenantId?: number }>(
       "/api/auth/login",
       { method: "POST", body: JSON.stringify({ username, password }) },
-      { withAuth: false, timeoutMs: 150_000 }
+      // 冷启动等待改由登录页「唤醒轮询」状态机接管：单次请求 75 秒超时后进入蓝色轮询态（可取消），避免长时间卡在无取消按钮的等待里
+      { withAuth: false, timeoutMs: 75_000 }
     );
     authMode = await detectAuthMode();
     if (typeof window !== "undefined") {
@@ -843,7 +844,7 @@ export const api = {
     const res = await request<{ token: string; username: string; tenantId?: number }>(
       "/api/auth/register",
       { method: "POST", body: JSON.stringify({ username, password, inviteCode, email }) },
-      { withAuth: false, timeoutMs: 150_000 }
+      { withAuth: false, timeoutMs: 75_000 }
     );
     authMode = await detectAuthMode();
     if (typeof window !== "undefined") {

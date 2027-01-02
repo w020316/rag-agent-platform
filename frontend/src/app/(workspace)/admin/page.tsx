@@ -73,7 +73,8 @@ const AUDIT_FILTER_ACTIONS = [
   "TENANT_MEMBER_RESET_PASSWORD", "TENANT_OWNERSHIP_TRANSFER", "TENANT_LEAVE",
   "KB_DELETE", "DOC_BATCH_DELETE", "SYSTEM_CONFIG",
   "LOGIN_SUCCESS", "LOGIN_FAILED", "LOGOUT", "ACCOUNT_REGISTER", "PASSWORD_CHANGE", "PASSWORD_RESET",
-  "API_KEY_CREATE", "API_KEY_REVOKE", "API_KEY_DELETE", "APIKEY_CREATE", "APIKEY_REVOKE", "APIKEY_DELETE",
+  // P1-03：下拉按标签去重——历史别名 APIKEY_* 与 API_KEY_* 标签相同，只保留正式键，避免「创建/吊销/删除 API Key」重复 3 项
+  "API_KEY_CREATE", "API_KEY_REVOKE", "API_KEY_DELETE",
   "MCP_CREATE", "MCP_UPDATE", "MCP_DELETE", "MCP_TOOL_TEST", "KB_CREATE", "KB_UPDATE", "DOC_UPLOAD", "DOC_DELETE",
   "EVAL_CREATE", "EVAL_UPDATE", "EVAL_DELETE",
 ];
@@ -158,6 +159,13 @@ function formatUptime(seconds?: number | null, lang: "zh" | "en" = "zh"): string
   const h = Math.floor(totalMin / 60);
   const m = totalMin % 60;
   return lang === "en" ? `${h}h ${m}m` : `${h} 小时 ${m} 分`;
+}
+
+/** P1-05：后端响应字段缺失/非数值时兜底为 null，避免 undefined 参与运算显示 NaN 或抛 TypeError */
+function safeNum(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
 }
 
 function normalizeImportRole(role?: string): string {
@@ -1149,36 +1157,38 @@ export default function AdminPage() {
     );
   }
 
+  // P1-05：统计字段缺失时显示「-」，不显示 undefined/NaN
   const statItems = stats
     ? [
-        { label: "用户数", value: stats.userCount },
-        { label: "租户数", value: stats.tenantCount },
-        { label: "知识库", value: stats.kbCount },
-        { label: "文档总数", value: stats.docCount },
-        { label: "已就绪文档", value: stats.readyDocCount },
-        { label: "分块总数", value: stats.chunkCount },
-        { label: "对话数", value: stats.conversationCount },
-        { label: "消息数", value: stats.messageCount },
-        { label: "RAG Traces", value: stats.traceCount },
-        { label: "MCP 工具", value: stats.mcpToolCount },
-        { label: "回答点赞", value: stats.likeCount },
-        { label: "回答点踩", value: stats.dislikeCount },
+        { label: "用户数", value: safeNum(stats.userCount) ?? "-" },
+        { label: "租户数", value: safeNum(stats.tenantCount) ?? "-" },
+        { label: "知识库", value: safeNum(stats.kbCount) ?? "-" },
+        { label: "文档总数", value: safeNum(stats.docCount) ?? "-" },
+        { label: "已就绪文档", value: safeNum(stats.readyDocCount) ?? "-" },
+        { label: "分块总数", value: safeNum(stats.chunkCount) ?? "-" },
+        { label: "对话数", value: safeNum(stats.conversationCount) ?? "-" },
+        { label: "消息数", value: safeNum(stats.messageCount) ?? "-" },
+        { label: "RAG Traces", value: safeNum(stats.traceCount) ?? "-" },
+        { label: "MCP 工具", value: safeNum(stats.mcpToolCount) ?? "-" },
+        { label: "回答点赞", value: safeNum(stats.likeCount) ?? "-" },
+        { label: "回答点踩", value: safeNum(stats.dislikeCount) ?? "-" },
       ]
     : [];
 
   const rangeItems = stats
     ? [
-        { label: "新增用户", value: stats.rangeNewUserCount },
-        { label: "新增文档", value: stats.rangeDocCount },
-        { label: "新增对话", value: stats.rangeConversationCount },
-        { label: "新增消息", value: stats.rangeMessageCount },
-        { label: "新增 Traces", value: stats.rangeTraceCount },
+        { label: "新增用户", value: safeNum(stats.rangeNewUserCount) ?? "-" },
+        { label: "新增文档", value: safeNum(stats.rangeDocCount) ?? "-" },
+        { label: "新增对话", value: safeNum(stats.rangeConversationCount) ?? "-" },
+        { label: "新增消息", value: safeNum(stats.rangeMessageCount) ?? "-" },
+        { label: "新增 Traces", value: safeNum(stats.rangeTraceCount) ?? "-" },
       ]
     : [];
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const auditTotalPages = Math.max(1, Math.ceil(auditTotal / 20));
-  const trendMax = Math.max(1, ...trend.map((t) => Math.max(t.messages, t.traces)));
+  // P1-05：趋势点字段缺失时按 0 兜底，避免 Math.max(undefined)=NaN 传导到柱高与 Y 轴刻度
+  const trendMax = Math.max(1, ...trend.map((t) => Math.max(safeNum(t.messages) ?? 0, safeNum(t.traces) ?? 0)));
 
   return (
     <div
@@ -1342,8 +1352,8 @@ export default function AdminPage() {
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
             <div className={`p-3 rounded-xl border ${darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"}`}>
               <div className={subtleText}>数据库</div>
-              <div className={`mt-0.5 font-semibold ${health?.dbUp ? "text-[#059669]" : "text-[#DC2626]"}`}>
-                {health ? (health.dbUp ? "正常" : "异常") : "-"}
+              <div className={`mt-0.5 font-semibold ${health?.dbUp == null ? subtleText : health.dbUp ? "text-[#059669]" : "text-[#DC2626]"}`}>
+                {health ? (health.dbUp === true ? "正常" : health.dbUp === false ? "异常" : "-") : "-"}
               </div>
             </div>
             <div className={`p-3 rounded-xl border ${darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"}`}>
@@ -1355,13 +1365,17 @@ export default function AdminPage() {
             <div className={`p-3 rounded-xl border ${darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"}`}>
               <div className={subtleText}>请求 / 失败</div>
               <div className="mt-0.5 font-semibold tabular-nums">
-                {health ? `${health.totalRequests} / ${health.failedRequests}` : "-"}
+                {health && safeNum(health.totalRequests) != null
+                  ? `${safeNum(health.totalRequests)} / ${safeNum(health.failedRequests) ?? "-"}`
+                  : "-"}
               </div>
             </div>
             <div className={`p-3 rounded-xl border ${darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"}`}>
               <div className={subtleText}>失败率</div>
               <div className="mt-0.5 font-semibold tabular-nums">
-                {health ? `${(health.failureRate * 100).toFixed(2)}%` : "-"}
+                {health && safeNum(health.failureRate) != null
+                  ? `${(safeNum(health.failureRate)! * 100).toFixed(2)}%`
+                  : "-"}
               </div>
             </div>
             <div className={`p-3 rounded-xl border ${darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"}`}>
@@ -1376,7 +1390,9 @@ export default function AdminPage() {
                 return (
                   <>
                     <div className="mt-0.5 font-semibold tabular-nums">
-                      {!health ? "-" : hasSamples ? `${health.avgLatencyMs24h} ms` : (language === "en" ? "— / No data" : "暂无数据 / —")}
+                      {!health || safeNum(health.avgLatencyMs24h) == null || !hasSamples
+                        ? (language === "en" ? "— / No data" : "暂无数据 / —")
+                        : `${safeNum(health.avgLatencyMs24h)} ms`}
                     </div>
                     {health && (
                       <div className={`text-[10px] mt-0.5 tabular-nums ${subtleText}`}>
@@ -1511,21 +1527,21 @@ export default function AdminPage() {
               <div className="flex items-center justify-between">
                 <span className="font-medium inline-flex items-center gap-1.5"><Mail className="w-3.5 h-3.5" />邮件服务（SMTP）</span>
                 <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                  !opsStatus ? "bg-slate-500/15 text-slate-400"
-                  : opsStatus.mail.available && opsStatus.mail.cooldownRemainingSec <= 0 ? "bg-[#059669]/15 text-[#059669]"
+                  !opsStatus?.mail ? "bg-slate-500/15 text-slate-400"
+                  : opsStatus.mail.available && safeNum(opsStatus.mail.cooldownRemainingSec)! <= 0 ? "bg-[#059669]/15 text-[#059669]"
                   : "bg-[#D97706]/15 text-[#D97706]"
                 }`}>
-                  {!opsStatus
+                  {!opsStatus?.mail
                     ? "读取中…"
-                    : opsStatus.mail.cooldownRemainingSec > 0
-                    ? `熔断冷却中（剩余 ${opsStatus.mail.cooldownRemainingSec} 秒）`
+                    : safeNum(opsStatus.mail.cooldownRemainingSec)! > 0
+                    ? `熔断冷却中（剩余 ${safeNum(opsStatus.mail.cooldownRemainingSec)} 秒）`
                     : opsStatus.mail.available
                     ? "正常可用"
                     : "当前不可用"}
                 </span>
               </div>
               <div className={subtleText}>
-                SMTP 配置：{opsStatus ? (opsStatus.mail.configured ? "已配置" : "未配置（邀请/找回邮件无法发出，请用复制链接方式）") : "…"}
+                SMTP 配置：{opsStatus?.mail ? (opsStatus.mail.configured ? "已配置" : "未配置（邀请/找回邮件无法发出，请用复制链接方式）") : "…"}
               </div>
               <div className="flex flex-wrap gap-2 pt-1">
                 <button
@@ -1533,7 +1549,7 @@ export default function AdminPage() {
                   onClick={handleSendTestMail}
                   disabled={testMailBusy || !opsStatus}
                   className="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-700 hover:border-[#2563EB] text-[11px] disabled:opacity-50"
-                  title={opsStatus && !opsStatus.mail.configured ? "后端未配置 SMTP，点击可查看服务端返回的具体原因" : "向管理员邮箱发送测试邮件"}
+                  title={opsStatus?.mail && !opsStatus.mail.configured ? "后端未配置 SMTP，点击可查看服务端返回的具体原因" : "向管理员邮箱发送测试邮件"}
                 >
                   {testMailBusy ? "发送中…" : "发送测试邮件"}
                 </button>
@@ -1555,8 +1571,8 @@ export default function AdminPage() {
 
             <div className={`p-3 rounded-xl border space-y-1.5 ${darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"}`}>
               <div className="font-medium">{language === "en" ? "Reranking engine" : "重排引擎"}</div>
-              <div className={`text-[11px] font-semibold ${opsStatus?.rerank.externalEnabled ? "text-[#059669]" : "text-[#D97706]"}`}>
-                {opsStatus
+              <div className={`text-[11px] font-semibold ${opsStatus?.rerank?.externalEnabled ? "text-[#059669]" : "text-[#D97706]"}`}>
+                {opsStatus?.rerank
                   ? opsStatus.rerank.externalEnabled
                     ? (language === "en" ? "External semantic reranker enabled" : "外部语义重排模型已启用")
                     : (language === "en" ? "Lexical fallback active (no external reranker configured)" : "词法重排兜底（未配置外部语义重排模型）")
@@ -1564,7 +1580,7 @@ export default function AdminPage() {
               </div>
               <div className={`text-[11px] ${subtleText} flex flex-wrap items-center gap-x-1.5 gap-y-0.5`}>
                 <span>
-                  {opsStatus
+                  {opsStatus?.rerank
                     ? opsStatus.rerank.mode === "external"
                       ? (language === "en" ? "Mode: Cross-encoder (external semantic rerank)" : "模式：cross-encoder 外部语义重排")
                       : (language === "en" ? "Mode: Lexical fallback (no external reranker)" : "模式：词法兜底（非外部语义重排）")
@@ -1578,7 +1594,7 @@ export default function AdminPage() {
                   </>
                 ) : null}
               </div>
-              {opsStatus && !opsStatus.rerank.externalEnabled && (
+              {opsStatus?.rerank && !opsStatus.rerank.externalEnabled && (
                 <p className="text-[11px] leading-relaxed text-[#D97706]">
                   {language === "en"
                     ? "Using keyword overlap and vector fusion scores for lexical fallback; precision is not equivalent to cross-encoder semantic reranking."
@@ -1590,7 +1606,7 @@ export default function AdminPage() {
             <div className={`p-3 rounded-xl border space-y-1.5 ${darkMode ? "bg-[#0F172A]/60 border-slate-800" : "bg-[#F8FAFC] border-slate-200"}`}>
               <div className="font-medium">{language === "en" ? "Cloud instance status" : "云端实例运行状态"}</div>
               <div className="text-sm font-semibold tabular-nums">
-                {opsStatus
+                {opsStatus?.instance
                   ? language === "en"
                     ? `Uptime: ${formatUptime(opsStatus.instance.uptimeSeconds, "en")}`
                     : `已运行 ${formatUptime(opsStatus.instance.uptimeSeconds, "zh")}`
@@ -1758,11 +1774,11 @@ export default function AdminPage() {
                       <div className="flex items-end gap-0.5 h-28">
                         <div
                           className="w-2 rounded-t bg-[#2563EB]/80"
-                          style={{ height: `${Math.max(2, (t.messages / trendMax) * 100)}%` }}
+                          style={{ height: `${Math.max(2, ((safeNum(t.messages) ?? 0) / trendMax) * 100)}%` }}
                         />
                         <div
                           className="w-2 rounded-t bg-[#059669]/80"
-                          style={{ height: `${Math.max(2, (t.traces / trendMax) * 100)}%` }}
+                          style={{ height: `${Math.max(2, ((safeNum(t.traces) ?? 0) / trendMax) * 100)}%` }}
                         />
                       </div>
                       {(trendDays === 7 || idx % 5 === 0) && (

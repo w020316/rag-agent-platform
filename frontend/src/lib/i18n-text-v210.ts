@@ -3,6 +3,14 @@
  * 通过 i18n-text.ts 末尾 `...v210Dict` 合并，优先级高于 long/v26–v29，可覆盖旧词条中的术语不一致。
  */
 export const v210Dict: Record<string, string> = {
+  /* ===== P1-04：版本横幅与 CHANGELOG_VERSION(v2.10.0) 一致 ===== */
+  "已更新至 v2.10.0：API Key 最小权限、只读成员、评测口径统一与界面优化":
+    "Updated to v2.10.0: least-privilege API keys, read-only viewers, unified evaluation metrics and UI polish",
+
+  /* ===== P0-02：登录页冷启动等待态 ===== */
+  "等待 75 秒后将自动转入自动重试模式（可随时取消）；您也可以现在直接取消等待。":
+    "After 75 seconds this switches to an auto-retry mode (cancel available); you may also cancel now.",
+
   /* ===== 聊天操作与工具计数（P2-3） ===== */
   "复制": "Copy",
   "重新生成": "Regenerate",

@@ -441,7 +441,8 @@ export default function WorkspaceLayout({
                 }`}
               >
                 <span className="text-xs leading-snug min-w-0 flex-1">
-                  {tr("已更新至 v2.9.0：API Key 最小权限保护、限流与会话体验优化")}
+                  {/* P1-04：横幅文案与 CHANGELOG_VERSION 保持一致（此前硬编码 v2.9.0 与弹窗内 v2.10.0 冲突） */}
+                  {tr("已更新至 v2.10.0：API Key 最小权限、只读成员、评测口径统一与界面优化")}
                 </span>
                 <div className="flex items-center gap-2 ml-auto shrink-0">
                   <button

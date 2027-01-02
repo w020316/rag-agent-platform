@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { BookOpen, CircleHelp, Code2, MessageSquare, Rocket, Search, ThumbsDown, ThumbsUp } from "lucide-react";
+import { BookOpen, CircleHelp, Code2, ListTree, MessageSquare, Rocket, Search, ThumbsDown, ThumbsUp } from "lucide-react";
 import { loadStoredTheme, resolveDark, useWorkspaceStore, loadStoredLanguage } from "../../stores/useWorkspaceStore";
 import { MarkdownView } from "../../components/MarkdownView";
 import { SupportLinks } from "../../components/SupportLinks";
@@ -325,8 +325,11 @@ const ADMIN_GUIDE = {
       "用量统计与趋势：按时间范围查看用户 / 知识库 / 会话 / 消息 / 检索的新增量，以及点赞 / 点踩反馈计数。",
       "系统健康：数据库连通性、请求失败率、24 小时平均检索耗时，支持手动刷新与自动刷新间隔配置。",
       "阈值与限流：可在线调整相关性阈值与每分钟请求限流，保存后即时生效，无需重启。",
-      "用户管理：角色调整（user / admin）、重置密码（支持自定义或生成一次性临时密码）、启用 / 禁用 / 删除账号并支持导出 CSV；所有敏感操作都会记录在审计日志中。",
-      "审计日志：记录重置密码、账号启停、知识库删除、邀请管理、成员角色变更等关键操作，可按动作 / 关键字筛选并导出本地时间 CSV。",
+      "用户管理：新建用户、CSV/JSON 批量导入、用户详情与会话治理、角色调整（user / admin）、重置密码（支持自定义或生成一次性临时密码）、启用 / 禁用 / 删除账号并支持导出 CSV；所有敏感操作都会记录在审计日志中。",
+      "租户视图：查看每个租户的成员数、知识库 / 文档 / 会话数量与最近活跃时间，支持按关键字搜索与删除整个租户（含数据清理说明）。",
+      "数据治理：孤儿数据一键巡检（悬空知识库绑定、孤儿评估与批次、残留上传会话等）并支持幂等清理。",
+      "运行通道状态：SMTP 配置与邮件熔断状态（可重置、发送测试邮件）、外部语义重排启用状态与当前模式、云端实例运行时长与休眠说明。",
+      "审计日志：记录重置密码、账号启停、知识库删除、邀请管理、成员角色变更、API Key 管理等关键操作，可按动作 / 关键字 / 日期筛选并导出本地时间 CSV。",
     ],
   },
   en: {
@@ -335,8 +338,11 @@ const ADMIN_GUIDE = {
       "Usage stats & trends: check new users / KBs / conversations / messages / traces and like / dislike counts for the selected range.",
       "System health: database connectivity, failure rate and 24h average retrieval latency, with manual refresh and configurable auto-refresh interval.",
       "Threshold & rate limit: adjust the relevance threshold and per-minute request limit online; changes take effect immediately without restart.",
-      "User management: role changes (user / admin), password reset (custom password or one-time temporary password), enable / disable / delete accounts and CSV export; all sensitive actions are written to the audit log.",
-      "Audit logs: records password resets, account status changes, KB deletion, invites and member role changes; filter by action / keyword and export CSV with local timestamps.",
+      "User management: create users, CSV/JSON batch import, user detail & conversation governance, role changes (user / admin), password reset (custom or one-time temporary password), enable / disable / delete accounts and CSV export; all sensitive actions are written to the audit log.",
+      "Tenant view: inspect member counts, KB / document / conversation volumes and last-active time per tenant, with keyword search and tenant deletion (including data-cleanup notes).",
+      "Data governance: one-click orphan data scan (dangling KB bindings, orphan evaluations & batches, leftover upload sessions) with idempotent cleanup.",
+      "Runtime channels: SMTP configuration and mail circuit-breaker status (reset + test email), external semantic reranker status and current mode, cloud instance uptime with sleep notice.",
+      "Audit logs: records password resets, account status changes, KB deletion, invites, member role changes, API key management and more; filter by action / keyword / date and export CSV with local timestamps.",
     ],
   },
 };
@@ -397,6 +403,20 @@ export default function PublicHelpPage() {
   const [helpfulVotes, setHelpfulVotes] = useState<Record<string, "up" | "down">>({});
 
   const isEn = language === "en";
+
+  /** P2-10：页面目录（锚点导航），13k 长页不再需要整页滚动找章节 */
+  const TOC_SECTIONS = [
+    { id: "quick-start", zh: "快速上手", en: "Getting Started" },
+    { id: "api", zh: "开放 API 接入", en: "Open API Access" },
+    { id: "admin-guide", zh: "管理控制台与检索评估", en: "Admin & Evaluation" },
+    { id: "reset-password", zh: "找回密码", en: "Password Recovery" },
+    { id: "faq", zh: "常见问题", en: "FAQ" },
+    { id: "feedback", zh: "反馈与支持", en: "Feedback & Support" },
+  ];
+
+  function scrollToSection(id: string) {
+    document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
 
   useEffect(() => {
     setLanguage(loadStoredLanguage());
@@ -506,8 +526,32 @@ export default function PublicHelpPage() {
       </header>
 
       <main className="flex-1 overflow-y-auto p-4 md:p-8 max-w-3xl w-full mx-auto space-y-6">
+        {/* P2-10：页面目录锚点导航 */}
+        <nav aria-label={isEn ? "Page contents" : "页面目录"} className={`p-4 rounded-2xl border space-y-2 ${cardBg}`}>
+          <h2 className="text-sm font-semibold flex items-center gap-2">
+            <ListTree className="w-4 h-4 text-[#2563EB]" />
+            {isEn ? "On this page" : "本页目录"}
+          </h2>
+          <div className="flex flex-wrap gap-1.5">
+            {TOC_SECTIONS.map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => scrollToSection(s.id)}
+                className={`px-2.5 py-1 rounded-lg text-xs border transition-colors ${
+                  darkMode
+                    ? "border-slate-700 text-slate-300 hover:border-[#2563EB] hover:text-[#60A5FA]"
+                    : "border-slate-300 text-slate-600 hover:border-[#2563EB] hover:text-[#2563EB]"
+                }`}
+              >
+                {isEn ? s.en : s.zh}
+              </button>
+            ))}
+          </div>
+        </nav>
+
         {/* 快速上手 */}
-        <section className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
+        <section id="quick-start" className={`p-5 rounded-2xl border space-y-3 ${cardBg} scroll-mt-20`}>
           <h2 className="text-sm font-semibold flex items-center gap-2">
             <Rocket className="w-4 h-4 text-[#2563EB]" />
             {isEn ? "Getting Started" : "快速上手"}
@@ -520,7 +564,7 @@ export default function PublicHelpPage() {
         </section>
 
         {/* API 接入 */}
-        <section id="api" className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
+        <section id="api" className={`p-5 rounded-2xl border space-y-3 ${cardBg} scroll-mt-20`}>
           <h2 className="text-sm font-semibold flex items-center gap-2">
             <Code2 className="w-4 h-4 text-[#2563EB]" />
             {isEn ? "Open API Access" : "开放 API 接入"}
@@ -538,7 +582,7 @@ export default function PublicHelpPage() {
         </section>
 
         {/* 管理控制台与检索评估方法 */}
-        <section className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
+        <section id="admin-guide" className={`p-5 rounded-2xl border space-y-3 ${cardBg} scroll-mt-20`}>
           <h2 className="text-sm font-semibold flex items-center gap-2">
             <BookOpen className="w-4 h-4 text-[#2563EB]" />
             {isEn ? "Admin Console & Retrieval Evaluation" : "管理控制台与检索评估"}
@@ -564,7 +608,7 @@ export default function PublicHelpPage() {
         </section>
 
         {/* 密码找回（登录页「忘记密码」入口锚点） */}
-        <section id="reset-password" className={`p-5 rounded-2xl border space-y-2 ${cardBg}`}>
+        <section id="reset-password" className={`p-5 rounded-2xl border space-y-2 ${cardBg} scroll-mt-20`}>
           <h2 className="text-sm font-semibold">{(isEn ? RESET_HELP.en : RESET_HELP.zh).title}</h2>
           <ol className="list-decimal list-inside space-y-1.5 text-xs leading-relaxed">
             {(isEn ? RESET_HELP.en : RESET_HELP.zh).steps.map((step) => (
@@ -587,7 +631,7 @@ export default function PublicHelpPage() {
         </section>
 
         {/* 常见问题 */}
-        <section className={`p-5 rounded-2xl border space-y-3 ${cardBg}`}>
+        <section id="faq" className={`p-5 rounded-2xl border space-y-3 ${cardBg} scroll-mt-20`}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold flex items-center gap-2">
               <BookOpen className="w-4 h-4 text-[#2563EB]" />
@@ -661,7 +705,7 @@ export default function PublicHelpPage() {
         </section>
 
         {/* 反馈渠道 */}
-        <section className={`p-5 rounded-2xl border space-y-2 ${cardBg}`}>
+        <section id="feedback" className={`p-5 rounded-2xl border space-y-2 ${cardBg} scroll-mt-20`}>
           <h2 className="text-sm font-semibold flex items-center gap-2">
             <MessageSquare className="w-4 h-4 text-[#2563EB]" />
             {isEn ? "Feedback & Support" : "反馈与支持"}

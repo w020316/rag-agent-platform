@@ -936,10 +936,18 @@ export default function ChatPage() {
     return citations.filter((c) => c.score >= citationThreshold);
   }
 
-  function handleCitationBadgeClick(msgId: string, chunkId: number, citation?: Citation) {    const key = `${msgId}-${chunkId}`;
-    setExpandedCitations((prev) => ({ ...prev, [msgId]: true }));
-    setActiveCitationKey((prev) => (prev === key ? null : key));
-    if (citation) {
+  /**
+   * P2-12：点击引用角标 [n] 只打开单个分块的引用预览（第三层抽屉），不再同时展开整段「参考来源」列表，
+   * 避免出现「引用预览 + 分块详情」两层重复视图；再次点击同一角标关闭预览。
+   * 需要浏览全部来源时仍可使用「参考来源 (N)」折叠按钮。
+   */
+  function handleCitationBadgeClick(msgId: string, chunkId: number, citation?: Citation) {
+    const key = `${msgId}-${chunkId}`;
+    const isSame = activeCitationKey === key;
+    setActiveCitationKey(isSame ? null : key);
+    if (isSame) {
+      setPreviewCitation(null);
+    } else if (citation) {
       setPreviewCitation(citation);
     }
   }

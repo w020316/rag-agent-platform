@@ -11,7 +11,7 @@ export function SupportLinks({ isEn = false, compact = false }: { isEn?: boolean
       <ul className="list-disc list-inside space-y-1">
         {SUPPORT_EMAIL ? (
           <li>
-            {isEn ? "Email support: " : "邮件支持："}
+            {isEn ? "Email support (maintainer, best-effort community support): " : "邮件支持（维护者渠道，社区尽力响应，非 7×24 企业热线）："}
             <a href={`mailto:${SUPPORT_EMAIL}`} className="text-[#2563EB] hover:underline ml-1">
               {SUPPORT_EMAIL}
             </a>
@@ -22,7 +22,7 @@ export function SupportLinks({ isEn = false, compact = false }: { isEn?: boolean
           </li>
         )}
         <li>
-          {isEn ? "Online feedback: " : "在线反馈："}
+          {isEn ? "Online feedback (project GitHub Issues): " : "在线反馈（项目 GitHub Issues，开源社区渠道）："}
           <a
             href={FEEDBACK_ISSUES_URL}
             target="_blank"

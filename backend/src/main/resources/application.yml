@@ -6,6 +6,9 @@ server:
 spring:
   application:
     name: rag-agent-backend
+  # 冷启动加速（P0-01）：延迟初始化非关键 Bean，缩短 Render 免费实例「Application loading」窗口
+  main:
+    lazy-initialization: ${SPRING_LAZY_INIT:false}
   servlet:
     multipart:
       max-file-size: 12MB
@@ -73,6 +76,12 @@ app:
   timezone: ${APP_TIMEZONE:Asia/Shanghai}
   # 前端公开地址：用于密码重置邮件链接
   public-url: ${APP_PUBLIC_URL:https://nexusrag-app.onrender.com}
+  # 保活自 ping（P0-01/M-01）：KEEP_ALIVE_ENABLED=true 时定时经公网 URL 请求自身 /api/health/live，
+  # 防止 Render 免费实例因 15 分钟无入站流量而休眠导致 503
+  keep-alive:
+    enabled: ${KEEP_ALIVE_ENABLED:false}
+    url: ${KEEP_ALIVE_URL:}
+    interval-ms: ${KEEP_ALIVE_INTERVAL_MS:600000}
   # AI 多上游故障转移（v2.8.0）：AI_FALLBACKS 分号分隔，条目 name|baseUrl|apiKey|chatModel|embeddingModel
   ai:
     fallbacks: ${AI_FALLBACKS:}

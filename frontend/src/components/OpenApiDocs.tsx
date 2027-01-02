@@ -862,14 +862,14 @@ export function OpenApiDocs({ isEn, darkMode = true }: { isEn: boolean; darkMode
           darkMode={darkMode}
           headers={[t("请求字段", "Field"), t("类型 / 默认", "Type / default"), t("说明", "Description")]}
           rows={[
-            { cells: ["question", "string · 必填", t("@NotBlank 非空校验；空字符串返回 400「问题不能为空」。", "@NotBlank required; blank returns 400.") ] },
-            { cells: ["kbId", "Long · 可选", t("知识库 ID（纯数字）。不传或 null 为通用问答模式（不检索知识库、不标注引用）。注意 body 里 kbId 允许 null，但白名单路径参数（如 search-debug）必须为数字。", "Knowledge base ID. Omit/null for general Q&A without retrieval or citations.") ] },
-            { cells: ["conversationId / convId", "Long · 可选", t("会话 ID（convId 为兼容别名，conversationId 优先）。传入则校验归属、保存用户消息并携带最近 10 条历史；不传则本次问答不落库到会话消息表（仍记录 Trace）。", "Conversation ID (convId alias; conversationId wins). When present, validates ownership, saves user message and loads up to 10 recent messages; omit to skip conversation persistence (a Trace is still recorded).") ] },
-            { cells: ["topK", "int · 默认 4", "1~20（服务端自动钳制）。Retriever 先取 topK*2 候选再重排截断到 topK。"] },
-            { cells: ["minScore", "double · 可选", "0~1；不传跟随管理端运行时阈值。精确代号命中可豁免阈值。"] },
-            { cells: ["carryHistory", "boolean · 默认 true", t("false 时不携带历史对话，按单轮处理。", "false disables multi-turn context for this call.")] },
-            { cells: ["persistUserMessage", "boolean · 默认 true", t("false 表示「重新生成/重试」语义：不重复写入用户消息，正常完成后覆盖最近一条助手回答，且终止时绝不覆盖原回答。", "false = regenerate/retry: does not duplicate the user message, overwrites the last assistant answer on normal completion, and never overwrites it on abort.")] },
-            { cells: ["disabledTools", "string[] · 可选", t("本次临时禁用的工具名（如 getKnowledgeBaseStats、callMcpTool 或具体 MCP 工具名）。", "Tool names disabled for this run only.")] },
+            { cells: ["question", t("string · 必填", "string · required"), t("@NotBlank 非空校验；空字符串返回 400「问题不能为空」。", "@NotBlank required; blank returns 400.") ] },
+            { cells: ["kbId", t("Long · 可选", "Long · optional"), t("知识库 ID（纯数字）。不传或 null 为通用问答模式（不检索知识库、不标注引用）。注意 body 里 kbId 允许 null，但白名单路径参数（如 search-debug）必须为数字。", "Knowledge base ID. Omit/null for general Q&A without retrieval or citations.") ] },
+            { cells: ["conversationId / convId", t("Long · 可选", "Long · optional"), t("会话 ID（convId 为兼容别名，conversationId 优先）。传入则校验归属、保存用户消息并携带最近 10 条历史；不传则本次问答不落库到会话消息表（仍记录 Trace）。", "Conversation ID (convId alias; conversationId wins). When present, validates ownership, saves user message and loads up to 10 recent messages; omit to skip conversation persistence (a Trace is still recorded).") ] },
+            { cells: ["topK", t("int · 默认 4", "int · default 4"), t("1~20（服务端自动钳制）。Retriever 先取 topK*2 候选再重排截断到 topK。", "1–20 (clamped server-side). Retriever fetches topK*2 candidates, reranks and truncates to topK.") ] },
+            { cells: ["minScore", t("double · 可选", "double · optional"), t("0~1；不传跟随管理端运行时阈值。精确代号命中可豁免阈值。", "0–1; defaults to the admin runtime threshold. Exact short-code hits may bypass the threshold.") ] },
+            { cells: ["carryHistory", t("boolean · 默认 true", "boolean · default true"), t("false 时不携带历史对话，按单轮处理。", "false disables multi-turn context for this call.")] },
+            { cells: ["persistUserMessage", t("boolean · 默认 true", "boolean · default true"), t("false 表示「重新生成/重试」语义：不重复写入用户消息，正常完成后覆盖最近一条助手回答，且终止时绝不覆盖原回答。", "false = regenerate/retry: does not duplicate the user message, overwrites the last assistant answer on normal completion, and never overwrites it on abort.")] },
+            { cells: ["disabledTools", t("string[] · 可选", "string[] · optional"), t("本次临时禁用的工具名（如 getKnowledgeBaseStats、callMcpTool 或具体 MCP 工具名）。", "Tool names disabled for this run only.")] },
           ]}
         />
 
@@ -1016,10 +1016,10 @@ export function OpenApiDocs({ isEn, darkMode = true }: { isEn: boolean; darkMode
           darkMode={darkMode}
           headers={[t("桶 / 场景", "Bucket / scenario"), t("匹配范围", "Matched routes"), t("配额（base = 管理端每分钟基准，默认 30）", "Quota (base = admin per-minute limit, default 30)")]}
           rows={[
-            { cells: ["heavy（重资源桶）", "POST /api/chat/stream、POST /api/kb(s)/{id}/search-debug、POST /api/evaluations/batch、POST /api/mcp/tools/{name}/test", "limit = base（默认 30 次/分）"] },
-            { cells: ["write（业务写桶）", t("其余非 GET/HEAD 的 /api 业务写请求（如 POST/PATCH/PUT/DELETE）", "Other non-GET/HEAD business writes (POST/PATCH/PUT/DELETE)"), "limit = max(base × 3, 60)（默认 90 次/分）"] },
-            { cells: ["light（读取桶）", t("其余业务 GET / HEAD 请求（包括 kb:read 调用的列表/分块/原文接口）", "Other business GET / HEAD (including kb:read GETs)"), "limit = max(base × 10, 200)（默认 300 次/分）"] },
-            { cells: ["认证 IP 桶", "POST /api/auth/login、register、reset-password；POST /api/auth/forgot(/-password)", t("login/register/reset-password：20 次/分/IP；forgot：5 次/分/IP（重资源/写桶不适用）", "login/register/reset-password: 20/min/IP; forgot: 5/min/IP")] },
+            { cells: [t("heavy（重资源桶）", "heavy (resource-heavy bucket)"), "POST /api/chat/stream、POST /api/kb(s)/{id}/search-debug、POST /api/evaluations/batch、POST /api/mcp/tools/{name}/test", t("limit = base（默认 30 次/分）", "limit = base (default 30/min)")] },
+            { cells: [t("write（业务写桶）", "write (business write bucket)"), t("其余非 GET/HEAD 的 /api 业务写请求（如 POST/PATCH/PUT/DELETE）", "Other non-GET/HEAD business writes (POST/PATCH/PUT/DELETE)"), t("limit = max(base × 3, 60)（默认 90 次/分）", "limit = max(base × 3, 60) (default 90/min)")] },
+            { cells: [t("light（读取桶）", "light (read bucket)"), t("其余业务 GET / HEAD 请求（包括 kb:read 调用的列表/分块/原文接口）", "Other business GET / HEAD (including kb:read GETs)"), t("limit = max(base × 10, 200)（默认 300 次/分）", "limit = max(base × 10, 200) (default 300/min)")] },
+            { cells: [t("认证 IP 桶", "Auth IP bucket"), "POST /api/auth/login、register、reset-password；POST /api/auth/forgot(/-password)", t("login/register/reset-password：20 次/分/IP；forgot：5 次/分/IP（重资源/写桶不适用）", "login/register/reset-password: 20/min/IP; forgot: 5/min/IP (not covered by heavy/write buckets)")] },
             { cells: [t("分享密码防爆破桶", "Share password guard"), "POST /api/share/{token}/access", t("10 次/分（按 token + IP 维度）", "10/min per share token + client IP")] },
           ]}
         />

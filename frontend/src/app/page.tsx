@@ -277,8 +277,9 @@ export default function HomePage() {
             {c.badge}
           </div>
           <h1 className="mt-5 text-3xl sm:text-5xl font-bold tracking-tight leading-tight">
+            {/* P1-06：英文模式下两行 hero 文案拼为一句，必须渲染显式空格，避免 knowledge+searchable 粘连 */}
             <span className="block sm:inline">{c.heroLine1}</span>
-            <span className="bg-gradient-to-r from-blue-400 to-sky-300 bg-clip-text text-transparent sm:ml-2">{c.heroLine2}</span>
+            <span className="bg-gradient-to-r from-blue-400 to-sky-300 bg-clip-text text-transparent sm:ml-2">{" "}{c.heroLine2}</span>
           </h1>
           <p className="mt-5 text-sm sm:text-base text-slate-400 max-w-2xl mx-auto leading-relaxed">
             {c.heroDesc}
